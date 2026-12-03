@@ -288,7 +288,7 @@ export function assertUnifiedAnimationDocumentV2(document: UnifiedAnimationDocum
               !Number.isInteger(item.sourceTransform.sourceWidth) || item.sourceTransform.sourceWidth < 1 || !Number.isInteger(item.sourceTransform.sourceHeight) || item.sourceTransform.sourceHeight < 1)) throw new Error("invalid_record");
             for (const stroke of item.strokes) for (const point of stroke.points) if (!finite(point.x) || !finite(point.y)) throw new Error("invalid_record");
           } else if (item.kind === "drawing-text/v1") {
-            if (!finite(item.x) || !finite(item.y) || !finite(item.fontSize)) throw new Error("invalid_record");
+            if (!finite(item.x) || !finite(item.y) || !finite(item.fontSize) || (item.world !== undefined && (!finite(item.world) || item.world <= 0))) throw new Error("invalid_record");
           } else if (item.kind === "stick-rig/v1") {
             const jointIds = new Set(item.content.structureGraph.joints.map(joint => joint.id));
             if (jointIds.size !== item.content.structureGraph.joints.length || item.content.structureGraph.limbs.some(limb => !jointIds.has(limb.startJointId) || !jointIds.has(limb.endJointId))) throw new Error("invalid_record");

@@ -22,6 +22,14 @@ export type DrawingTextObject = {
   color: string;
   bold: boolean;
   italic: boolean;
+  /** (Dec 3 night) how wide the drawing world was, in screen pixels, when these numbers were written. Without it a title jumped in another window size and Export drew it outside the page */
+  world?: number;
+};
+
+/** the same words, with their numbers said for a drawing world this wide */
+export const textInWorld = (textObject: DrawingTextObject, world: number): DrawingTextObject => {
+  if (!textObject.world || !(world > 0) || Math.abs(textObject.world - world) < 0.5) return textObject;
+  const k = world / textObject.world; return { ...textObject, x: textObject.x * k, y: textObject.y * k, width: textObject.width * k, fontSize: textObject.fontSize * k, world };
 };
 
 export type DrawingTextLayout = {
@@ -70,7 +78,8 @@ export const drawingTextObjectEqual = (
     left!.fontSize === right!.fontSize &&
     left!.color === right!.color &&
     left!.bold === right!.bold &&
-    left!.italic === right!.italic);
+    left!.italic === right!.italic &&
+    (left!.world ?? 0) === (right!.world ?? 0));
 
 export const drawingTextObjectsEqual = (left: DrawingTextObject[], right: DrawingTextObject[]) => {
   if (left === right) {

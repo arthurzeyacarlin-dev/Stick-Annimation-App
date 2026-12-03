@@ -144,6 +144,7 @@ const createDrawingCompatibilityProjection = (project: UnifiedAnimationProjectV2
             color: item.color,
             bold: item.bold,
             italic: item.italic,
+            ...(item.world ? { world: item.world } : {}),
           };
         }),
       };

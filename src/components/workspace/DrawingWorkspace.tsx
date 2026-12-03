@@ -36,6 +36,7 @@ import {
   DEFAULT_DRAWING_TEXT_FONT,
   drawDrawingTextObject,
   drawScaledDrawingTextObject,
+  textInWorld,
   drawingTextObjectsEqual,
   normalizeDrawingTextRotation,
   type DrawingTextObject,
@@ -782,6 +783,7 @@ const normalizeStoredDrawingTextObject = (
     color: /^#[0-9a-fA-F]{6}$/.test(textObject.color) ? textObject.color : DEFAULT_DRAWING_TEXT_COLOR,
     bold: Boolean(textObject.bold),
     italic: Boolean(textObject.italic),
+    ...(typeof textObject.world === "number" && textObject.world > 0 ? { world: textObject.world } : {}),
   };
 };
 
@@ -4016,6 +4018,9 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
   const activeUnifiedProjectRef = useRef(unifiedProject);
   const [stickByCell, setStickByCell] = useState<Record<string, StickFigureFrameContent>>(() => structuredClone(unifiedProject.compatibility?.stickByCell ?? {}));
   const stickByCellRef = useRef(stickByCell);
+  // (Dec 3 night) words saved before they knew their window's size: they count for the window the project was opened in (drawingText.ts textInWorld)
+  const oldWordsWorld = useRef(0);
+  const wordsIn = (text: DrawingTextObject, world: number): DrawingTextObject => (text.world || !oldWordsWorld.current || !(world > 0) || Math.abs(world - oldWordsWorld.current) < 0.5 ? textInWorld(text, world) : textInWorld({ ...text, world: oldWordsWorld.current }, world));
   const [unifiedCatalogs, setUnifiedCatalogs] = useState<UnifiedProjectCatalogsV2>(() =>
     structuredClone(unifiedProject.document.catalogs ?? { symbols: [], assets: [] }),
   );
@@ -5020,7 +5025,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
           ctx.setTransform(canvas.width / worldWidth, 0, 0, canvas.height / worldHeight, 0, 0);
         }
         for (const textObject of resolution.textObjects) {
-          drawDrawingTextObject(ctx, textObject);
+          drawDrawingTextObject(ctx, wordsIn(textObject, worldWidth));
         }
         if (resolution.symbolInstances?.length && symbolPresentation) {
           drawSymbolInstancesV2(
@@ -5224,7 +5229,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
           const textReferenceWidth = Math.max(1, worldWidth);
           const textReferenceHeight = Math.max(1, worldHeight);
           for (const textObject of resolution.textObjects) {
-            drawScaledDrawingTextObject(ctx, textObject, {
+            drawScaledDrawingTextObject(ctx, wordsIn(textObject, worldWidth), {
               offsetX: 0,
               offsetY: 0,
               scaleX: cssWidth / textReferenceWidth,
@@ -5247,7 +5252,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
         const textScaleX = worldDisplayRect.width / Math.max(1, worldWidth);
         const textScaleY = worldDisplayRect.height / Math.max(1, worldHeight);
         for (const textObject of resolution.textObjects) {
-          drawScaledDrawingTextObject(ctx, textObject, {
+          drawScaledDrawingTextObject(ctx, wordsIn(textObject, worldWidth), {
             offsetX: worldDisplayRect.left,
             offsetY: worldDisplayRect.top,
             scaleX: textScaleX,
@@ -5401,7 +5406,12 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
     };
   }, [renderWorkspaceCanvases, symbolImageCache, unifiedCatalogs.symbols]);
 
+  // (Dec 3 night) words keep their place and size on the page in every window size: see drawingText.ts textInWorld
+  const textWorldNow = (): number => { const width = drawingCanvasRef.current?.getPlaybackSurfaceLayout()?.worldWidth ?? 0; return width > 1 ? width : 0; };
+  const [textWorld, setTextWorld] = useState(0);
+  useEffect(() => { const now = textWorldNow(); if (!oldWordsWorld.current) oldWordsWorld.current = now; setTextWorld(now); }, []);
   const handleAuthoringSurfaceViewportChange = useCallback(() => {
+    { const now = textWorldNow(); if (!oldWordsWorld.current) oldWordsWorld.current = now; setTextWorld(now); }
     if (isTimelinePlayingRef.current) return;
     renderWorkspaceCanvases(layersRef.current, currentFrameIndexRef.current, {
       activeLayerId: activeLayerIdRef.current,
@@ -6965,6 +6975,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
       rotation: normalizeDrawingTextRotation(textObject.rotation),
       color: /^#[0-9a-fA-F]{6}$/.test(textObject.color) ? textObject.color : DEFAULT_DRAWING_TEXT_COLOR,
       text: textObject.text,
+      ...(textWorldNow() ? { world: textWorldNow() } : {}),   // (the canvas says its numbers for the window as it is now)
     })));
 
     if (drawingTextObjectsEqual(currentStateFrame.textObjects, normalizedTextObjects)) {
@@ -8188,7 +8199,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
             sourceTransform: existingRaster?.kind === "drawing-raster/v1" ? structuredClone(existingRaster.sourceTransform ?? null) : null,
           });
         }
-        for (const [textIndex, text] of (frame.textObjects ?? []).entries()) items.push({ itemId: existingItems.filter(item => item.kind === "drawing-text/v1")[textIndex]?.itemId ?? stableId(`text:${layer.id}:${frame.stateId}:${text.id}`), kind: "drawing-text/v1", text: text.text, x: text.x, y: text.y, color: text.color, fontSize: text.fontSize, rotation: text.rotation ?? 0, width: text.width, flipX: Boolean(text.flipX), flipY: Boolean(text.flipY), fontFamily: text.fontFamily, bold: text.bold, italic: text.italic });
+        for (const [textIndex, text] of (frame.textObjects ?? []).entries()) items.push({ itemId: existingItems.filter(item => item.kind === "drawing-text/v1")[textIndex]?.itemId ?? stableId(`text:${layer.id}:${frame.stateId}:${text.id}`), kind: "drawing-text/v1", text: text.text, x: text.x, y: text.y, color: text.color, fontSize: text.fontSize, rotation: text.rotation ?? 0, width: text.width, flipX: Boolean(text.flipX), flipY: Boolean(text.flipY), fontFamily: text.fontFamily, bold: text.bold, italic: text.italic, ...((text.world ?? (oldWordsWorld.current || textWorldNow())) ? { world: text.world ?? (oldWordsWorld.current || textWorldNow()) } : {}) });
         items.push(...structuredClone(symbolInstancesByCellRef.current[`${layer.id}:${frame.stateId}`] ?? []));
         const dormantSourceContent = frame.cellType === "blank-keyframe" && items.length === 0
           ? structuredClone(baseLayer?.cells[ownerIndex]?.content?.dormantSourceContent ?? null)
@@ -10474,7 +10485,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
 
   const wordsOnFrames = useMemo(() => ({
     frame: currentFrameIndex, fps: timelineFps, total: Math.max(1, ...layers.map((layer) => layer.timelineFrames.length)),
-    runOf: (title: DrawingTextObject): [number, number] => titleRun(timelineFramesRef.current.map((_, f) => resolveTimelineTextObjects(timelineFramesRef.current, f)), currentFrameIndexRef.current, title),
+    runOf: (title: DrawingTextObject): [number, number] => { const words = timelineFramesRef.current.map((_, f) => resolveTimelineTextObjects(timelineFramesRef.current, f)), at = currentFrameIndexRef.current; return titleRun(words, at, words[at]?.find((text) => text.id === title.id) ?? title); },
     show: showWordsOnFrames,
   }), [currentFrameIndex, layers, showWordsOnFrames, timelineFps]);
 
@@ -10688,8 +10699,8 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
   }, [nextFrameBitmap, nextFrameTextObjects, previousFrameBitmap, previousFrameTextObjects, onionFramePreviews]);
 
   const activeFrameTextObjects = useMemo(
-    () => resolveTimelineTextObjects(timelineFrames, currentFrameIndex),
-    [currentFrameIndex, timelineFrames],
+    () => { const words = resolveTimelineTextObjects(timelineFrames, currentFrameIndex); return words.some((text) => wordsIn(text, textWorld) !== text) ? words.map((text) => wordsIn(text, textWorld)) : words; },
+    [currentFrameIndex, textWorld, timelineFrames],
   );
   const activeStickCellKey = useMemo(() => {
     const frame = activeLayer?.timelineFrames[currentFrameIndex] ?? null;

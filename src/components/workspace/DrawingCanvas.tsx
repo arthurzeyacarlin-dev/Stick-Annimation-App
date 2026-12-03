@@ -18,6 +18,7 @@ import {
   DEFAULT_DRAWING_TEXT_WIDTH,
   DRAWING_TEXT_FONTS,
   drawDrawingTextObject,
+  textInWorld,
   measureDrawingTextDisplayRect,
   measureDrawingTextLayout,
   measureDrawingTextObjectBounds,
@@ -7660,7 +7661,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           }
           ctx.setTransform(metrics.scaleX, 0, 0, metrics.scaleY,
             -metrics.surfaceWorldLeft * metrics.scaleX, -metrics.surfaceWorldTop * metrics.scaleY);
-          for (const text of textObjects) drawDrawingTextObject(ctx, text, { colorOverride: ONION_TEXT_MASK_COLOR, opacity: 1 });
+          for (const text of textObjects) drawDrawingTextObject(ctx, textInWorld(text, metrics.worldWidth), { colorOverride: ONION_TEXT_MASK_COLOR, opacity: 1 });
           ctx.translate(presentation.offsetX, presentation.offsetY);
           ctx.scale(presentation.scale, presentation.scale);
           ctx.fillStyle = ONION_TEXT_MASK_COLOR;

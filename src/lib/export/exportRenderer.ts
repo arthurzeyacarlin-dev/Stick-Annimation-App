@@ -140,7 +140,10 @@ export async function renderCanonicalExportFrame(
       if (item.kind === "drawing-text/v1") {
         const text = asDrawingText(item);
         if (text) {
-          const transform = rasterReference
+          // (Dec 3 night: words were never in an exported video. Their numbers are said for the drawing world of the window they were typed in, not for the pictures' pixels)
+          const transform = item.world
+            ? resolveExportRasterTransform(canvas.width, canvas.height, item.world, (item.world * stage.height) / Math.max(1, stage.width), EXPORT_AUTHORING_WORLD_SCALE)
+            : rasterReference
             ? resolveExportRasterTransform(
                 canvas.width,
                 canvas.height,

@@ -73,6 +73,7 @@ export type StoredDrawingTextObject = {
   color: string;
   bold: boolean;
   italic: boolean;
+  world?: number;
 };
 
 export type StoredDrawingTimelineFrame = {

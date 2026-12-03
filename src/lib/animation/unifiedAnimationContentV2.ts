@@ -72,6 +72,8 @@ export type UnifiedDrawingTextItemV2 = {
   fontFamily: string;
   bold: boolean;
   italic: boolean;
+  /** how wide the drawing world was (screen pixels) when x, y, width and fontSize were written; missing = an older save */
+  world?: number;
 };
 
 export type UnifiedStickRigItemV2 = {

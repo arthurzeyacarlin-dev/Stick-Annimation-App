@@ -2589,8 +2589,28 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     rotation: item.rotation,
   }), []);
 
+  // (Dec 3, Multi-Frame: move, resize, turn) WHAT IS LIFTED AND WHERE IT IS NOW is told to whoever listens (the Multi-Frame panel). Nothing about the drawing
+  // changes here: a message only. Places are in pixels of the whole drawing world (what the page map counts in), not of the part of it that is kept as a surface.
+  const liftedPieceRef = useRef<{ id: string; from: { cx: number; cy: number; w: number; h: number }; now: { cx: number; cy: number }; source: HTMLCanvasElement; copy: boolean } | null>(null);
+  const tellLiftedPiece = useCallback((session: BitmapSelectionSession | null) => {
+    const item = session && session.owner !== "knife" && !session.structuredStick && session.items.length === 1 ? session.items[0] : null;
+    const host = canvasHostRef.current, canvas = canvasRef.current;
+    if (!item?.sourceCanvas || !host || !canvas) { liftedPieceRef.current = null; return; }
+    const metrics = getAuthoringMetrics();
+    if (!metrics) return;
+    const left = item.flipX ? item.x - item.width : item.x, top = item.flipY ? item.y - item.height : item.y;
+    const now = { cx: (left + item.width / 2) * metrics.scaleX, cy: (top + item.height / 2) * metrics.scaleY, w: item.width * metrics.scaleX, h: item.height * metrics.scaleY };
+    const before = liftedPieceRef.current;
+    // (Duplicate gives the piece a new name while the old one is still held: the first one stays where it is)
+    if (before?.id !== item.id) liftedPieceRef.current = { id: item.id, from: before ? { ...now, cx: before.now.cx, cy: before.now.cy } : now, now, source: item.sourceCanvas, copy: Boolean(before) };
+    const held = liftedPieceRef.current;
+    if (held) held.now = now;
+    if (held) window.dispatchEvent(new CustomEvent("diamond:selection-moved", { detail: { id: held.id, from: held.from, to: now, turned: item.rotation, flipX: item.flipX, flipY: item.flipY, copy: held.copy, source: held.source } }));
+  }, [getAuthoringMetrics]);
+
   const projectBitmapSelectionSessionToViews = useCallback((session: BitmapSelectionSession | null) => {
     bitmapSelectionSessionRef.current = session;
+    tellLiftedPiece(session);
     setActiveBitmapSelectionSession(session);
 
     const boxItem = session?.owner === "select" ? session.items[0] ?? null : null;
@@ -2655,7 +2675,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     if (session?.items.length) {
       setRightPanelTab("Properties");
     }
-  }, [setActiveBoxSelection, setActiveKnifePieceIdState, setActiveKnifePieces, setActiveLassoSelection, setRightPanelTab, toBitmapTransformSelection]);
+  }, [setActiveBoxSelection, setActiveKnifePieceIdState, setActiveKnifePieces, setActiveLassoSelection, setRightPanelTab, tellLiftedPiece, toBitmapTransformSelection]);
 
   const setBitmapSelectionSessionState = useCallback((session: BitmapSelectionSession | null) => {
     if (!session?.items.length) {

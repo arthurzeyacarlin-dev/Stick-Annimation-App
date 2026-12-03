@@ -4,6 +4,7 @@ import type React from "react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { seenCopy } from "@/src/lib/multiFrame/seenOnPage";
 import { meansAdd, wholeHole } from "@/src/lib/multiFrame/meansAdd";
+import { afterAnother, besides, isMoved, landed, liftSeed, placeOfLift, saidOf, type Lifted, type LiftPlace, type Rect } from "@/src/lib/multiFrame/liftedThing";
 import { attachRecipe, growRecipe, pieceRecipe, shapeRecipe, teachFromBox } from "@/src/lib/multiFrame/teachFromBox";
 import { createPortal } from "react-dom";
 import {
@@ -137,6 +138,8 @@ export function firstMovedFrame(states: readonly number[] | undefined, count: nu
   for (let i = 0; i < Math.min(count, states.length); i += 1) { if (i && !same(i)) owner = i; if (states[i] >= 0 && states[i] - states[0] !== owner) return { frame: i, place: states[i] - states[0] }; }
   return states.length < count ? { frame: Math.max(0, states.length - 1), place: count - 1 } : null;
 }
+type LiftTold = Lifted & { source: HTMLCanvasElement };
+const toPicture = (r: Rect, map: { scale: number; offsetX: number; offsetY: number }, stage: readonly number[]): Rect => { const k = stage[1] / 1080, page = (x: number, y: number) => [((x - map.offsetX) / map.scale - 960) * k + stage[0] / 2, ((y - map.offsetY) / map.scale) * k], [cx, cy] = page(r.cx, r.cy); return { cx, cy, w: (r.w / map.scale) * k, h: (r.h / map.scale) * k }; };
 /** (Dec 3) a big thing rubbed out: hardly anything new is on the frame, and something is still drawn (a frame that was cleared has nothing left) */
 export function isBigRubOut(d: ReturnType<typeof exampleDiff>, now: PageInk | null): boolean {
   if (!d.erased || !now || d.changed < 4000) return false; let drew = 0, left = 0; if (d.added) for (let i = 3; i < d.added.data.length; i += 4) if (d.added.data[i]) drew += 1;
@@ -172,7 +175,7 @@ function previewImage(pv: { x: number; y: number; w: number; h: number; bits: st
     ctx.putImageData(img, 0, 0); url = cv.toDataURL(); veilCache.set(key, url); if (veilCache.size > 60) veilCache.delete(veilCache.keys().next().value!);
   }
   const [W, H] = stage, z = page.height / H, left = page.left + page.width / 2 - (W * z) / 2;
-  return <img src={url} alt="" aria-hidden="true" data-v1-fix-preview="" style={{ position: "fixed", left: left + pv.x * z, top: page.top + pv.y * z, width: pv.w * 4 * z, height: pv.h * 4 * z, imageRendering: "pixelated", pointerEvents: "none", zIndex: 40 }} />;
+  return <img src={url} alt="" aria-hidden="true" data-v1-fix-preview="" style={{ position: "fixed", left: left + pv.x * z, top: page.top + pv.y * z, width: pv.w * 4 * z, height: pv.h * 4 * z, maxWidth: "none", imageRendering: "pixelated", pointerEvents: "none", zIndex: 40 }} />;   // (maxWidth: the page squeezes every picture into its parent, and the moved one's parent has no width)
 }
 /** frames it was NOT seen on that lie between frames it WAS seen on (a few frames each side): there it was lost, not gone */
 const missedInside = (unseen: readonly number[], own: number, sp: readonly number[]): number[] => {
@@ -401,6 +404,23 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   /** (Dec 3, a backpack rubbed out, then Undo: "You added something") which versions are nothing but a change kept on ONE frame: version -> that picture */
   const keptOne = useRef(new Map<number, number>());
   const timingSeen = useRef({ sig: "", changed: false });
+  /** (Dec 3, move / resize / turn) what he lifted with the Lasso or Select on which frame, and where it is now - told by the drawing tool (canvas pixels) */
+  const liftRef = useRef<{ frame: number; layerId: string; version: number; detail: LiftTold; done: LiftPlace | null; seed: FixRecolor["track"] | null; /** the moves before this one on the same frame: Undo can bring any of them back */ past: { detail: LiftTold; done: LiftPlace | null; seed: FixRecolor["track"] | null }[] } | null>(null);
+  useEffect(() => {
+    const on = (event: Event) => {
+      const d = (event as CustomEvent<LiftTold>).detail, info = bridge().info(); if (!d || !info) return; const was = liftRef.current, version = controller()?.current.snapshot?.current ?? 0, here = was && was.frame === info.frameIndex && was.layerId === info.layerId && was.version === version ? was : null;
+      const past = here ? [...here.past, { detail: here.detail, done: here.done, seed: here.seed }].slice(-12) : [];
+      if (here && here.detail.id === d.id) { if (JSON.stringify(here.detail.to) !== JSON.stringify(d.to) || here.detail.turned !== d.turned || here.detail.flipX !== d.flipX || here.detail.flipY !== d.flipY) here.past = past; here.detail = d; return; }
+      // (the same thing taken again: what was done before counts, too - if the new piece is taken where the old one was put)
+      const p0 = here && !d.copy ? placeNow.current(here.detail) : null, sure = p0 && here ? Math.abs(d.from.cx - here.detail.to.cx) < 0.5 * here.detail.to.w && Math.abs(d.from.cy - here.detail.to.cy) < 0.5 * here.detail.to.h && isMoved(p0, here.detail.from.w, here.detail.from.h) : false;
+      liftRef.current = { frame: info.frameIndex, layerId: info.layerId, version, detail: d, done: sure && p0 ? (here!.done ? afterAnother(here!.done, p0) : p0) : null, seed: sure ? here!.seed : null, past };
+    };
+    window.addEventListener("diamond:selection-moved", on); return () => window.removeEventListener("diamond:selection-moved", on);
+  }, [bridge]);
+  /** canvas pixels -> the animator's picture pixels, as a recipe */
+  const placeNow = useRef<(d: LiftTold, stage?: readonly number[]) => LiftPlace | null>(() => null);
+  const stageRef = useRef<readonly number[] | null>(null);
+  placeNow.current = (d, stage) => { const st = stage ?? stageRef.current, map = bridge().pageMap(); if (!st || !map) return null; return placeOfLift({ ...d, from: toPicture(d.from, map, st), to: toPicture(d.to, map, st) }); };
   const appliedAll = useRef(new Map<number, { version: number; fixOf: number; frame: number; span: [number, number]; skip?: number[] }>());
   const verRef = useRef<number | null>(null);                  // the AI version the bar's words are about
   // (his OWN layers) the drawing of the frame he is on, as it was BEFORE he changed it: what he changes is read against it
@@ -660,6 +680,35 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       // (Dec 3, a backpack rubbed out: the eraser's soft edge on dark parts was taken for something he drew, and the panel did not know what he meant)
       const onlyRub = (d: ReturnType<typeof exampleDiff>) => (isBigRubOut(d, now) ? { ...d, added: null, addedMask: null } : d);
       const full = onlyRub(exampleDiff(raw as FixPicture, now, mine.map(inPicture)));   // everything he changed on this frame since the pictures were read
+      // (Dec 3, Oliver: move, resize, turn) HE TOOK A THING WITH THE LASSO AND PUT IT ELSEWHERE, BIGGER OR TURNED: the drawing tool said exactly what he did. The
+      // same is done with that thing on every frame, with its own pixels there (multiFrame/movePlace.ts)
+      stageRef.current = pics.stage;
+      if (full.changed < 12) { tooBigSaid.current = ""; setDone((d) => (d && /^(That changed most of the drawing|One thing at a time)/.test(d.text) ? null : d)); }
+      // (kept in mind per version, never thrown away: after Undo of the button his moved piece is on the frame again. Whether it really lies there is looked at, in its colours)
+      { const L = liftRef.current; if (L && L.frame === frame && L.layerId === info.layerId && L.version === (c.current.snapshot?.current ?? 0) && full.changed >= 12 && !removingRef.current) {
+        const map = b.pageMap(), k = 1080 / pics.stage[1], page = (a: number, d: ArrayLike<number>, i: number) => (d[i + a] * d[i + 3]) / 255 + 255 - d[i + 3];
+        // (does it really lie there now? not moved and then deleted, not undone)
+        const like = (sx: number, sy: number, x: number, y: number) => { if (!now) return false; const ix = Math.floor((960 + (x - pics.stage[0] / 2) * k - now.x0) * now.scale), iy = Math.floor((y * k - now.y0) * now.scale), o = ix >= 0 && iy >= 0 && ix < now.width && iy < now.height ? 4 * (iy * now.width + ix) : -1, r = 4 * (Math.min(raw.height - 1, Math.floor(sy)) * raw.width + Math.min(raw.width - 1, Math.floor(sx))); let e = 0; for (let a = 0; a < 3; a += 1) e += Math.abs((o < 0 ? 255 : page(a, now.data, o)) - page(a, raw.data, r)); return e < 150; };
+        // what he did last - together with what he did before it, or (that was undone) alone - and else an earlier one that Undo brought back
+        const ways: { detail: LiftTold; done: LiftPlace | null; seed: FixRecolor["track"] | null }[] = [L, ...(L.done ? [{ detail: L.detail, done: null, seed: null }] : []), ...[...L.past].reverse()];
+        for (const go of ways) {
+          const one = map ? placeNow.current(go.detail, pics.stage) : null, p = one ? (go.done ? afterAnother(go.done, one) : one) : null, r0 = map ? toPicture(go.detail.from, map, pics.stage) : null; if (!p || !r0 || !isMoved(p, r0.w, r0.h)) continue;
+          if (go === L) why("he took a piece and put it elsewhere", { place: p, piece: r0, map });
+          if (!go.seed) { const cv = go.detail.source, px = cv.width && cv.height ? cv.getContext("2d", { willReadFrequently: true })?.getImageData(0, 0, cv.width, cv.height) : null; if (px) go.seed = liftSeed(picture, r0, (u, v) => { const x = Math.floor(u * px.width), y = Math.floor(v * px.height); return x >= 0 && y >= 0 && x < px.width && y < px.height && px.data[4 * (y * px.width + x) + 3] > 40; }, seenAs()); }
+          if (go.seed && landed(go.seed, p, like, pics.stage)) {
+            if (go !== L) { L.detail = go.detail; L.done = go.done; L.seed = go.seed; }
+            // (he moved a thing AND drew or rubbed something else: the other change would be lost on the way. One thing at a time, said plainly.)
+            if (besides([full.erased, full.addedMask], L.seed!, p) > 120) { last.current = null; setBar(null); setRange(null); setMoves({}); why("a moved thing and something else besides"); const note = "One thing at a time: you moved something and changed something else, too. Press Undo to take the last one back, press the blue button for the first, then do the other."; window.clearTimeout(doneTimer.current); setDone((d) => (d?.text === note ? d : { text: note, undo: false })); return; }   // (it stays until he did it)
+            const round = (v: number) => Math.round(v * 10000) / 10000, place: LiftPlace = { m: [round(p.m[0]), round(p.m[1]), round(p.m[2]), round(p.m[3])], t: [round(p.t[0]), round(p.t[1])], from: [round(p.from[0]), round(p.from[1])], ...(p.copy ? { copy: true } : {}) }, sig = `lift/${JSON.stringify(place)}`, was = last.current;
+            if (was?.smart && was.frame === frame && was.sig === sig) return;
+            const smart: Understood = { kind: "remove", many: 1, recolor: { from: [], max: pics.stage[0] * pics.stage[1], min: 1, box: [go.seed.x, go.seed.y, go.seed.w, go.seed.h], to: null, track: go.seed, place } };
+            queue.current.delete(picture); window.clearTimeout(keepTimer.current); plainRef.current = false;
+            last.current = { frame, picture, timing, full: stepOf(full), stage: pics.stage, count, placed, cover: { recolor: smart.recolor, rest: null }, smart, sig, msgSig: sig, raw: copyPic(raw) };
+            why("moved, bigger or turned", place); setDone(null); setNoAi(false); window.clearTimeout(barTimer.current); setBar({ frame, state: "kept" }); return;
+          }
+        }
+        why("...but that is not what lies there now", { seed: L.seed ? [L.seed.x, L.seed.y, L.seed.w, L.seed.h] : null, seen: now ? [now.x0, now.y0, now.width, now.height, now.scale] : null });
+      } }
       // (not a fix - the frame was cleared, or it is not this picture at all: never kept)
       // (Dec 3, a whole trampoline rubbed out: on white paper that is most of what is drawn, and the panel stayed silent) a big RUB-OUT is a message
       // as long as something is still drawn and he drew nothing new
@@ -885,8 +934,12 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
     // wanted") a thing he SHOWED (understood) that is on his frame only - an extra hand for one frame - is done on that frame. Only a
     // change that is not understood yet waits for him to show it on another frame.)
     if (!l.smart && unseen.length && unseen.length >= span[1] - span[0] + (l.frame >= span[0] && l.frame <= span[1] ? 0 : 1)) { say("I can't see it on the other frames yet. Go to a frame and drag the blue box onto it, or tick \"It doesn't move\"."); return; }
-    setRange(null); setMoves({}); setBar(null); bridge().goToFrame(l.frame);
+    setRange(null); setMoves({}); setBar(null);
     { const n = span[1] - span[0] + 1 - unseen.length; setBusy(`Working on ${n} ${n === 1 ? "frame" : "frames"}… about ${Math.max(2, Math.round(n * 0.08))} seconds`); }
+    // (Dec 3, the crystal in the mine) A PIECE STILL HELD BY THE LASSO is put down first, the app's own way: one frame over and back. Held while the new pictures came,
+    // his frame's picture landed on frame 1.
+    if (liftRef.current && bridge().info()?.frameIndex === l.frame) { bridge().goToFrame(l.frame > 0 ? l.frame - 1 : 1); await new Promise((r) => setTimeout(r, 80)); }
+    bridge().goToFrame(l.frame);
     try {
       // his own frame's fix is kept first; then the same fix goes on the others (the pictures come back and are put on the canvas)
       // (Dec 2) his own drawing goes on his frame together with the others (ownClean), in the same new version: Undo takes it all back as one.
@@ -936,7 +989,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       bridge().goToFrame(l.frame);   // (putting the animation on the canvas goes to its first frame: he stays on the frame he fixed)
       const lost = byHand ? 0 : c.lastFixLost, missed = cover ? c.lastFixMissed : 0;
       if (gone) { removingRef.current = false; tintRef.current = false; setRemoving(false); setTinting(false); }
-      if (smart) { const n2 = span[1] - span[0] + 1 - unseen.length, miss = c.lastFixMissed; plainRef.current = false; kindRef.current = null; const many = (l.smart?.many ?? 1) > 1, bad = miss; say(`Done: ${l.smart?.recolor.attach ? "your drawing is on it, moving with it," : l.smart?.kind === "remove" ? (many ? "they are gone" : "it is gone") : l.smart?.recolor.grow ? "it is bigger" : l.smart?.recolor.fade ? "it is more see-through" : many ? "they have their new colour" : "it has its new colour"} on ${Math.max(1, n2 - miss)} ${n2 - miss === 1 ? "frame" : "frames"}, in ${many ? "their" : "its"} own shape on each · free. ${unseen.length ? `I didn't find ${many ? "them" : "it"} on the other ${unseen.length === 1 ? "frame" : `${unseen.length} frames`}, so ${unseen.length === 1 ? "that one stays" : "those stay"} as ${unseen.length === 1 ? "it was" : "they were"}. ` : ""}${bad ? `On ${bad} ${bad === 1 ? "frame" : "frames"} I couldn't make ${many ? "all of them" : "it"} out, so ${bad === 1 ? "that one is" : "those are"} as ${bad === 1 ? "it was" : "they were"}${l.smart?.kind === "remove" ? ": go to one, drag the box onto the thing and press the button again" : ""}. ` : ""}Press play to check it.`, true); }
+      if (smart) { const n2 = span[1] - span[0] + 1 - unseen.length, miss = c.lastFixMissed; plainRef.current = false; kindRef.current = null; const many = (l.smart?.many ?? 1) > 1, bad = miss; say(`Done: ${l.smart?.recolor.attach ? "your drawing is on it, moving with it," : l.smart?.recolor.place ? saidOf(l.smart.recolor.place as LiftPlace).done : l.smart?.kind === "remove" ? (many ? "they are gone" : "it is gone") : l.smart?.recolor.grow ? "it is bigger" : l.smart?.recolor.fade ? "it is more see-through" : many ? "they have their new colour" : "it has its new colour"} on ${Math.max(1, n2 - miss)} ${n2 - miss === 1 ? "frame" : "frames"}, in ${many ? "their" : "its"} own shape on each · free. ${unseen.length ? `I didn't find ${many ? "them" : "it"} on the other ${unseen.length === 1 ? "frame" : `${unseen.length} frames`}, so ${unseen.length === 1 ? "that one stays" : "those stay"} as ${unseen.length === 1 ? "it was" : "they were"}. ` : ""}${bad ? `On ${bad} ${bad === 1 ? "frame" : "frames"} I couldn't make ${many ? "all of them" : "it"} out, so ${bad === 1 ? "that one is" : "those are"} as ${bad === 1 ? "it was" : "they were"}${l.smart?.kind === "remove" ? ": go to one, drag the box onto the thing and press the button again" : ""}. ` : ""}Press play to check it.`, true); }
       else if (gone && l.tint) say(`Done: it has its new colour on ${span[0] === span[1] ? `frame ${span[0] + 1}` : `frames ${span[0] + 1}–${span[1] + 1}`} · free. ${lost + missed ? `On ${lost + missed} of them I couldn't find it, so ${lost + missed === 1 ? "that one stays" : "those stay"} as ${lost + missed === 1 ? "it was" : "they were"}. ` : ""}Press play to check it.`, true);
       else if (gone) say(`Done: it is gone on ${span[0] === span[1] ? `frame ${span[0] + 1}` : `frames ${span[0] + 1}–${span[1] + 1}`} · free. ${lost + missed ? `On ${lost + missed} of them I couldn't find it, so ${lost + missed === 1 ? "that one stays" : "those stay"} as ${lost + missed === 1 ? "it was" : "they were"}. ` : ""}Press play to check it.`, true);
       else if (l.show) { plainRef.current = false; kindRef.current = null; const n2 = span[1] - span[0] + 1 - unseen.length; say(`Done: your change is on ${n2} ${n2 === 1 ? "frame" : "frames"} · free.${unseen.length ? ` The other ${unseen.length} stay as they were.` : ""} Press play to check it.`, true); }
@@ -1432,7 +1485,13 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
         // (Nov 30 council, step 4) WHAT WILL CHANGE on this frame: the thing's own pixels, in its new colour (or a white veil where it
         // will be taken away) - exactly what the button does here. Nothing on a frame left alone.
         const pv = l.smart && !unsure ? previewsRef.current[l.placed ? l.placed[seen] : fixPictureOfFrame(seen, l.timing)] : undefined;
-        const veil = pv ? previewImage(pv, l.smart?.recolor.to ?? null, l.stage) : null;
+        const pl = l.smart?.recolor.place;
+        if (pl && home) return null;   // (he holds the piece itself there: its own handles must not lie under mine)
+        const veil0 = pv ? previewImage(pv, l.smart?.recolor.to ?? null, l.stage) : null;
+        // (moved, bigger, turned: where it goes is shown in blue)
+        const goes = pv && pl && !home ? previewImage(pv, [0, 110, 255], l.stage) : null, zoomP = goes ? (goes.props as { style: { width: number } }).style.width / (pv!.w * 4) : 1;
+        const mx = pv ? pv.x + pv.w * 2 : 0, my = pv ? pv.y + pv.h * 2 : 0, ht = pl && thingBox(l), hx = ht ? ht[0] + ht[2] / 2 : mx, hy = ht ? ht[1] + ht[3] / 2 : my, tx = pl ? pl.t[0] + (pl.from ? (pl.m[0] - 1) * (hx - pl.from[0]) + pl.m[1] * (hy - pl.from[1]) : 0) : 0, ty = pl ? pl.t[1] + (pl.from ? pl.m[2] * (hx - pl.from[0]) + (pl.m[3] - 1) * (hy - pl.from[1]) : 0) : 0;
+        const veil = veil0 && pl ? <>{!pl.copy && !home && veil0}{goes && <span style={{ position: "fixed", left: 0, top: 0, zIndex: 40, pointerEvents: "none", transformOrigin: `${(goes.props as { style: { left: number } }).style.left + pv!.w * 2 * zoomP}px ${(goes.props as { style: { top: number } }).style.top + pv!.h * 2 * zoomP}px`, transform: `translate(${tx * zoomP}px, ${ty * zoomP}px) matrix(${pl.m[0]}, ${pl.m[2]}, ${pl.m[1]}, ${pl.m[3]}, 0, 0)` }}>{goes}</span>}</> : veil0;
         if (veil && !home) return <>{veil}{boxOther()}</>;
         if (veil && home) return <>{veil}{boxHome()}</>;
         return home ? boxHome() : boxOther();
@@ -1470,7 +1529,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
           removingRef.current = false; tintRef.current = false; setRemoving(false); setTinting(false);
           if (had) { last.current = null; setBar(null); say("Okay, nothing is changed on the other frames. What you painted is still on this frame: Undo takes it away."); window.setTimeout(() => lookRef.current(), 80); }
         };
-        const what = !l ? "" : l.show ? (l.full.draw ? "You added something. I put your drawing on the other frames." : "You added a hole, like eyes or a mouth. I put it on the other frames.") : l.smart?.recolor.part ? "Understood: this part goes. I rub it out on every frame, right where it is there. Where it lies on something, I close the gap." : l.smart ? (l.smart.kind === "remove" ? `Understood: ${l.smart.many > 1 ? "these things go" : "this thing goes"}. I take ${l.smart.many > 1 ? "them" : "it"} off every frame myself, in the shape ${l.smart.many > 1 ? "they have" : "it has"} there.` : l.smart.recolor.grow ? `Understood: this thing gets ${Math.round((l.smart.recolor.grow[0] - 1) * 100)}% bigger. I make it bigger myself on every frame, in the shape it has there.` : l.smart.recolor.fade ? `Understood: this thing gets more see-through (${Math.round(l.smart.recolor.fade * 100)}%). I do it myself on every frame, in the shape it has there.` : `Understood: a new colour for ${l.smart.many > 1 ? `these ${l.smart.many} things` : "this thing"}. I colour ${l.smart.many > 1 ? "them" : "it"} myself on every frame, in the shape ${l.smart.many > 1 ? "they have" : "it has"} there.`)
+        const what = !l ? "" : l.show ? (l.full.draw ? "You added something. I put your drawing on the other frames." : "You added a hole, like eyes or a mouth. I put it on the other frames.") : l.smart?.recolor.part ? "Understood: this part goes. I rub it out on every frame, right where it is there. Where it lies on something, I close the gap." : l.smart?.recolor.place ? `Understood: ${saidOf(l.smart.recolor.place as LiftPlace).does}. I do the same on every frame, with the thing as it looks there.` : l.smart ? (l.smart.kind === "remove" ? `Understood: ${l.smart.many > 1 ? "these things go" : "this thing goes"}. I take ${l.smart.many > 1 ? "them" : "it"} off every frame myself, in the shape ${l.smart.many > 1 ? "they have" : "it has"} there.` : l.smart.recolor.grow ? `Understood: this thing gets ${Math.round((l.smart.recolor.grow[0] - 1) * 100)}% bigger. I make it bigger myself on every frame, in the shape it has there.` : l.smart.recolor.fade ? `Understood: this thing gets more see-through (${Math.round(l.smart.recolor.fade * 100)}%). I do it myself on every frame, in the shape it has there.` : `Understood: a new colour for ${l.smart.many > 1 ? `these ${l.smart.many} things` : "this thing"}. I colour ${l.smart.many > 1 ? "them" : "it"} myself on every frame, in the shape ${l.smart.many > 1 ? "they have" : "it has"} there.`)
           : l.own ? "It's on your own drawing." : "I'm not sure which thing you mean yet. Your change stays on this frame only.";
         return <div className="fxp" data-multi-frame-steps="" data-workspace-theme-exempt="">
           <div className="fxp-head"><FixIcon size={20} /><strong>Multi-Frame</strong><button type="button" className="fxp-quiet" title="Turn Multi-Frame off" onClick={() => turn(false)}>Turn off</button></div>
@@ -1478,7 +1537,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
             <i>{has ? "✓" : "1"}</i>
             <div><b>{bar && bar.state === "failed" ? `Frame ${bar.frame + 1} is changed, but the AI couldn't note it yet` : has && l ? (l.remove ? `Got it, on frame ${l.frame + 1}` : `Frame ${l.frame + 1} changed`) : removing ? (tinting ? "Paint a bit of the thing in its new colour" : "Scribble over the thing") : retimed ? "The timing was changed" : "Change this frame"}</b>
               <span>{bar && bar.state === "failed" ? `${bar.why ?? ""} Your change is still on the frame.` : has ? (l?.tint ? "I know the thing and its new colour." : l?.remove ? "I know what goes." : what) : removing ? (tinting ? "Pick the new colour for the Pencil, then paint on the thing. A dab is enough." : "Paint over what should go, with the Pencil, in any colour. Rough is fine.") : retimed ? "You held, added or removed frames, so I can't tell any more which frame is which. I changed nothing. Press Undo until the timing is back, do your Multi-Frame changes first, and do the timing last. Drawing on one frame always works." : "Draw, erase or move something on it, with any tool."}</span>
-              {has && l && !l.own && !l.remove && bar?.state !== "failed" && <div className="fxp-row fxp-kind" data-v1-fix-kind="" role="group" aria-label="What is this change?">
+              {has && l && !l.own && !l.remove && !l.smart?.recolor.place && bar?.state !== "failed" && <div className="fxp-row fxp-kind" data-v1-fix-kind="" role="group" aria-label="What is this change?">
                 <button type="button" aria-pressed={Boolean(l.show)} disabled={off} onClick={() => { if (!l.show) setMyself(); }}>{l.full.draw ? "Add my drawing" : "Add this hole"}</button>
                 <button type="button" aria-pressed={!l.show} disabled={off} onClick={() => { if (l.show) findInstead(); }}>{l.full.draw ? "Recolour the thing" : "Take the thing off"}</button>
               </div>}
@@ -1507,8 +1566,9 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
                       // simply is not there: said so, and nothing is asked of him there. Only a frame in the MIDDLE of where it is, that it
                       // was not seen on, is pointed at.)
                       return <span data-v1-fix-auto="" data-v1-fix-unseen={unseen.length}>{it === "it" ? "It is" : "They are"} on <b>{on} of {n}</b> frames{on <= 12 ? ` (${framesWords(sp, unseen, l.frame)})` : ""}. On the grey frames I didn't find {it}, so I leave them alone.{holes.length ? <> On <b>{holes.length}</b> {holes.length === 1 ? "frame" : "frames"} in between I lost {it}: if you see {it} there, drag the box onto {it}.</> : <> See {it} on a grey frame after all? Drag the box onto {it}.</>}</span>; })()
+                    : l.smart?.recolor.place ? <span data-v1-fix-auto="">I found it on every frame. Slide through: <b>blue</b> is where it goes. Is the box on the wrong thing on some frame? Drag it onto the thing by its tag.</span>
                     : <span data-v1-fix-auto="">I found {(l?.smart?.many ?? 1) > 1 ? "them" : "it"} on every frame. Slide through: is the <b>blue box</b> on your thing? Then leave it. Is it somewhere else? Drag it onto the thing{l?.smart?.recolor.track ? <> by its tag. Missed a part, or took a part that isn't it? Paint over the part I missed, or rub off the part that isn't it, on any frame - I learn from that and fix every frame.</> : <> - I learn from that.</>}</span>}
-                  {l.smart && !l.own && live && <span className="fxp-hint" data-v1-fix-reteach="">Wrong thing? On frame {l.frame + 1}, pull the box around the thing you mean: I learn it again.</span>}
+                  {l.smart && !l.own && live && !l.smart.recolor.place && <span className="fxp-hint" data-v1-fix-reteach="">Wrong thing? On frame {l.frame + 1}, pull the box around the thing you mean: I learn it again.</span>}
                   {live && lostRuns(unseen, l, sp, goneRef.current).length > 0 && <button type="button" data-v1-fix-goto="" disabled={off} onClick={() => { const hs = lostRuns(unseen, l, sp, goneRef.current); go(hs.find((f) => f > lookAt) ?? hs[0]); }}>Show me where I lost it</button>}
                   {live && <div className="fxp-walk">
                     <button type="button" disabled={off || lookAt <= sp[0]} aria-label="Frame before" onClick={() => go(lookAt - 1)}>◀</button>
@@ -1530,7 +1590,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
                 : !l.cover?.recolor.mask && <div className="fxp-set"><span>Clean-up around it</span><div className="fxp-row">{(["Tight", "Normal", "Wide"] as const).map((name, k) => <button key={name} type="button" disabled={off} aria-pressed={opt.ring === k} onClick={() => setOpt((was) => ({ ...was, ring: k as 0 | 1 | 2 }))}>{name}</button>)}</div></div>}
             </div></div>}
           {has && <button type="button" data-hover="bright" className="fxb-primary fxp-go" data-v1-fix-range-go="" disabled={off || (!l?.smart && !l?.remove && !l?.own && !l?.show) || (sp[0] === sp[1] && !l?.remove) || (liveRef.current && Boolean(l) && !l?.own && !l?.remove && (finding || foundFor.current !== l || unseenFrames(moves, keysRef.current, l!.frame, sp[0], sp[1], Boolean(last.current?.show), goneRef.current).length >= sp[1] - sp[0]))} onClick={() => { const hand = !(autoWay && !follow && !l?.own); setFollow(false); void sameOnMore(sp, hand); }}>
-            {busy ? "Working…" : l?.tint ? (sp[0] === sp[1] ? `Recolour it on frame ${sp[0] + 1}` : `Recolour it on frames ${sp[0] + 1}–${sp[1] + 1}`) : l?.remove ? (sp[0] === sp[1] ? `Remove it on frame ${sp[0] + 1}` : `Remove it on frames ${sp[0] + 1}–${sp[1] + 1}`) : (() => { const u = l && liveRef.current && !l.own && foundFor.current === l && !finding ? unseenFrames(moves, keysRef.current, l.frame, sp[0], sp[1], Boolean(last.current?.show), goneRef.current).length : 0, k = sp[1] - sp[0] + 1 - u, verb = l?.smart ? (l.smart.kind === "remove" ? (l.smart.many > 1 ? "Take them off" : "Take it off") : l.smart.many > 1 ? "Colour them on" : "Colour it on") : "Put it on"; return !l?.smart && !l?.own && !l?.show ? "Put the box around the thing first" : u && k <= 1 && !l?.smart ? "First show me where it is on another frame" : `${verb} ${Math.max(1, k)} ${k <= 1 ? "frame" : "frames"}`; })()}</button>}
+            {busy ? "Working…" : l?.tint ? (sp[0] === sp[1] ? `Recolour it on frame ${sp[0] + 1}` : `Recolour it on frames ${sp[0] + 1}–${sp[1] + 1}`) : l?.remove ? (sp[0] === sp[1] ? `Remove it on frame ${sp[0] + 1}` : `Remove it on frames ${sp[0] + 1}–${sp[1] + 1}`) : (() => { const u = l && liveRef.current && !l.own && foundFor.current === l && !finding ? unseenFrames(moves, keysRef.current, l.frame, sp[0], sp[1], Boolean(last.current?.show), goneRef.current).length : 0, k = sp[1] - sp[0] + 1 - u, verb = l?.smart?.recolor.place ? saidOf(l.smart.recolor.place as LiftPlace).verb : l?.smart ? (l.smart.kind === "remove" ? (l.smart.many > 1 ? "Take them off" : "Take it off") : l.smart.many > 1 ? "Colour them on" : "Colour it on") : "Put it on"; return !l?.smart && !l?.own && !l?.show ? "Put the box around the thing first" : u && k <= 1 && !l?.smart ? "First show me where it is on another frame" : `${verb} ${Math.max(1, k)} ${k <= 1 ? "frame" : "frames"}`; })()}</button>}
           {has && l?.remove && !busy && <button type="button" className="fxp-quiet fxp-cancel" onClick={stopRemove}>Cancel</button>}
           {!has && busy && <div className="fxp-next" role="status"><i className="fxb-spin" aria-hidden="true" /> {busy}</div>}
           {done && !busy && <div className="fxp-done" role="status"><span>{done.text}</span>

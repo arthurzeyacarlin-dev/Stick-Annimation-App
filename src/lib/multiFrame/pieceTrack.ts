@@ -6,6 +6,7 @@
 // is SEEN (the still place), so taking a thing off never smears. Pure pixel math: no AI, nothing paid.
 
 import { fillHole } from "./fillHole.ts";
+import { placeThing, type PlaceHere } from "./movePlace.ts";
 import { behindOf, growShape, paintArea, withOutline } from "./shapeFollow.ts";
 
 export type Pic = { width: number; height: number; data: ArrayLike<number> };
@@ -639,8 +640,9 @@ export function isInk(tr: { /** (a black head) */ ink?: boolean; limb?: unknown;
 /** THE EDIT on one picture, on the thing's own pixels there (hm = where it is on this frame). to = new colour (mid = its middle
  *  lightness on his frame, its light and dark kept); fade = more see-through by that much; grow = [times, ax, ay]; none = it goes.
  *  What is behind it comes from the still place where that is seen, else is closed smoothly from around it. -> pixels changed */
-export function applyTracked(pic: { width: number; height: number; data: Uint8ClampedArray | Uint8Array }, hm: HalfMask, edit: { to: readonly number[] | null; mid: number; fade?: number; grow?: readonly number[]; mk?: Makeup; ink?: boolean }, flip: boolean, still: Still | null): number {
+export function applyTracked(pic: { width: number; height: number; data: Uint8ClampedArray | Uint8Array }, hm: HalfMask, edit: { to: readonly number[] | null; mid: number; fade?: number; grow?: readonly number[]; mk?: Makeup; ink?: boolean; /** moved, bigger, turned (movePlace.ts) */ place?: PlaceHere }, flip: boolean, still: Still | null): number {
   const W = pic.width, H = pic.height, d = pic.data;
+  if (edit.place) { const { place, ...rest } = edit; return placeThing(pic, hm, place, flip, still, hm.all && still ? null : fullMask(pic, hm, flip), () => applyTracked(pic, hm, { ...rest, to: null }, flip, still)); }
   if (hm.all && !edit.to && !edit.fade && !edit.grow && still && still.width === W && still.height === H) { let n = 0;
     for (let y = 0; y < hm.h * 2; y += 1) for (let x = 0; x < hm.w * 2; x += 1) { if (!hm.m[(y >> 1) * hm.w + (x >> 1)]) continue; const LX = hm.x0 * 2 + x, Y = hm.y0 * 2 + y; if (LX >= W || Y >= H) continue; const k = Y * W + LX, i = 4 * (Y * W + (flip ? W - 1 - LX : LX)); if (!still.ok[k]) continue; for (let c = 0; c < 4; c += 1) d[i + c] = still.data[4 * k + c]; n += 1; }
     joinSomeone(pic, hm, flip, still); return n; }

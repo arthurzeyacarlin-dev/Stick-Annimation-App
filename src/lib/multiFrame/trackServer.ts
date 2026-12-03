@@ -13,6 +13,7 @@ import { twinRun, twinsOf } from "./twinTrack.ts";
 import { cleanOf } from "./bodyGuide.ts";
 import { goneStill } from "./goneStill.ts";
 import { headThing } from "./headPart.ts";
+import { atEdge, liftOff, middles, thingColours, type Place, type PlaceHere, type Whole } from "./movePlace.ts";
 import { bodyMasks, bodySet, bodyThing, type BodyThing } from "./bodyPart.ts";
 import { limbFollow, limbFromMask, limbOnOwn, limbPlace, limbUnder, type LimbModel } from "./limbTrack.ts";
 import { byOwnShape, fillInside, findByMakeup, makeupOf, segment, stillBehind, thingOnOwn, trackThing, midOf, type Half, type HalfMask, type Makeup, type Seg, type Still } from "./pieceTrack.ts";
@@ -39,8 +40,8 @@ function segPool(size = Math.max(1, Math.min(3, cpus().length - 2))) {
   return { seg, close };
 }
 
-export type TrackSeed = { own: number; x: number; y: number; w: number; h: number; bits: string; /** (Dec 3) he rubbed it out: it goes */ gone?: boolean };
-export type Tracked = { /** painted as a black line or black shape (isInk) */ ink?: boolean; /** (Dec 3) a still thing that goes: the place it stands on, on the frames where it stands there */ gone?: Map<number, HalfMask>; /** (Dec 2) the jump tracker + the judge: what the one answer is made from */ way?: string; /** (Dec 2) it is a part of a body: an arm, a leg, the body line */ body?: BodyThing; jump?: { map: JumpMap; facts: JumpFact[]; old: Map<number, HalfMask>; still: boolean; /** it has look-alikes: followed together with them, by movement */ twins?: ReturnType<typeof twinsOf>; w: number; h: number }; graph?: { brain: Brain; inStroke: (x: number, y: number) => boolean }; label?: { pal: Uint8Array; dark: boolean }; limb?: LimbModel; part?: { model: PartModel; wholes: Map<number, HalfMask>; tips: Map<number, number>; w: number; h: number }; masks: Map<number, HalfMask>; lost: Set<number>; mid: number; mk?: Makeup; memory?: Memory; unsure?: Set<number>; still?: Promise<Still | null>; wait?: (a: number, b: number) => Promise<void>; done?: Promise<void>; live?: (i: number) => HalfMask | null };
+export type TrackSeed = { own: number; x: number; y: number; w: number; h: number; bits: string; /** (Dec 3) he rubbed it out: it goes */ gone?: boolean; /** (movePlace.ts) it is moved, made bigger or turned: a head is told by the head helper first */ moved?: boolean };
+export type Tracked = { /** (movePlace.ts) the thing whole, as it is on his frame: for frames where a part of it lies outside the picture */ whole?: Promise<Whole | null>; colours?: Promise<Float32Array | null>; /** (movePlace.ts) where the thing's middle is on every frame, how far it is turned and how much bigger it is against his frame, and whether someone stands in front of it */ mids?: Map<number, [number, number]>; turns?: Map<number, number>; bigs?: Map<number, number>; under?: boolean; /** painted as a black line or black shape (isInk) */ ink?: boolean; /** (Dec 3) a still thing that goes: the place it stands on, on the frames where it stands there */ gone?: Map<number, HalfMask>; /** (Dec 2) the jump tracker + the judge: what the one answer is made from */ way?: string; /** (Dec 2) it is a part of a body: an arm, a leg, the body line */ body?: BodyThing; jump?: { map: JumpMap; facts: JumpFact[]; old: Map<number, HalfMask>; still: boolean; /** it has look-alikes: followed together with them, by movement */ twins?: ReturnType<typeof twinsOf>; w: number; h: number }; graph?: { brain: Brain; inStroke: (x: number, y: number) => boolean }; label?: { pal: Uint8Array; dark: boolean }; limb?: LimbModel; part?: { model: PartModel; wholes: Map<number, HalfMask>; tips: Map<number, number>; w: number; h: number }; masks: Map<number, HalfMask>; lost: Set<number>; mid: number; mk?: Makeup; memory?: Memory; unsure?: Set<number>; still?: Promise<Still | null>; wait?: (a: number, b: number) => Promise<void>; done?: Promise<void>; live?: (i: number) => HalfMask | null };
 type SharpLike = (input: string) => { metadata(): Promise<{ width?: number; height?: number }>; flatten(o: { background: string }): { resize(w: number, h: number, o: object): { raw(): { toBuffer(o: { resolveWithObject: true }): Promise<{ data: Buffer; info: { width: number; height: number; channels: number } }> } } } };
 
 const kept = keep("old tracks", () => [] as { key: string; value: Promise<Tracked | null> }[]);
@@ -251,16 +252,18 @@ export function trackOn(sharp: SharpLike, file: (i: number) => string, count: nu
   const value = (async (): Promise<Tracked | null> => {
     const meta = await sharp(file(seed.own)).metadata(), hw = Math.floor((meta.width ?? 2) / 2), hh = Math.floor((meta.height ?? 2) / 2), read = halfReader(sharp, file, hw, hh), own = await read(seed.own), om = thingOf(own, seedTest(seed)); if (!om && !seed.gone) return trackOld(sharp, file, count, seed, readSeen);
     // (Dec 3, big objects) he rubbed out a thing that stands still: what he rubbed is the thing
+    // (Dec 3, Fill on a head) the head itself gets a colour, or goes
+    const asHead = async (): Promise<Tracked | null> => { if (!om) return null; const hd = await firstThis(() => headThing(sharp as never, file, read, count, seed.own, om)).catch(() => null); if (process.env.MF_DEBUG) console.log("head:", hd?.masks.size ?? 0); if (hd) { const hm = hd.masks; const lost = new Set<number>(); for (let i = 0; i < count; i += 1) if (!hm.has(i)) lost.add(i);
+      let k = 0; for (let y = 0; y < om.h; y += 1) for (let x = 0; x < om.w; x += 1) if (om.m[y * om.w + x]) { const q = 3 * ((om.y0 + y) * own.w + om.x0 + x); if (own.rgb[q] + own.rgb[q + 1] + own.rgb[q + 2] < 210) k += 1; } const dark = k > 0.6 * om.count;
+      const out: Tracked = { mids: hd.mids, turns: hd.turns, bigs: hd.bigs, gone: hm, way: "head", ink: dark, masks: new Map(hm), lost, unsure: new Set(), mid: midOf(own, hm.get(seed.own)!), mk: makeupOf(own, segment(own), hm.get(seed.own)!), wait: async () => undefined, done: Promise.resolve(), live: (i: number) => hm.get(i) ?? null };
+      Object.defineProperty(out, "still", { configurable: true, enumerable: true, get() { const p = (async () => { const pick: number[] = []; for (let k = 0; k < 9; k += 1) pick.push(Math.round((k * (count - 1)) / 8)); return stillBehind(await Promise.all([...new Set(pick)].map(async (i) => ({ pic: await readSeen(i), hm: hm.get(i) ?? null })))); })(); Object.defineProperty(out, "still", { value: p, enumerable: true }); return p; } });
+      return out; } return null; };
+    { const h = seed.moved ? await asHead() : null; if (h) return h; }
     const gone = seed.gone ? await firstThis(() => goneStill(read, readSeen, count, seed.own, seedTest(seed), om)).catch((e) => { console.error("[multi-frame] goneStill:", e); return null; }) : null;
     if (gone && gone.share >= 0.95) { const own2 = gone.masks.get(seed.own)!; const lost = new Set<number>(); for (let i = 0; i < count; i += 1) if (!gone.masks.has(i)) lost.add(i);
-      return { gone: gone.masks, way: "a still thing goes", masks: new Map(gone.masks), lost, unsure: new Set(), mid: midOf(own, own2), mk: makeupOf(own, segment(own), own2), still: Promise.resolve(gone.still), wait: async () => undefined, done: Promise.resolve(), live: (i: number) => gone.masks.get(i) ?? null }; }
+      return { under: gone.under, gone: gone.masks, way: "a still thing goes", masks: new Map(gone.masks), lost, unsure: new Set(), mid: midOf(own, own2), mk: makeupOf(own, segment(own), own2), still: Promise.resolve(gone.still), wait: async () => undefined, done: Promise.resolve(), live: (i: number) => gone.masks.get(i) ?? null }; }
     if (!om) return trackOld(sharp, file, count, seed, readSeen);
-    // (Dec 3, Fill on a head) the head itself gets a colour, or goes
-    { const hm = await firstThis(() => headThing(sharp as never, file, read, count, seed.own, om)).catch(() => null); if (process.env.MF_DEBUG) console.log("head:", hm?.size ?? 0); if (hm) { const lost = new Set<number>(); for (let i = 0; i < count; i += 1) if (!hm.has(i)) lost.add(i);
-      let k = 0; for (let y = 0; y < om.h; y += 1) for (let x = 0; x < om.w; x += 1) if (om.m[y * om.w + x]) { const q = 3 * ((om.y0 + y) * own.w + om.x0 + x); if (own.rgb[q] + own.rgb[q + 1] + own.rgb[q + 2] < 210) k += 1; } const dark = k > 0.6 * om.count;
-      const out: Tracked = { gone: hm, way: "head", ink: dark, masks: new Map(hm), lost, unsure: new Set(), mid: midOf(own, hm.get(seed.own)!), mk: makeupOf(own, segment(own), hm.get(seed.own)!), wait: async () => undefined, done: Promise.resolve(), live: (i: number) => hm.get(i) ?? null };
-      Object.defineProperty(out, "still", { configurable: true, enumerable: true, get() { const p = (async () => { const pick: number[] = []; for (let k = 0; k < 9; k += 1) pick.push(Math.round((k * (count - 1)) / 8)); return stillBehind(await Promise.all([...new Set(pick)].map(async (i) => ({ pic: await readSeen(i), hm: hm.get(i) ?? null })))); })(); Object.defineProperty(out, "still", { value: p, enumerable: true }); return p; } });
-      return out; } }
+    { const h = seed.moved ? null : await asHead(); if (h) return h; }
     // (Dec 2, "arms and legs") his stroke is on an arm, a leg or the body line of a figure: the body is read on every picture, and that part is it
     if (!process.env.MF_NO_BODY) {
       const clean = cleanOf(file, count), bt = await firstThis(() => bodyThing(sharp as never, clean, count, seed.own, seedTest(seed), { x: seed.x, y: seed.y, w: seed.w, h: seed.h }, hw, hh, halfReader(sharp, clean, hw, hh), dirname(clean(0)), clean === file ? null : read)).catch((e) => { if (process.env.MF_DEBUG) console.log("body failed", e); return null; });
@@ -272,7 +275,7 @@ export function trackOn(sharp: SharpLike, file: (i: number) => string, count: nu
     const seg = segment(own), masks = new Map<number, HalfMask>([[seed.own, om]]), lost = new Set<number>(), unsure = new Set<number>();
     let ready = false, tellFirst: () => void = () => undefined; const first = new Promise<void>((go) => { tellFirst = go; });
     // (the frames near his are answered as soon as the jump tracker is sure of them; the old trackers are asked only when it left gaps)
-    const out: Tracked = { ...(gone ? { gone: gone.masks } : {}), masks, lost, unsure, mid: midOf(own, om), mk: makeupOf(own, seg, om), wait: async (a: number, b: number) => { await first; if (!ready) { for (let i = Math.max(0, a); i <= Math.min(count - 1, b); i += 1) if (!masks.has(i)) { await all; return; } } } };
+    const out: Tracked = { ...(gone ? { gone: gone.masks, under: gone.under } : {}), masks, lost, unsure, mid: midOf(own, om), mk: makeupOf(own, seg, om), wait: async (a: number, b: number) => { await first; if (!ready) { for (let i = Math.max(0, a); i <= Math.min(count - 1, b); i += 1) if (!masks.has(i)) { await all; return; } } } };
     const all: Promise<void> = (async () => {
       const map = await jumpMapOf(stampOf(file(0)), count, read), twins = twinsOf(map, seed.own, om), still = !twins && stillRun(map, seed.own, om) !== null;   // (look-alikes first: another cup in its place is not "still there")
       out.jump = { map, facts: [{ picture: seed.own, mask: om }], old: new Map(), still, twins, w: hw, h: hh }; judge(out, count); tellFirst();
@@ -299,7 +302,7 @@ const corrections = keep("corrections", () => new Map<string, { first: number; l
 // (Dec 1) what he RUBBED off the box is NOT the thing - followed on its own over the whole animation and taken out of the thing on
 // every frame, so the same wrong pick (a bush, the rider's leg, the other hand) never comes back anywhere
 const bans = keep("bans", () => new Map<string, { at: number; masks: Map<number, HalfMask> }[]>());
-const seedKey = (file0: string, seed: TrackSeed) => `${file0}|${seed.gone ? "gone|" : ""}${seed.own}|${seed.x},${seed.y},${seed.w},${seed.h}|${seed.bits.length}|${seed.bits.slice(0, 64)}|${seed.bits.slice(-64)}`;
+const seedKey = (file0: string, seed: TrackSeed) => `${file0}|${seed.gone ? "gone|" : ""}${seed.moved ? "moved|" : ""}${seed.own}|${seed.x},${seed.y},${seed.w},${seed.h}|${seed.bits.length}|${seed.bits.slice(0, 64)}|${seed.bits.slice(-64)}`;
 export async function trackFromBox(sharp: SharpLike, file: (i: number) => string, count: number, seed: TrackSeed, readSeen: (i: number) => Promise<{ width: number; height: number; data: Uint8ClampedArray | Uint8Array }>, at: { picture: number; dx: number; dy: number; mark?: TrackMark }, first: number, last: number): Promise<Map<number, HalfMask> | null> {
   const base = await trackOn(sharp, file, count, seed, readSeen); if (!base?.mk) return null;
   const keep = (masks: Map<number, HalfMask>, fromAt: number, toAt: number) => {
@@ -538,6 +541,22 @@ export async function restoreDrags(sharp: SharpLike, file: (i: number) => string
   replaying = true;
   try { for (const d of list) await trackFromBox(sharp, file, count, seed, readSeen, { picture: d.picture, dx: d.dx, dy: d.dy, ...(d.mark ? { mark: d.mark } : {}) }, d.first, d.last).catch(() => null); }
   finally { replaying = false; }
+}
+/** (Dec 3) how his move, his size and his turn are made on this frame: round the thing's own middle there */
+export function placeHere(base: Tracked, own: number, picture: number, hm: HalfMask, place: Place): PlaceHere {
+  if (!base.mids) base.mids = middles(base.gone ? new Map([...base.masks, ...base.gone]) : base.masks, own);
+  const home = base.gone?.get(own) ?? base.masks.get(own), turn = base.turns?.get(picture), big = base.bigs?.get(picture);
+  // (said for the middle of what he lifted: for the thing's own middle it is this far)
+  const at0 = home ? base.mids.get(own) ?? [2 * home.x0 + home.w, 2 * home.y0 + home.h] : null, t: [number, number] = place.from && at0 ? [place.t[0] + (place.m[0] - 1) * (at0[0] - place.from[0]) + place.m[1] * (at0[1] - place.from[1]), place.t[1] + place.m[2] * (at0[0] - place.from[0]) + (place.m[3] - 1) * (at0[1] - place.from[1])] : place.t;
+  return { m: place.m, t, ...(place.copy ? { copy: true } : {}), at: base.mids.get(picture) ?? [2 * hm.x0 + hm.w, 2 * hm.y0 + hm.h], ...(turn ? { turn } : {}), ...(big && big !== 1 ? { big } : {}), ...(base.under ? { under: true } : {}), ...(home && picture !== own ? { shape: home, home: base.mids.get(own) ?? [2 * home.x0 + home.w, 2 * home.y0 + home.h] } : {}) };
+}
+/** the thing whole, lifted off his frame (once for a change) - only when it is asked for a frame where it touches the picture's edge */
+export async function placeWhole(base: Tracked, seed: TrackSeed, picture: number, hm: HalfMask, place: Place, read: (i: number) => Promise<{ width: number; height: number; data: Uint8Array | Uint8ClampedArray }>): Promise<PlaceHere> {
+  const own = seed.own; base.colours ??= read(own).then((pic) => thingColours(pic, seed)).catch(() => null); const colours = await base.colours; if (process.env.MF_DEBUG) console.log("place", picture, { gone: Boolean(base.gone), all: hm.all, colours: Boolean(colours), box: [hm.x0, hm.y0, hm.w, hm.h] });
+  const at: PlaceHere = { ...placeHere(base, own, picture, hm, place), ...(colours ? { colours } : {}) }, home = base.gone?.get(own) ?? base.masks.get(own); if (!home || picture === own || !base.gone) return at;
+  const still = (await base.still) ?? null; if (!still || !atEdge(hm, still.width, still.height) || atEdge(home, still.width, still.height)) return at;
+  base.whole ??= read(own).then((pic) => liftOff(pic, home, { ...placeHere(base, own, own, home, place), ...(colours ? { colours } : {}) }, false, still, null)).catch(() => null);
+  const whole = await base.whole; return whole ? { ...at, whole } : at;
 }
 /** where the thing is on a frame, as followed from a box HE put right (the nearest such frame), if any */
 export function correctedMask(file0: string, seed: TrackSeed, picture: number): HalfMask | null {

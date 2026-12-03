@@ -5,7 +5,7 @@
 import { segment, stillBehind, type Half, type HalfMask, type Still } from "./pieceTrack.ts";
 
 type Seen = { width: number; height: number; data: Uint8ClampedArray | Uint8Array };
-export type Gone = { masks: Map<number, HalfMask>; still: Still; /** on how many of the pictures it stands there */ share: number };
+export type Gone = { masks: Map<number, HalfMask>; still: Still; /** on how many of the pictures it stands there */ share: number; /** (movePlace.ts) someone passes in front of it: he stays in front when it is moved */ under: boolean };
 
 const grow = (m: Uint8Array, w: number, h: number, r: number): Uint8Array => { let a = m; for (let k = 0; k < r; k += 1) { const b = a.slice(); for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) { const q = y * w + x; if (!a[q] && ((x && a[q - 1]) || (x + 1 < w && a[q + 1]) || (y && a[q - w]) || (y + 1 < h && a[q + w]))) b[q] = 1; } a = b; } return a; };
 const shrink = (m: Uint8Array, w: number, h: number, r: number): Uint8Array => { const n = new Uint8Array(m.length); for (let q = 0; q < m.length; q += 1) n[q] = m[q] ? 0 : 1; const g = grow(n, w, h, r); for (let q = 0; q < m.length; q += 1) g[q] = g[q] ? 0 : 1; return g; };
@@ -75,7 +75,7 @@ export async function goneStill(read: (i: number) => Promise<Half>, readSeen: (i
   // (colours of everything else on his frame. A small spot of a colour that is nowhere else - the light wood of the cut - belongs to the thing)
   const others = new Float32Array(4096), bin4 = (d: Uint8Array, q: number) => ((d[3 * q] >> 4) << 8) | ((d[3 * q + 1] >> 4) << 4) | (d[3 * q + 2] >> 4); let on = 0; for (let q = 0; q < T.length; q += 1) if (!T[q] && O.rgb[3 * q] + O.rgb[3 * q + 1] + O.rgb[3 * q + 2] < 725) { on += 1; others[bin4(O.rgb, q)] += 1; }
   // (where it stands: the whole place goes back, only what passes in front stays)
-  const standing = async (i: number): Promise<void> => { const f = await read(i); { let off = 0; for (let q = 0; q < W * H; q += 3) if (!box0[q] && apart(f.rgb, q, P, q) > 90) off += 3; if (off > 0.13 * W * H) return; }   // (another scene: an X-ray picture that flashes up)
+  let fronts = 0; const standing = async (i: number): Promise<void> => { const f = await read(i); { let off = 0; for (let q = 0; q < W * H; q += 3) if (!box0[q] && apart(f.rgb, q, P, q) > 90) off += 3; if (off > 0.13 * W * H) return; }   // (another scene: an X-ray picture that flashes up)
     const front = new Uint8Array(w * h);
     for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) { const k = y * w + x, q = (y0 + y) * W + x0 + x; if (box.m[k] && apart(f.rgb, q, P, q) > 70 && !like(f.rgb, q, 2, 75)) front[k] = 1; }
     // (specks - the thing is drawn a little differently on every frame - are no one passing: only what is 4 wide somewhere, or long)
@@ -83,6 +83,7 @@ export async function goneStill(read: (i: number) => Promise<Half>, readSeen: (i
     for (let k = 0; k < front.length; k += 1) { if (!front[k] || seen[k]) continue; const st = [k], all = [k]; seen[k] = 1; let core2 = 0, a = w, b = h, c = -1, d = -1; while (st.length) { const q = st.pop()!, x = q % w, y = (q / w) | 0; if (solid[q]) core2 += 1; if (x < a) a = x; if (x > c) c = x; if (y < b) b = y; if (y > d) d = y; for (let v = -1; v <= 1; v += 1) for (let u = -1; u <= 1; u += 1) { const X = x + u, Y = y + v, z = Y * w + X; if (X < 0 || Y < 0 || X >= w || Y >= h || seen[z] || !front[z]) continue; seen[z] = 1; st.push(z); all.push(z); } }
       if ((core2 >= 30 && all.length >= 50) || Math.max(c - a, d - b) >= 22) { let el = 0, edge = false; for (const q of all) { const x = q % w, y = (q / w) | 0; if (others[bin4(f.rgb, (y0 + y) * W + x0 + x)] >= 0.002 * on) el += 1; if (!x || !y || x === w - 1 || y === h - 1 || !box.m[q - 1] || !box.m[q + 1] || !box.m[q - w] || !box.m[q + w]) edge = true; }
         if (all.length < 0.06 * box.count && el < 0.3 * all.length && !edge) continue; for (const q of all) keep[q] = 1; } }
+    { let k = 0; for (let q = 0; q < keep.length; q += 1) k += keep[q]; if (k > 0.004 * box.count) fronts += 1; }
     const stay = grow(shrink(grow(keep, w, h, 2), w, h, 2), w, h, 1), m = box.m.slice(); let cnt = 0; for (let k = 0; k < m.length; k += 1) { if (stay[k]) m[k] = 0; if (m[k]) cnt += 1; }
     if (cnt > 0) masks.set(i, { x0, y0, w, h, m, count: cnt, all: true }); };
   const round = async (every: number) => { await each(async (i) => { if (i !== own && there[i] >= 0.72) await standing(i); }); const got = new Set(masks.keys()); if (got.size < count || stands.length < 0.95 * count) await moved(read, count, own, O, T, rub, P, still!, masks, there, every, absent); return got; };
@@ -99,7 +100,7 @@ export async function goneStill(read: (i: number) => Promise<Half>, readSeen: (i
   const areas = [...masks.values()].map((m) => m.count).sort((a, b) => a - b), mid = areas[areas.length >> 1]; if (process.env.MF_DEBUG) console.log("gone: found on", masks.size, "and not there on", absent.size, "of", count, "middle size", mid, "his", box.count);
   if (!still4 && (masks.size + absent.size < 0.6 * count || masks.size < 8 || mid < 0.5 * box.count || mid > 2 * box.count)) return null;
   if (process.env.MF_DEBUG) console.log("gone: took", ((performance.now() - t0) / 1000).toFixed(1));
-  return { masks, still, share: (masks.size + absent.size) / count };
+  return { masks, still, share: (masks.size + absent.size) / count, under: fronts >= 3 };
 }
 
 /** grown by a square (r < 0: shrunk): quick, whatever r */

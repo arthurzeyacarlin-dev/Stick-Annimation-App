@@ -14,10 +14,13 @@ import { CreditRing } from "@/src/components/account/CreditRing";
 import { V1_ANIMATOR_UI_ENABLED } from "@/src/lib/ai/v1Animator/v1AnimatorContract";
 import workspaceThemeStyles from "../workspaceTheme.module.css";
 import { noteLanded, takeAnimateStart } from "./aiStart";
+import { useAccountSession } from "@/src/components/account/AccountSessionProvider";
 import { ShowcaseReel } from "@/src/components/auth/AuthShowcase";
 import { TestimonialAsk } from "@/src/components/testimonials/TestimonialAsk";
 import { FirstAnimationGuide } from "@/src/components/learn/FirstAnimationGuide";
 import { getGuidePhase, subscribeGuidePhase } from "@/src/components/learn/firstAnimationGuideRules";
+import { FIX_FRAMES_EVENT, openFixFrames } from "@/src/lib/ai/v1Animator/v1FixEvent";
+import { FlowStrip, WORKFLOW_OPEN_EVENT } from "./FlowStrip";
 
 export type AiLayout = "panel" | "spot";
 const DOCK_EVENT = "diamond-ai-dock";
@@ -79,7 +82,7 @@ const animatingPct = (s: AiStatus | null) => (s && typeof s.pct === "number" && 
 // (Undo / Redo / reopening a project also place a version, but they never animate, so they never count; a failed run
 // changes no version, so it never says "Done".)
 export const LANDED_EVENT = "diamond-ai-landed";
-function useLandingWatch(status: AiStatus | null) {
+function useLandingWatch(status: AiStatus | null, userId: string | null) {
   const startPlaced = useRef<number | null | undefined>(undefined);
   useEffect(() => {
     if (!status) return;
@@ -88,8 +91,8 @@ function useLandingWatch(status: AiStatus | null) {
     if (startPlaced.current === undefined || status.busy) return;
     const landed = status.placed != null && status.placed !== startPlaced.current;
     startPlaced.current = undefined;
-    if (landed) window.dispatchEvent(new CustomEvent(LANDED_EVENT, { detail: { count: noteLanded(), ask: status.ask ?? null } }));
-  }, [status]);
+    if (landed) window.dispatchEvent(new CustomEvent(LANDED_EVENT, { detail: { count: noteLanded(userId), ask: status.ask ?? null } }));
+  }, [status, userId]);
 }
 function useLanded(): { count: number; at: number } {
   const [landed, setLanded] = useState({ count: 0, at: 0 });   // the newest landing (at 0 = none yet in this page)
@@ -191,6 +194,9 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
   const slotRef = useCallback((el: HTMLDivElement | null) => registerAiSlot("dock", el), []);
   useEffect(() => { setMounted(true); }, []);
   useEffect(() => { if (layout !== "spot") setOpen(false); }, [layout]);
+  // (Nov 29) Multi-Frame is opened (a lesson's "Show me", "Take me there"): the AI box steps aside so he sees the frames
+  useEffect(() => { const close = () => setOpen(false); window.addEventListener(FIX_FRAMES_EVENT, close); return () => window.removeEventListener(FIX_FRAMES_EVENT, close); }, []);
+
   useEffect(() => {
     const onDock = (e: Event) => setOpen(Boolean((e as CustomEvent).detail?.open));
     window.addEventListener(DOCK_EVENT, onDock);
@@ -230,7 +236,7 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
     return () => window.clearTimeout(t);
   }, [layout]);
   // (Nov 23) after a new animation lands: "It's yours" and what to do next (the first three animations only)
-  useLandingWatch(status);
+  useLandingWatch(status, useAccountSession()?.id ?? null);
   const landed = useLanded();
   const [card, setCard] = useState(false);
   useEffect(() => { if (landed.at && landed.count <= 3) setCard(true); }, [landed.at, landed.count]);
@@ -276,6 +282,9 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
   return (
     <>
       <style>{aiDockStyles}</style>
+      {/* (Nov 29, Arthur: "I still don't know the flow") the flow, always on the screen, as the buttons that do it */}
+      {mounted && <FlowStrip hasAnimation={Boolean(status?.hasAnimation)} busy={Boolean(status?.busy)} hidden={open}
+        onAnimate={openAiAnimator} onByHand={() => openFixFrames()} onLonger={() => { prefillAiAnimator("Then "); openAiAnimator(); }} onExport={onExport}/>}
       {createPortal(
         <div className={workspaceThemeStyles.workspace} style={{ display: "contents" }}>
           <div className="ai-spot-scrim" data-open={open ? "true" : undefined} onPointerDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
@@ -294,7 +303,7 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
               <div ref={slotRef} className="ai-dock-slot" />
               <footer className="ai-spot-hints" aria-hidden="true">
                 <span><kbd>↵</kbd> send</span><span><kbd>⇧ ↵</kbd> new line</span><span><kbd>esc</kbd> close</span>
-                <span className="ai-spot-hints-end">anything except backgrounds and effects · fine-tune any frame after</span>
+                <span className="ai-spot-hints-end">say what happens · change any frame after</span>
               </footer>
             </section>
           </div>
@@ -303,12 +312,12 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
               <span className="ai-landed-check" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 12 12"><path d="M2.5 6.2 5 8.6l4.6-5" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg></span>
               <div className="ai-landed-text">
                 <strong>It&apos;s yours.</strong>
-                <span>It&apos;s on your canvas as real frames. Watch it, say what to change, or draw on any frame.</span>
+                <span>It&apos;s on your canvas as real frames.</span>
                 <div className="ai-landed-actions">
                   {onPlay && <button type="button" className="ai-landed-primary" onClick={() => { setCard(false); onPlay(); }}>
                     <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12"><path d="M3 1.8v8.4L10 6Z" fill="currentColor" /></svg>Watch it</button>}
-                  <button type="button" onClick={() => { setCard(false); openAiAnimator(); }}>Change it</button>
-                  {onExport && <button type="button" onClick={() => { setCard(false); onExport(); }}>Export</button>}
+                  {/* (Nov 29: one teacher) what comes next is shown by the Workflow row, not told here again */}
+                  <button type="button" onClick={() => { setCard(false); window.dispatchEvent(new Event(WORKFLOW_OPEN_EVENT)); }}>What&apos;s next?</button>
                 </div>
                 <TestimonialAsk where="animation" skipRef={askSkip} />
               </div>
@@ -318,7 +327,8 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
         </div>,
         document.body,
       )}
-      <FirstAnimationGuide landedEvent={LANDED_EVENT} />
+      {/* (Nov 29, Arthur: "only one thing teaching the user, not multiple things") on a computer the Workflow row above the canvas
+          is the one teacher; the after-first-animation guide is not shown there (on a phone, which has no row, it still is) */}
     </>
   );
 }

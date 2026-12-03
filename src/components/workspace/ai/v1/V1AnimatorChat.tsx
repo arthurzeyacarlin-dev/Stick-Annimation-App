@@ -9,7 +9,12 @@ import type { DictationView } from "@/src/lib/assistant/assistantDictationCaptur
 import { decodeEnginePictures } from "@/src/lib/ai/engineBlocks/engineBlockScene";
 import { WorkspaceAiPanelShell } from "../WorkspaceAiPanelShell";
 import type { EngineDrawingBridge } from "../engineDrawingBridge";
-import { V1AnimatorController, emptyV1PanelState, readV1Effort, saveV1Effort, type V1PanelState } from "./v1AnimatorController.ts";
+import { V1AnimatorController, emptyV1PanelState, readV1Effort, saveV1Effort, type V1ChatLine, type V1PanelState } from "./v1AnimatorController.ts";
+import { teach } from "@/src/lib/learn/guidance";
+import { FIX_FRAMES_EVENT } from "@/src/lib/ai/v1Animator/v1FixEvent";
+// (a request about how something LOOKS: its colour, size, shape, or taking it away)
+const LOOK_WORDS = /\b(colou?rs?|red|blue|green|yellow|orange|purple|pink|black|white|grey|gray|brown|gold|silver|bigger|smaller|larger|size|thicker|thinner|wider|taller|shorter|remove|erase|delete|get rid|take (?:it )?(?:off|away|out)|darker|lighter|shape|looks?)\b/i;
+import { V1FixBar } from "./V1FixBar";
 import { createV1CanvasPlacer, V1_LAYER_NAME } from "./v1CanvasPlacer.ts";
 import { makeV1CanvasPicture, makeV1ContactSheet, makeV1GroundLines } from "./v1CanvasPicture.ts";
 import type { V1GroundRule } from "@/src/lib/ai/v1Animator/v1PageFit";
@@ -79,6 +84,7 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
   const placer = useMemo(() => createV1CanvasPlacer({
     place: (source, placement) => bridgeRef.current.place(source, placement),
     info: () => bridgeRef.current.info(),
+    makePicture: (picture, stage) => bridgeRef.current.makePicture?.(picture, stage) ?? null,
     goToFrame: (frameIndex) => bridgeRef.current.goToFrame(frameIndex),
     pageMap: () => bridgeRef.current.pageMap(),
     pageSize: () => bridgeRef.current.pageSize?.() ?? null,
@@ -139,11 +145,46 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
     if (first) void smallPosterFrom(first).then((url) => writeHomePoster(projectId, url));
   }, [projectId, state.busy, state.placedVersion]);
 
+  // ---- (Arthur + dad, Nov 28) THE HUMAN MANUAL EDITOR (V1FixBar.tsx): the person fixes a frame of the AI animation by hand with the normal
+  // Eraser / Pencil; the fix is kept in the AI's own version by itself, so the AI goes on from it. Free: no AI is asked.
+  const aiLayerId = useCallback(() => placer.layerId() ?? controllerRef.current?.current.snapshot?.layerId ?? null, [placer]);
+  const exController = useCallback(() => controllerRef.current, []);
+  const exBridge = useCallback(() => bridgeRef.current, []);
+  const exShown = useCallback(() => placer.shown(), [placer]);
+
+  // (Nov 29, Arthur: "if multi-frame's working, he is working... no one gets dulled out") while MULTI-FRAME puts his change on the
+  // frames the AI box stays as it is: what he sends then waits and goes the moment Multi-Frame is done
+  const aiBusy = Boolean(state.busy) && !state.byFix;
+  const [waiting, setWaiting] = useState<string | null>(null);
+  useEffect(() => {
+    if (!waiting || state.busy) return;
+    const message = waiting; setWaiting(null);
+    void controllerRef.current?.send(message, effort);
+  }, [waiting, state.busy, effort]);
+  // (Nov 29, Arthur: "right when the user says, can you make the basket bigger... the app could teach them about multi-frame...
+  // places where the user could potentially get stuck... that's where the app comes in") a STUCK moment: he asked the AI to change
+  // how something looks and the AI said it can't. The app's one teacher (the Workflow row) shows him Multi-Frame, right then.
+  const sentAfter = useRef<number | null>(null);
+  useEffect(() => {
+    const after = sentAfter.current; if (after === null) return;
+    const fresh = state.lines.filter((l) => l.id > after);
+    const asked = [...state.lines].reverse().find((l) => l.kind === "user")?.text ?? "";
+    const fix = fresh.find((l): l is Extract<V1ChatLine, { kind: "handfix" }> => l.kind === "handfix")?.fix ?? null;
+    const said = fresh.find((l): l is Extract<V1ChatLine, { kind: "ai" }> => l.kind === "ai" && l.tone !== "error")?.text ?? "";
+    const cant = /how things look stays the same/i.test(said) || (LOOK_WORDS.test(asked) && /\b(can['’]?t|cannot|can not|not able|isn['’]?t possible)\b/i.test(said));
+    if (!cant && !(fix && fix.recommend === "hand" && !fix.remake)) return;
+    sentAfter.current = null;
+    teach({ id: "multi-frame-when-ai-cant", step: 2, stuck: true,
+      text: "The AI can't change how something looks once it's animated. Multi-Frame can, free: change it on ONE frame (fill it with a new colour, rub it out, or drag it bigger) and Multi-Frame does the same on every frame. Then press Play: the blue box should stay on it the whole way.",
+      action: { label: "Show me", event: FIX_FRAMES_EVENT, detail: fix && fix.fromFrame !== null && fix.toFrame !== null ? { fromFrame: fix.fromFrame, toFrame: fix.toFrame } : {} } });
+  }, [state.lines]);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const message = input.trim();
-    if (!message || state.busy || readOnly) return;
+    if (!message || aiBusy || readOnly || waiting) return;
+    sentAfter.current = state.lines.reduce((top, l) => Math.max(top, l.id), 0);
     onInputChange(""); onSent();
+    if (state.busy) { setWaiting(message); return; }
     void controllerRef.current?.send(message, effort);
   };
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -156,9 +197,9 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
   // (Nov 23, Arthur) what he first asked for in this project: an unnamed project is named after it when an animation lands
   const firstAsk = state.lines.find((l) => l.kind === "user")?.text ?? null;
   useEffect(() => {
-    sendAiStatus({ ask: firstAsk, busy: state.busy, phase: state.thinking?.phase ?? null, pct: state.progress?.pct ?? null, part: state.progress?.part ?? null, waiting: waitingGate, listening: dictation.phase === "recording",
+    sendAiStatus({ ask: firstAsk, busy: state.byFix ? null : state.busy, phase: state.thinking?.phase ?? null, pct: state.progress?.pct ?? null, part: state.progress?.part ?? null, waiting: waitingGate, listening: dictation.phase === "recording",
       placed: state.placedVersion ?? null, hasAnimation: Boolean(state.animationId), fresh: state.lines.length === 0 && !state.busy });
-  }, [state.busy, state.thinking?.phase, state.progress?.pct, state.progress?.part, waitingGate, dictation.phase, state.placedVersion, state.animationId, state.lines.length, firstAsk]);
+  }, [state.byFix, state.busy, state.thinking?.phase, state.progress?.pct, state.progress?.part, waitingGate, dictation.phase, state.placedVersion, state.animationId, state.lines.length, firstAsk]);
   // (Nov 23, Arthur: "when I click Animate I want the panel open and it automatically sends") words typed on Home are sent
   // here by themselves, exactly like pressing send: only in a brand-new chat, and only after the panel has finished opening
   // (the saved chat check), so the turn is the same as a typed one. Anything else (a busy panel, an older chat) just leaves
@@ -191,6 +232,7 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
   return (
     <>
       <style>{v1ThreadStyles}</style>
+      <V1FixBar readOnly={readOnly} controller={exController} bridge={exBridge} aiLayerId={aiLayerId} shown={exShown} />
       <WorkspaceAiPanelShell
         bodyRef={bodyRef}
         body={<>
@@ -222,7 +264,6 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
             onAnimate={(lineId) => void controllerRef.current?.animate(lineId)}
             onChangePlan={() => composerRef.current?.focus()}
             onShowPicture={(lineId) => controllerRef.current?.showGatePicture(lineId)}
-            onTakeMeThere={(frameIndex) => bridgeRef.current.openForHandFix?.(frameIndex)}
             onAnswer={(answers) => {   // (Nov 11) the question card: an FPS answer sets the project's FPS now; all answers go back as one message
               const fps = answers.map((a) => /(\d{1,2})\s*fps/i.exec(a)).find(Boolean); if (fps) bridgeRef.current.setFps?.(Number(fps[1]));
               void controllerRef.current?.send(answers.join(". "));
@@ -237,19 +278,20 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
         composer={<>
           {outOfCredits && <V1OutOfCreditsCard view={outOfCredits} />}
           <form onSubmit={submit} className={`${chatComposerStyles.box} ${chatComposerStyles.compact} ${chatComposerStyles.quiet}`} aria-label="AI Animator message composer">
-          <textarea ref={composerRef} aria-label="Message AI Animator" value={input} onChange={(event) => onInputChange(event.target.value)} onKeyDown={handleKeyDown} placeholder={placeholder} disabled={Boolean(state.busy) || readOnly} rows={2} />
+          <textarea ref={composerRef} aria-label="Message AI Animator" value={input} onChange={(event) => onInputChange(event.target.value)} onKeyDown={handleKeyDown} placeholder={placeholder} disabled={aiBusy || readOnly} rows={2} />
           {dictationActive
             ? <ChatDictationPanel dictation={dictation} onCancel={onDictateCancel} onStop={onDictateStop} />
             : <ChatToolsRow
-              left={<ChatEffortPicker value={effort} onChange={chooseEffort} disabled={Boolean(state.busy) || readOnly} />}
+              left={<ChatEffortPicker value={effort} onChange={chooseEffort} disabled={aiBusy || readOnly} />}
               right={<>
-                <CreditRing busy={Boolean(state.busy)} />
-                <ChatDictateButton disabled={dictationActive || Boolean(state.busy) || readOnly} onClick={onDictateStart} />
+                <CreditRing busy={aiBusy} />
+                <ChatDictateButton disabled={dictationActive || aiBusy || readOnly} onClick={onDictateStart} />
                 {/* (Cancel lives in the Animating card, Nov 1) */}
-                <ChatSendButton disabled={!input.trim() || Boolean(state.busy) || readOnly} />
+                <ChatSendButton disabled={!input.trim() || aiBusy || readOnly || Boolean(waiting)} />
               </>}
             />}
           <ChatDictationStatus dictation={dictation} />
+          {waiting && <p className="v1-wait-note" role="status" style={{ margin: "6px 2px 0", fontSize: 12, color: "var(--da-muted, #a3a3ab)" }}>Multi-Frame is finishing your change: this sends the moment it&apos;s done.</p>}
         </form>
         </>}
       />

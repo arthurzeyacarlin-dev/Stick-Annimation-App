@@ -74,3 +74,15 @@ export const ShapeIcon = ({ size = 24, className }: IconProps) => (
     <rect x="13.4" y="13.4" width="7.2" height="7.2" rx="1" />
   </svg>
 );
+
+// (Arthur, Nov 28) MULTI-FRAME: one change on many frames. Three frames stacked like a deck of cards, the front one solid with a
+// spark cut out of it, and a small spark beside it. Filled (not outlined like the tools): it is the special one.
+export const MultiFrameIcon = ({ size = 24, className }: IconProps) => (
+  <svg viewBox="0 0 24 24" width={size} height={size} fill="none" aria-hidden="true" className={className}>
+    <rect x="1.6" y="9.4" width="11.4" height="11.4" rx="2.8" fill="currentColor" opacity=".3" />
+    <rect x="5.1" y="6" width="11.4" height="11.4" rx="2.8" fill="currentColor" opacity=".58" />
+    <rect x="8.6" y="2.6" width="11.4" height="11.4" rx="2.8" fill="currentColor" />
+    <path d="M14.3 4.7l1 2.3 2.3 1-2.3 1-1 2.3-1-2.3-2.3-1 2.3-1z" fill="var(--mf-spark, #1a1a1e)" />
+    <path d="M20.3 15.6l.6 1.4 1.4.6-1.4.6-.6 1.4-.6-1.4-1.4-.6 1.4-.6z" fill="currentColor" />
+  </svg>
+);

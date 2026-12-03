@@ -192,6 +192,7 @@ export type V1Version = {
   progress: V1Progress | null; // while running (the engine's PROGRESS lines)
   report: V1Report | null;
   inkBox?: [number, number, number, number]; // (Nov 8 night) a move edit's canvas placement = the version it edits (its kept pictures stay exactly where they were); absent = from the fit
+  fixOf?: number; // (Nov 27 night) a person's own fix: the version it was made from (Undo goes back exactly there)
   dir?: string; // (Nov 3 key 2) the folder (under the animation's) this version was really made in; absent = v<n> (the viewer's re-try = v<n>-viewer<k>)
   message: string | null; // plain words for the user when refused / failed
   createdAt: string;

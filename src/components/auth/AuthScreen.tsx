@@ -51,6 +51,17 @@ export function AuthScreen() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  // (Arthur, Nov 28: "v1tester@gmail.com ... please remove that when I make accounts. The user will give their own.") A browser that
+  // has a saved login for this address fills it into the Log in boxes by itself - and that email was then carried over into
+  // Create account. In Create account nothing is ever filled in for the person: the boxes are locked until THEY click into
+  // them, anything put in before that is thrown away, and going to Create account always starts with empty boxes.
+  // (Nov 28 19:04, "if he's still there, please remove him") the same on Log in now: no address is ever in a box before the person
+  // clicks into it or types. A box the page itself puts the cursor in stays locked until the first key or click.
+  const [mine, setMine] = useState({ email: false, password: false });
+  const mineRef = useRef({ email: false, password: false });
+  const byPage = useRef(false);   // the page is putting the cursor in a box itself (not the person)
+  const own = (box: "email" | "password") => { if (mineRef.current[box]) return; mineRef.current = { ...mineRef.current, [box]: true }; setMine(mineRef.current); };
+  const forget = () => { mineRef.current = { email: false, password: false }; setMine(mineRef.current); setEmail(""); setPassword(""); };
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,10 +78,11 @@ export function AuthScreen() {
   const { saved, code: savedCode } = useSavedOffer(step === "plan");
   const savedCodes = saved ? { [saved.offer]: saved.code } as { first50?: string; youtube?: string } : undefined;
 
-  useEffect(() => { (mode === "signup" && age === "ask" ? yearRef : firstFieldRef).current?.focus({ preventScroll: true }); }, [mode, age]);
+  useEffect(() => { byPage.current = true; try { (mode === "signup" && age === "ask" ? yearRef : firstFieldRef).current?.focus({ preventScroll: true }); } finally { byPage.current = false; } }, [mode, age]);
 
   const switchMode = (next: Mode) => {
     setMode(next); setError(null); setResetSent(false); setShowPassword(false);
+    forget();
     if (next === "signup") { setAge(startAgeStep()); setBirthYear(""); setBirthMonth(""); setParentAgree(false); }
   };
 
@@ -270,7 +282,7 @@ export function AuthScreen() {
             <button type="button" className={styles.link} onClick={() => switchMode("login")}>Back to log in</button>
           </div>
         ) : (
-          <form className={styles.form} onSubmit={submit} method="post" action="#" autoComplete="on">
+          <form className={styles.form} onSubmit={submit} method="post" action="#" autoComplete={mode === "signup" ? "off" : "on"}>
             {mode === "signup" && (
               <label className={styles.field}>
                 <span>{parentForm ? "Your name (the parent or guardian)" : "Name"}</span>
@@ -279,7 +291,7 @@ export function AuthScreen() {
             )}
             <label className={styles.field}>
               <span>{parentForm ? "Your email (the parent's own)" : "Email"}</span>
-              <input ref={mode === "signup" ? undefined : firstFieldRef} id="auth-email" name="email" required type="email" inputMode="email" autoComplete="username" autoCapitalize="none" spellCheck={false} placeholder="you@example.com" value={email} onChange={(event) => setEmail(event.target.value)} />
+              <input ref={mode === "signup" ? undefined : firstFieldRef} id="auth-email" name={mode === "signup" ? "new-email" : "email"} required type="email" inputMode="email" autoComplete={mode === "signup" ? "off" : "username"} autoCapitalize="none" spellCheck={false} placeholder="Your email address" value={!mine.email ? "" : email} readOnly={!mine.email} onFocus={() => { if (!byPage.current) own("email"); }} onPointerDown={(event) => { event.currentTarget.readOnly = false; own("email"); }} onKeyDown={(event) => { if (!mineRef.current.email) { event.currentTarget.readOnly = false; own("email"); } }} onChange={(event) => { if (!mineRef.current.email) return; setEmail(event.target.value); }} />
             </label>
             {mode !== "forgot" && (
               <div className={styles.field}>
@@ -288,7 +300,7 @@ export function AuthScreen() {
                   {mode === "login" && <button type="button" className={styles.link} onClick={() => switchMode("forgot")}>Forgot password?</button>}
                 </span>
                 <span className={styles.passwordWrap}>
-                  <input id="auth-password" name="password" required type={showPassword ? "text" : "password"} minLength={8} autoComplete={mode === "signup" ? "new-password" : "current-password"} placeholder={mode === "signup" ? "At least 8 characters" : "Your password"} value={password} onChange={(event) => setPassword(event.target.value)} />
+                  <input id="auth-password" name="password" required type={showPassword ? "text" : "password"} minLength={8} autoComplete={mode === "signup" ? "new-password" : "current-password"} placeholder={mode === "signup" ? "At least 8 characters" : "Your password"} value={!mine.password ? "" : password} readOnly={!mine.password} onFocus={() => { if (!byPage.current) own("password"); }} onPointerDown={(event) => { event.currentTarget.readOnly = false; own("password"); }} onKeyDown={(event) => { if (!mineRef.current.password) { event.currentTarget.readOnly = false; own("password"); } }} onChange={(event) => { if (!mineRef.current.password) return; setPassword(event.target.value); }} />
                   <button type="button" className={styles.eye} onClick={() => setShowPassword((was) => !was)} aria-label={showPassword ? "Hide password" : "Show password"} aria-pressed={showPassword}>
                     {showPassword
                       ? <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.1A9.8 9.8 0 0 1 12 5c5 0 9 4.5 10 7-.4 1-1.3 2.4-2.6 3.7M6.6 6.6C4.6 8 3.4 10 2 12c1 2.5 5 7 10 7 1.6 0 3.1-.5 4.4-1.2" /></svg>

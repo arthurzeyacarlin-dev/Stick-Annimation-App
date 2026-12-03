@@ -18,37 +18,52 @@
 
 /** Remembered in the account's preferences on the server (so another phone or browser never shows it again). */
 export const GUIDE_PREF_KEY = "first-animation-guide";
-export type GuideSeen = { schema: "first-animation-guide/v1"; seenAt: string };
+// (Arthur + dad, Nov 27) v2 = the guide with Fix frames. The old step 3 sent people to the Eraser on the AI layer, which the next AI
+// change put back; an account that saw only v1 sees v2 once (still within its first animations in that browser).
+export const GUIDE_SCHEMA = "first-animation-guide/v2";
+export type GuideSeen = { schema: typeof GUIDE_SCHEMA; seenAt: string };
 
 /** Only within the first 3 animations seen in this browser (the same window as the "It's yours" card), so a long-time user
  *  on a new device isn't walked through basics after their 50th animation. */
 export const GUIDE_MAX_LANDED = 3;
 
-export type GuideTarget = "play" | "ai" | "timeline" | "eraser";
+export type GuideTarget = "play" | "ai" | "timeline" | "eraser" | "fix";
 /** `targets`: the controls outlined (the card sits by the first). */
-export type GuideStep = { title: string; text: { computer: string; phone: string }; targets: readonly GuideTarget[] };
+/** `must`: something he HAS to know (Arthur, Nov 28): the card glows blue and Next / Skip wait 5 seconds. */
+export type GuideStep = { title: string; text: { computer: string; phone: string }; targets: readonly GuideTarget[]; must?: boolean };
 
 export const GUIDE_STEPS: readonly GuideStep[] = [
   {
     title: "Watch it",
-    text: { computer: "Here's your animation. Press play to watch it.", phone: "Here's your animation. Tap play to watch it." },
+    text: { computer: "Here's your animation. Press play to watch it. It always goes like this: the AI makes it, then you change it (ask the AI, or by hand with Multi-Frame: change one frame and it does the same on every frame), then you export it.", phone: "Here's your animation. Tap play to watch it. It always goes like this: the AI makes it, then you change it (ask the AI, or by hand with Multi-Frame: change one frame and it does the same on the frames you choose), then you export it." },
     targets: ["play"],
   },
   {
     title: "Change it or make it longer",
     text: {
-      computer: "Type a change, like “make him jump higher”, or what happens next, like “then he bows”. No need to select frames: the AI finds the right part. You'll see the price before anything is animated.",
-      phone: "Tap AI and type a change, like “make him jump higher”, or what happens next, like “then he bows”. No need to select frames: the AI finds the right part. You'll see the price before anything is animated.",
+      computer: "Type a change, like “make him jump higher”, or what happens next, like “then he bows”. Keep adding parts to tell a whole story. No need to select frames: the AI finds the right part. You'll see the price before anything is animated.",
+      phone: "Tap AI and type a change, like “make him jump higher”, or what happens next, like “then he bows”. Keep adding parts to tell a whole story. No need to select frames: the AI finds the right part. You'll see the price before anything is animated.",
     },
     targets: ["ai"],
+    must: true,
   },
   {
-    title: "Small fixes are free",
+    title: "Change it by hand, on many frames at once",
     text: {
-      computer: "A stray line or an extra handle? Click that frame on the timeline and fix it yourself with the Eraser or Pencil: it's free. Save the AI for bigger changes.",
-      phone: "A stray line or an extra handle? Tap that frame on the timeline and fix it yourself with the Eraser or Pencil: it's free. Save the AI for bigger changes.",
+      computer: "Want something different? Turn on Multi-Frame and change ONE frame: paint over a thing to give it a new colour, rub a thing out to take it away, or draw something new. The app understands what you mean and does it on every frame itself, in the shape the thing has there. A blue box shows where: drag it if it is wrong. Free.",
+      phone: "Want something different? Turn on Multi-Frame and change ONE frame: paint over a thing to give it a new colour, rub a thing out to take it away, or draw something new. The app understands what you mean and does it on the frames you choose. Free.",
     },
-    targets: ["timeline", "eraser"],
+    targets: ["fix"],
+    must: true,
+  },
+  {
+    title: "You and the AI work on the same animation",
+    text: {
+      computer: "You never have to choose. Change it by hand with Multi-Frame, ask the AI, or do both, as often as you like. The AI sees what you drew and always carries on from the frames you changed. The move is wrong, or you want more? Tell the AI.",
+      phone: "You never have to choose. Change it by hand with Multi-Frame, ask the AI, or do both, as often as you like. The AI sees what you drew and always carries on from the frames you changed. The move is wrong, or you want more? Tell the AI.",
+    },
+    targets: [],
+    must: true,
   },
 ];
 
@@ -58,7 +73,7 @@ export function shouldShowGuide(input: { landedCount: number; seen: boolean; tou
 }
 
 export const isGuideSeen = (value: unknown): boolean =>
-  Boolean(value && typeof value === "object" && (value as Partial<GuideSeen>).schema === "first-animation-guide/v1");
+  Boolean(value && typeof value === "object" && (value as Partial<GuideSeen>).schema === GUIDE_SCHEMA);
 
 // ---- where the card sits next to the outlined control (the same rule as the guided tour, LearnMode.tsx)
 export type Box = { left: number; top: number; width: number; height: number };

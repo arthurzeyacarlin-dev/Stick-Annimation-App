@@ -30,6 +30,9 @@ export type PageToCanvasMap = { scale: number; offsetX: number; offsetY: number 
 export type EngineDrawingBridge = {
   place: (source: SceneForPage, placement: AnimatorScenePlacement) => boolean;
   info: () => EngineDrawingInfo | null;
+  // (Dec 3, memory) one picture of a big clip, made and packed as it will be on the canvas while the rest still comes in; the stand-in to place
+  // in its stead. null = the canvas is not ready (then the picture itself is placed, as always). Changes nothing on the canvas.
+  makePicture?: (picture: CanvasImageSource, stage: [number, number]) => CanvasImageSource | null;
   goToFrame: (frameIndex: number) => void;
   // (dad + Arthur, Nov 26) "Take me there": open this frame (0-based) with the Eraser and Onion skin on, for a fix by hand
   openForHandFix?: (frameIndex: number) => void;
@@ -45,6 +48,20 @@ export type EngineDrawingBridge = {
   // engine's eyes; null when that cell has no drawing (or the canvas isn't ready). The frame being drawn on is
   // saved first, so a stroke just made counts.
   frameInk: (frameIndex: number) => InkImage | null;
+  // (Arthur, Nov 28: Multi-Frame on the person's OWN drawings) the drawing a frame of the active layer shows, exactly as it is kept: a
+  // box of pixels centred in the canvas's own pixel space (bitmap null = a blank frame). `key` names the drawing (a held frame shows
+  // the drawing of the frame it holds). null = an empty cell / the canvas is busy. Reads only: the pixels must not be changed.
+  // flush = keep the strokes just made first (only ever asked for while no stroke is being drawn: it cancels one that is under way).
+  ownFrame?: (frameIndex: number, flush?: boolean) => { key: string; bitmap: ImageData | null; canvas: { width: number; height: number }; map: PageToCanvasMap; frames: number; moving: boolean } | null;
+  // ... and the write: for each of these frames of the active layer (each DRAWING once, however many frames hold it; never the drawing
+  // named `skipKey`, never a moving one), `make` is given that drawing's pixels and gives back the new ones (null = leave it).
+  // One Undo step for all of them. Returns how many drawings were changed.
+  writeOwnFrames?: (frames: readonly number[], skipKey: string | null, make: (frameIndex: number, bitmap: ImageData | null) => ImageData | null) => number;
+  /** one step of the editor's own Undo */
+  undoOnce?: () => void;
+  /** (Nov 28 19:04: Multi-Frame when he starts from scratch, or makes an animation longer by hand) n EMPTY frames at the end of the
+   *  layer he is on - the editor's own "insert blank keyframe", n times; he stays on his frame. Returns how many were added. */
+  addOwnFrames?: (n: number, afterFrames?: number) => number;   // afterFrames = first make the layer at least this long (to continue after an AI animation)
   // (V1 AI Animator) set the project's pictures per second, so the engine's pictures all play (none thrown away)
   setFps?: (fps: number) => void;
   // (V1 AI Animator, Nov 2: never interrupt the user) is the timeline playing; pause it (true = it was playing); play it again

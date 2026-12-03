@@ -1,0 +1,142 @@
+// (Dec 2, "arms and legs") PAINT AN ARM, RUB OUT A LEG: his stroke is on a PART of a body. The body is read on every picture (bodyRead.ts), and the
+// ink of exactly that part is the thing there: every pixel of his colour belongs to the part of the body it lies nearest to. Arms that cross stay two
+// arms. Pure pixel math, free, no AI.
+import type { SharpLike } from "./headGuide.ts";
+import { bodyOf, figuresOn, seenOn, type BodyRead } from "./bodyGuide.ts";
+import { darkOf, bodyStory, goesOn } from "./bodyRead.ts";
+import type { Half, HalfMask } from "./pieceTrack.ts";
+
+const W = 992, PARTS: readonly (readonly [number, number])[] = [[1, 2], [2, 3], [1, 4], [4, 5], [1, 6], [6, 7], [3, 8], [8, 9], [3, 10], [10, 11]], TIPS = new Set([5, 7, 9, 11]);
+/** a stretch of a part of the body: from t0 to t1 of the way along it */
+type Cover = { part: number; t0: number; t1: number };
+export type BodyThing = { read: BodyRead; own: number; cover: Cover[]; /** how far his stroke went past the end of the line - a hand, a foot (head sizes) */ hand: number; mine: Float64Array; st: (Float64Array | null)[]; pins: Map<number, ((J: Float64Array) => number) | null>; hw: number; hh: number; load: (i: number) => Promise<Half>; /** the pictures as they are now (null = nothing was edited before) */ now: ((i: number) => Promise<Half>) | null };
+
+/** his colour's ink on a picture: which part of the body every pixel belongs to (part + 1; 0 = none of his, 99 = his colour but not this body), and how far along it */
+function inkParts(b: BodyRead, i: number, J: ArrayLike<number>, f: Half, hand = 1.35): { x0: number; y0: number; w: number; h: number; own: Uint8Array; t: Float32Array } | null {
+  const s = f.w / W, R = b.R * s, hd = b.story.at[i]; if (!hd) return null; const hx = 2 * hd.x * s, hy = 2 * hd.y * s, hr = 2 * hd.r * s, P = Array.from({ length: 24 }, (_, k) => J[k] * s);
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (let j = 0; j < 12; j += 1) { x0 = Math.min(x0, P[2 * j]); x1 = Math.max(x1, P[2 * j]); y0 = Math.min(y0, P[2 * j + 1]); y1 = Math.max(y1, P[2 * j + 1]); }
+  x0 = Math.max(0, Math.floor(x0 - 1.6 * R)); y0 = Math.max(0, Math.floor(y0 - 1.6 * R)); x1 = Math.min(f.w - 1, Math.ceil(x1 + 1.6 * R)); y1 = Math.min(f.h - 1, Math.ceil(y1 + 1.6 * R)); if (x1 - x0 < 4 || y1 - y0 < 4) return null;
+  const w = x1 - x0 + 1, h = y1 - y0 + 1, own = new Uint8Array(w * h), t = new Float32Array(w * h), c = b.colour, black = c[0] + c[1] + c[2] < 150, plain = !black && Math.max(...c) - Math.min(...c) < 16, tol = Math.max(...c) - Math.min(...c) < 40 ? 75 : 130, PW = W >> 2;
+  const dark = black ? darkOf(f.rgb) : 330, his = (q: number) => { const r = f.rgb[3 * q], g = f.rgb[3 * q + 1], e = f.rgb[3 * q + 2]; return black ? r + g + e < dark && Math.max(r, g, e) - Math.min(r, g, e) < 60 : Math.abs(r - c[0]) + Math.abs(g - c[1]) + Math.abs(e - c[2]) < tol && (!plain || Math.max(r, g, e) - Math.min(r, g, e) < 20); };
+  const sx = b.slid[2 * i], sy = b.slid[2 * i + 1], cell = (x: number, y: number, n: number) => { const X = Math.min(PW - 1, (x / s) >> 2) - sx, Y = Math.min(n, (y / s) >> 2) - sy; return X < 0 || Y < 0 || X >= PW || Y > n ? -1 : Y * PW + X; };   // (where that is in the scenery's own picture: the camera may have slid)
+  const scenery = (x: number, y: number) => { const c0 = cell(x, y, (b.H >> 2) - 1), e = 3 * c0, p = b.plates[b.of[i]]; if (c0 < 0) return false; return black ? p[e] + p[e + 1] + p[e + 2] < (dark < 330 ? dark : 420) : Math.abs(p[e] - c[0]) + Math.abs(p[e + 1] - c[1]) + Math.abs(p[e + 2] - c[2]) < tol; };
+  // (a solid thing in his colour - a dark mat, a car - is not his: thicker than any line or hand of his)
+  const mass = new Uint8Array(w * h), T = Math.max(5 * s, 0.5 * R); { const d = new Float32Array(w * h), g = new Float32Array(w * h).fill(1e6); let any = false;
+    for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) { const k = y * w + x; if (!his((y0 + y) * f.w + x0 + x)) continue; const X = x0 + x, Y = y0 + y; if ((X - hx) ** 2 + (Y - hy) ** 2 < (1.15 * hr) ** 2) continue; d[k] = Math.min(x ? d[k - 1] : T, y ? d[k - w] : T, x && y ? d[k - w - 1] + 0.41 : T, y && x < w - 1 ? d[k - w + 1] + 0.41 : T) + 1; }
+    for (let y = h - 1; y >= 0; y -= 1) for (let x = w - 1; x >= 0; x -= 1) { const k = y * w + x; if (!d[k]) continue; d[k] = Math.min(d[k], (x < w - 1 ? d[k + 1] : T) + 1, (y < h - 1 ? d[k + w] : T) + 1, x < w - 1 && y < h - 1 ? d[k + w + 1] + 1.41 : 1e6, y < h - 1 && x ? d[k + w - 1] + 1.41 : 1e6); if (d[k] > T) { g[k] = 0; any = true; } }
+    if (any) { for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) { const k = y * w + x; g[k] = Math.min(g[k], x ? g[k - 1] + 1 : 1e6, y ? g[k - w] + 1 : 1e6, x && y ? g[k - w - 1] + 1.41 : 1e6, y && x < w - 1 ? g[k - w + 1] + 1.41 : 1e6); } for (let y = h - 1; y >= 0; y -= 1) for (let x = w - 1; x >= 0; x -= 1) { const k = y * w + x; g[k] = Math.min(g[k], x < w - 1 ? g[k + 1] + 1 : 1e6, y < h - 1 ? g[k + w] + 1 : 1e6, x < w - 1 && y < h - 1 ? g[k + w + 1] + 1.41 : 1e6, y < h - 1 && x ? g[k + w - 1] + 1.41 : 1e6); if (g[k] < T + 3) mass[k] = 1; }
+      // (inside something dark, what is clearly darker still is his line)
+      if (black) { const at = (k: number) => { const q = 3 * ((y0 + ((k / w) | 0)) * f.w + x0 + (k % w)); return f.rgb[q] + f.rgb[q + 1] + f.rgb[q + 2]; }, sums: number[] = []; for (let k = 0; k < mass.length; k += 5) if (mass[k] && d[k]) sums.push(at(k)); sums.sort((a, e) => a - e); const mid = sums[sums.length >> 1] ?? 0; if (mid > 95) for (let k = 0; k < mass.length; k += 1) if (mass[k] && at(k) < mid - 65) mass[k] = 0; } } }
+  // (a shin read on the rim of a trampoline, far below his head: never painted)
+  const L = b.lines[i], rim = [7, 9].map((p) => { const [a, e] = PARTS[p]; return L && J[2 * e + 1] > 2 * hd.y + 3 * b.R && goesOn(L, b.R, J[2 * a], J[2 * a + 1], J[2 * e], J[2 * e + 1]) ? p : -1; });
+  const near = (0.33 * R) ** 2, far: number[] = [];
+  for (let y = y0; y <= y1; y += 1) for (let x = x0; x <= x1; x += 1) {
+    const q = y * f.w + x; if (!his(q)) continue; const k = (y - y0) * w + x - x0; if (mass[k] || b.stills[b.of[i]][cell(x, y, (b.H - 1) >> 2)] === 2 || (x - hx) ** 2 + (y - hy) ** 2 < (1.05 * hr + 1.5) ** 2) { own[k] = 99; continue; }
+    let bd = Infinity, bp = -1, bt = 0; for (let p = 0; p < PARTS.length; p += 1) { const [a, e] = PARTS[p], ax = P[2 * a], ay = P[2 * a + 1], dx = P[2 * e] - ax, dy = P[2 * e + 1] - ay, u = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy + 1e-6), v = u < 0 ? 0 : u > 1 ? 1 : u, d = (ax + v * dx - x) ** 2 + (ay + v * dy - y) ** 2; if (d < bd - 0.2) { bd = d; bp = p; bt = u; } }
+    if (bd < near && !rim.includes(bp)) { own[k] = bp + 1; t[k] = bt; } else { own[k] = 99; far.push(k); }
+  }
+  // (a hand or a foot goes on past the end of its line: the ink that hangs on it, never the ground or other scenery)
+  let edge = far.filter((k) => k % w > 0 && k % w < w - 1 && k >= w && k < w * (h - 1));
+  for (let step = 0; step < 1.3 * R && edge.length; step += 1) { const next: number[] = [], set: [number, number][] = []; for (const k of edge) { let p = 0; for (const e of [k - 1, k + 1, k - w, k + w]) if (own[e] && own[e] < 99 && TIPS.has(PARTS[own[e] - 1][1]) && t[e] > 0.85) { p = own[e]; break; } if (!p) { next.push(k); continue; } const tip = PARTS[p - 1][1], x = x0 + (k % w), y = y0 + ((k / w) | 0); if ((x - P[2 * tip]) ** 2 + (y - P[2 * tip + 1]) ** 2 < (hand * R) ** 2 && !scenery(x, y)) set.push([k, p]); } if (!set.length) break; for (const [k, p] of set) { own[k] = p; t[k] = 1.2; } edge = next; }
+  ribbon(P, { x0, y0, w, h, own, t });
+  return { x0, y0, w, h, own, t };
+}
+/** A limb is a line of ONE thickness: where another line crosses it (the rim of a trampoline, a rope), what sticks out at the sides is that other line's. */
+function ribbon(P: readonly number[], g: { x0: number; y0: number; w: number; h: number; own: Uint8Array; t: Float32Array }): void {
+  for (const limb of [[0, 1], [2, 3], [4, 5], [6, 7], [8, 9]]) {
+    const A = limb.map((p) => { const [a, e] = PARTS[p], l = Math.hypot(P[2 * e] - P[2 * a], P[2 * e + 1] - P[2 * a + 1]) + 1e-6; return { p, l, n: Math.max(1, Math.round(l / 2)), ax: P[2 * a], ay: P[2 * a + 1], dx: (P[2 * e] - P[2 * a]) / l, dy: (P[2 * e + 1] - P[2 * a + 1]) / l, bins: [] as number[][], mid: [] as number[] }; });
+    for (const q of A) q.bins = Array.from({ length: q.n }, () => []);
+    const side = (q: (typeof A)[number], k: number) => -q.dy * (g.x0 + (k % g.w) - q.ax) + q.dx * (g.y0 + ((k / g.w) | 0) - q.ay), cell = (q: (typeof A)[number], k: number) => Math.min(q.n - 1, Math.max(0, Math.floor(g.t[k] * q.n)));
+    for (let k = 0; k < g.own.length; k += 1) for (const q of A) if (g.own[k] === q.p + 1 && g.t[k] <= 1) q.bins[cell(q, k)].push(side(q, k));
+    // each slice across the limb: the stretches of ink in it; most slices have just the limb
+    const runs = (v: number[]) => { v.sort((x, y) => x - y); const o: [number, number][] = []; for (const x of v) { const z = o[o.length - 1]; if (z && x - z[1] < 2.2) z[1] = x; else o.push([x, x]); } return o; }, all = A.map((q) => q.bins.map(runs)), wide = all.flat().map((r) => (r.length === 1 ? r[0][1] - r[0][0] : -1)).filter((x) => x >= 0).sort((x, y) => x - y); if (wide.length < 0.35 * all.flat().length || wide.length < 8) continue;
+    const lw = wide[Math.floor(0.4 * wide.length)], most = 1.5 * lw + 1.5;
+    A.forEach((q, i) => { const c = all[i].map((r) => (r.length === 1 && r[0][1] - r[0][0] <= most ? (r[0][0] + r[0][1]) / 2 : NaN)), last = (b: number, d: number) => { for (let k = b; k >= 0 && k < c.length; k += d) if (!Number.isNaN(c[k])) return k; return -1; };
+      q.mid = c.map((v, b) => { if (!Number.isNaN(v)) return v; const lo = last(b, -1), hi = last(b, 1); return lo < 0 && hi < 0 ? NaN : lo < 0 ? c[hi] : hi < 0 ? c[lo] : c[lo] + ((c[hi] - c[lo]) * (b - lo)) / (hi - lo); }); });
+    for (let k = 0; k < g.own.length; k += 1) for (const q of A) if (g.own[k] === q.p + 1 && g.t[k] <= 1) { const m = q.mid[cell(q, k)]; if (!Number.isNaN(m) && Math.abs(side(q, k) - m) > lw / 2 + 1.6) g.own[k] = 99; }
+  }
+}
+const on = (cover: readonly Cover[], part: number, t: number) => cover.some((c) => c.part === part && (c.t0 <= 0 || t >= c.t0) && (c.t1 >= 1 || t <= c.t1));
+
+function maskOn(b: BodyThing, i: number, f: Half, now: Half | null): HalfMask | null {
+  const J = b.st[i]; if (!J) return null; const g = inkParts(b.read, i, J, f, b.hand); if (!g) return null;
+  const part = new Uint8Array(g.w * g.h); let x0 = g.w, y0 = g.h, x1 = -1, y1 = -1, n = 0;
+  for (let k = 0; k < part.length; k += 1) if (g.own[k] && g.own[k] < 99 && on(b.cover, g.own[k] - 1, g.t[k])) part[k] = 1;
+  // (its soft edge, a pixel or two round it: the grey of the line, not another line)
+  const c = b.read.colour, black = c[0] + c[1] + c[2] < 150, soft = part.slice();
+  for (let y = 2; y < g.h - 2; y += 1) for (let x = 2; x < g.w - 2; x += 1) { const k = y * g.w + x; if (g.own[k]) continue; const q = 3 * ((g.y0 + y) * f.w + g.x0 + x), r = f.rgb[q], e = f.rgb[q + 1], u = f.rgb[q + 2]; if (black ? r + e + u > 690 : Math.abs(r - c[0]) + Math.abs(e - c[1]) + Math.abs(u - c[2]) > 420) continue; let mine = 0, his = 0; for (let b1 = -2; b1 <= 2; b1 += 1) for (let a = -2; a <= 2; a += 1) { const o = k + b1 * g.w + a; if (part[o]) mine += 1; else if (g.own[o]) his += 1; } if (mine > his && mine > 0) soft[k] = 1; }
+  for (let k = 0; k < soft.length; k += 1) if (soft[k]) { n += 1; const x = k % g.w, y = (k / g.w) | 0; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (n < 6) return null;
+  const w = x1 - x0 + 1, h = y1 - y0 + 1, m = new Uint8Array(w * h), E = 8, kx0 = Math.max(0, x0 - E), ky0 = Math.max(0, y0 - E), kw = Math.min(g.w - 1, x1 + E) - kx0 + 1, kh = Math.min(g.h - 1, y1 + E) - ky0 + 1, km = new Uint8Array(kw * kh); let any = false;
+  for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) m[y * w + x] = soft[(y0 + y) * g.w + x0 + x];
+  for (let y = 0; y < kh; y += 1) for (let x = 0; x < kw; x += 1) { const k = (ky0 + y) * g.w + kx0 + x; if (soft[k]) continue; let keep = g.own[k] > 0;
+    // (what is there NOW and was not in the clip as it was made - a glove he added, a belt - is his own earlier drawing: never touched)
+    if (!keep && now) { const q = 3 * ((g.y0 + ky0 + y) * f.w + g.x0 + kx0 + x); keep = Math.abs(now.rgb[q] - f.rgb[q]) + Math.abs(now.rgb[q + 1] - f.rgb[q + 1]) + Math.abs(now.rgb[q + 2] - f.rgb[q + 2]) > 110 && now.rgb[q] + now.rgb[q + 1] + now.rgb[q + 2] < 700; }
+    if (keep) { km[y * kw + x] = 1; any = true; } }
+  return { x0: g.x0 + x0, y0: g.y0 + y0, w, h, m, count: n, tight: true, ...(any ? { keep: { x0: g.x0 + kx0, y0: g.y0 + ky0, w: kw, h: kh, m: km } } : {}) };
+}
+
+/** HIS STROKE on his picture (inStroke, half-size pixels; box = picture pixels): is it on a part of a body? -> that part, ready to be found on every picture */
+export async function bodyThing(sharp: SharpLike, file: (i: number) => string, count: number, own: number, inStroke: (x: number, y: number) => boolean, box: { x: number; y: number; w: number; h: number }, hw: number, hh: number, load: (i: number) => Promise<Half>, key: string, now: ((i: number) => Promise<Half>) | null = null): Promise<BodyThing | null> {
+  const { all } = await figuresOn(sharp, file, own, box), f = await load(own); let who: (typeof all)[number] | null = null, top = 0.6;
+  // (whose body is it on? the one whose arms, legs and body line hold the most of his stroke's ink)
+  const tie = (J: ArrayLike<number>, R: number) => { const s = hw / W; let n = 0, on1 = 0; for (let y = Math.floor(box.y / 2); y < (box.y + box.h) / 2; y += 1) for (let x = Math.floor(box.x / 2); x < (box.x + box.w) / 2; x += 1) { if (x < 0 || y < 0 || x >= hw || y >= hh || !inStroke(x, y)) continue; n += 1; for (const [a, e] of PARTS) { const ax = J[2 * a] * s, ay = J[2 * a + 1] * s, dx = J[2 * e] * s - ax, dy = J[2 * e + 1] * s - ay; let u = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy + 1e-6); u = u < 0 ? 0 : u > 1 ? 1 : u; if ((ax + u * dx - x) ** 2 + (ay + u * dy - y) ** 2 < (0.5 * R * s) ** 2) { on1 += 1; break; } } } return n ? on1 / n : 0; };
+  for (const g of all) { if (!g.J) continue; const v = tie(g.J, 2 * g.head.r); if (v > top) { top = v; who = g; } }
+  if (!who) return null;
+  const read = await bodyOf(sharp, file, count, own, { head: who.head, colour: who.colour }, key); if (!read || !read.poses[own]?.length) return null;
+  const st0 = bodyStory(read.poses, read.R); let best: { J: Float64Array; cover: Cover[]; share: number } | null = null;
+  // which parts of him his stroke covers (a brush never covers a line exactly: nearly all of a part = all of it)
+  const coverOf = (J: Float64Array): { cover: Cover[]; share: number } => {
+    const g = inkParts(read, own, J, f); if (!g) return { cover: [], share: 0 }; const all1 = new Array(10).fill(0), got: number[][] = Array.from({ length: 10 }, () => []); let ink = 0, body = 0;
+    for (let k = 0; k < g.own.length; k += 1) { const o = g.own[k]; if (!o) continue; const hit = inStroke(g.x0 + (k % g.w), g.y0 + ((k / g.w) | 0)); if (hit) ink += 1; if (o === 99) continue; all1[o - 1] += 1; if (hit) { body += 1; got[o - 1].push(g.t[k]); } }
+    // (the limb - or the body line - that holds the most of his stroke is the one he means. Another one counts only where his brush went to it on
+    // purpose, not where it lay under the brush anyway: right beside the first, or crossing it)
+    const CH = [[0, 1], [2, 3], [4, 5], [6, 7], [8, 9]], many = CH.map((c) => c.reduce((x, p) => x + got[p].length, 0)), main = many.indexOf(Math.max(...many)), z = f.w / W, wide = (0.42 * read.R) ** 2, meant = new Array(5).fill(0);
+    for (let k = 0; k < g.own.length; k += 1) { const o = g.own[k]; if (!o || o === 99) continue; const c = (o - 1) >> 1; if (c === main) continue; const X = g.x0 + (k % g.w), Y = g.y0 + ((k / g.w) | 0); if (!inStroke(X, Y)) continue; const x = X / z, y = Y / z; if (CH[main].every((p) => { const [q, e] = PARTS[p], dx = J[2 * e] - J[2 * q], dy = J[2 * e + 1] - J[2 * q + 1]; let u = ((x - J[2 * q]) * dx + (y - J[2 * q + 1]) * dy) / (dx * dx + dy * dy + 1e-6); u = u < 0 ? 0 : u > 1 ? 1 : u; return (J[2 * q] + u * dx - x) ** 2 + (J[2 * q + 1] + u * dy - y) ** 2 > wide; })) meant[c] += 1; }
+    const cover: Cover[] = []; let held = 0; for (let p = 0; p < 10; p += 1) { const c = p >> 1, v = got[p], n = v.length, whole = CH[c].reduce((x, q) => x + all1[q], 0); if (c !== main && meant[c] < 0.4 * whole) continue; if (n < 5 || n < 0.2 * all1[p]) continue; v.sort((x, y) => x - y); let t0 = v[Math.floor(0.06 * n)], t1 = v[Math.floor(0.94 * (n - 1))]; if (n > 0.6 * all1[p]) { if (t0 < (PARTS[p][0] < 4 ? 0.2 : 0.3)) t0 = 0; if (t1 > 0.7) t1 = 1; } if (t0 < 0.16) t0 = 0; if (t1 > 0.84) t1 = 1; if (t1 - t0 < 0.12) continue; cover.push({ part: p, t0, t1 }); held += n; }
+    void body; return { cover, share: ink ? Math.min(1, (held + many.reduce((x, n, c) => x + (c !== main && !cover.some((q) => q.part >> 1 === c) ? n : 0), 0)) / ink) : 0 };
+  };
+  // (his line is ONE thing. Where the body was read with two things on the very line he painted - an arm and the body line - that reading is the wrong one of them)
+  const twice = (J: ArrayLike<number>, cover: readonly Cover[]): number => { let n = 0, on = 0; for (const c of cover) for (const t of [0.3, 0.5, 0.7, 0.9]) { if (t < c.t0 || t > c.t1) continue; const [a, e] = PARTS[c.part], x = J[2 * a] + (J[2 * e] - J[2 * a]) * t, y = J[2 * a + 1] + (J[2 * e + 1] - J[2 * a + 1]) * t; n += 1; if (PARTS.some(([q, r], k) => { if (k >> 1 === c.part >> 1) return false; const dx = J[2 * r] - J[2 * q], dy = J[2 * r + 1] - J[2 * q + 1]; let u = ((x - J[2 * q]) * dx + (y - J[2 * q + 1]) * dy) / (dx * dx + dy * dy + 1e-6); u = u < 0 ? 0 : u > 1 ? 1 : u; return (J[2 * q] + u * dx - x) ** 2 + (J[2 * q + 1] + u * dy - y) ** 2 < (0.2 * read.R) ** 2; })) on += 1; } return n ? on / n : 0; };
+  let top1 = -1; for (const J of [st0[own], ...read.poses[own].map((p) => p.J)]) { if (!J) continue; const c = coverOf(J); if (!c.cover.length) continue; const v = c.share - 0.35 * twice(J, c.cover); if (!best || v > top1 + 0.12) { best = { J, ...c }; top1 = v; } if (top1 > 0.88) break; }
+  if (!best || best.share < 0.6 || best.cover.length > 6) return null;   // (not on a body, or the whole man: the other ways are right for that)
+  // (a hand or a foot past the end of the line: as far as his stroke took it on his picture - never what the hand holds)
+  let hand = 0.15; { const g = inkParts(read, own, best.J, f), s = hw / W; if (g) for (let k = 0; k < g.own.length; k += 1) { if (g.t[k] !== Math.fround(1.2) || !best.cover.some((c) => c.part === g.own[k] - 1 && c.t1 >= 1)) continue; const x = g.x0 + (k % g.w), y = g.y0 + ((k / g.w) | 0); if (!inStroke(x, y)) continue; const tip = PARTS[g.own[k] - 1][1]; hand = Math.max(hand, 1.1 * Math.hypot(x - best.J[2 * tip] * s, y - best.J[2 * tip + 1] * s) / (read.R * s)); } }
+  const b: BodyThing = { read, own, cover: best.cover, hand: Math.min(1.35, hand), mine: best.J, st: [], pins: new Map(), hw, hh, load, now };
+  if (now) await byColour(b, now).catch(() => undefined);
+  tell(b); return b;
+}
+/** AN EARLIER EDIT IS PROOF: one leg was made blue before - then the black one and the blue one can never be mixed up, on any picture */
+async function byColour(b: BodyThing, now: (i: number) => Promise<Half>): Promise<void> {
+  const main = b.cover.reduce((x, c) => (c.t1 - c.t0 > x.t1 - x.t0 ? c : x)).part >> 1; if (main < 1) return; const twin = main % 2 ? main + 1 : main - 1, s = b.hw / W;
+  // (the colour along a limb: the most different from paper within a few pixels of it, at places along its two parts)
+  const along = (J: ArrayLike<number>, limb: number, h: Half): number[][] => { const out: number[][] = []; for (const p of [2 * limb, 2 * limb + 1]) { const [a, e] = PARTS[p]; for (const t of [0.25, 0.45, 0.65, 0.85]) { const x = (J[2 * a] + (J[2 * e] - J[2 * a]) * t) * s, y = (J[2 * a + 1] + (J[2 * e + 1] - J[2 * a + 1]) * t) * s; let best: number[] | null = null, far = 90; for (let v = -4; v <= 4; v += 1) for (let u = -4; u <= 4; u += 1) { const X = Math.round(x + u), Y = Math.round(y + v); if (X < 0 || Y < 0 || X >= h.w || Y >= h.h) continue; const q = 3 * (Y * h.w + X), d = 765 - h.rgb[q] - h.rgb[q + 1] - h.rgb[q + 2]; if (d > far) { far = d; best = [h.rgb[q], h.rgb[q + 1], h.rgb[q + 2]]; } } if (best) out.push(best); } } return out; };
+  const mid = (g: number[][]) => [0, 1, 2].map((e) => g.map((v) => v[e]).sort((x, y) => x - y)[g.length >> 1]), off = (x: readonly number[], y: readonly number[]) => Math.abs(x[0] - y[0]) + Math.abs(x[1] - y[1]) + Math.abs(x[2] - y[2]), A: number[][] = [], B: number[][] = [];
+  // (their colours: on his picture AND on the ones around it - he may be repairing just the one picture where the arm is not red yet)
+  tell(b); await Promise.all([0, -2, 2, -4, 4, -7, 7, -10, 10].map(async (d) => { const i = b.own + d, J = b.st[i]; if (!J) return; const h = await now(i); A.push(...along(J, main, h)); B.push(...along(J, twin, h)); })); if (A.length < 4 || B.length < 4) return; const ca = mid(A), cb = mid(B); if (off(ca, cb) < 130) return;
+  // (which of the two colours is the rare one - the one that is not his own lines' colour: that one is looked for. His own colour is everywhere)
+  const mine = off(ca, b.read.colour) > off(cb, b.read.colour), rare = mine ? ca : cb;
+  const st = bodyStory(b.read.poses, b.read.R), n = st.length; let next = 0;
+  await Promise.all(Array.from({ length: 4 }, async () => { for (;;) { const i = next; next += 1; if (i >= n) return; const J = st[i]; if (!J || i === b.own) continue; const h = await now(i), like = (limb: number) => { let n = 0, on = 0; for (const p of [2 * limb, 2 * limb + 1]) { const [q, e] = PARTS[p]; for (const u0 of [0.3, 0.5, 0.7, 0.9]) { const x = (J[2 * q] + (J[2 * e] - J[2 * q]) * u0) * s, y = (J[2 * q + 1] + (J[2 * e + 1] - J[2 * q + 1]) * u0) * s; let hit = false; for (let v = -3; v <= 3 && !hit; v += 1) for (let u = -3; u <= 3; u += 1) { const X = Math.round(x + u), Y = Math.round(y + v); if (X < 0 || Y < 0 || X >= h.w || Y >= h.h) continue; const k = 3 * (Y * h.w + X); if (off([h.rgb[k], h.rgb[k + 1], h.rgb[k + 2]], rare) < 140) { hit = true; break; } } n += 1; if (hit) on += 1; } } return on / n; }, a = like(main), t = like(twin); if (Math.abs(a - t) < 0.35) continue;
+    // (which of the two, as they lie there, has HIS limb's colour: that one is it)
+    const his = (a > t) === mine ? main : twin, [p0, p1] = [PARTS[2 * his], PARTS[2 * his + 1]], kx = J[2 * p0[1]], ky = J[2 * p0[1] + 1], tx = J[2 * p1[1]], ty = J[2 * p1[1] + 1], [m0, m1] = [PARTS[2 * main], PARTS[2 * main + 1]];
+    b.pins.set(i, (K) => 3 * Math.min(4, ((K[2 * m0[1]] - kx) ** 2 + (K[2 * m0[1] + 1] - ky) ** 2 + (K[2 * m1[1]] - tx) ** 2 + (K[2 * m1[1] + 1] - ty) ** 2) / (b.read.R * b.read.R))); } }));
+}
+/** the story told with his own picture and everything he set */
+function tell(b: BodyThing): void {
+  const { R } = b.read, pins = new Map<number, (J: Float64Array) => number>(), m = b.mine; pins.set(b.own, (J) => { let d = 0; for (let j = 2; j < 24; j += 2) d = Math.max(d, Math.hypot(J[j] - m[j], J[j + 1] - m[j + 1])); return 12 * Math.min(9, (4 * d * d) / (R * R)); });
+  for (const [i, p] of b.pins) if (p && i !== b.own) pins.set(i, p); b.st = bodyStory(b.read.poses, R, pins); b.st[b.own] = m;
+}
+/** the thing's own pixels on every picture (not there / not surely seen = left out) */
+export async function bodyMasks(b: BodyThing): Promise<{ masks: Map<number, HalfMask>; lost: Set<number> }> {
+  const masks = new Map<number, HalfMask>(), lost = new Set<number>(), chain = new Map<string, readonly [number, number]>(); for (const c of b.cover) { const [a, e] = PARTS[c.part]; chain.set(`${a}-${e}`, [a, e]); if (a >= 4) chain.set(`${a < 8 ? 1 : 3}-${a}`, [a < 8 ? 1 : 3, a]); }
+  const parts = [...chain.values()], n = b.st.length; let next = 0;
+  await Promise.all(Array.from({ length: 4 }, async () => { for (;;) { const i = next; next += 1; if (i >= n) return; const J = b.st[i]; if (!J || b.pins.get(i) === null || (i !== b.own && seenOn(b.read, i, J, parts) < 0.5)) { lost.add(i); continue; } const m = maskOn(b, i, await b.load(i), b.now ? await b.now(i) : null); if (m) masks.set(i, m); else lost.add(i); } }));
+  return { masks, lost };
+}
+/** HE SHOWED where it is on a picture (a half-size place: the middle of it), or that it is not there (null): the story is told again */
+export function bodySet(b: BodyThing, i: number, at: [number, number] | null): void {
+  const s = b.hw / W, { R } = b.read;
+  b.pins.set(i, at ? (J) => { let x = 0, y = 0, w = 0; for (const c of b.cover) { const [a, e] = PARTS[c.part], l = (c.t1 - c.t0) * Math.hypot(J[2 * e] - J[2 * a], J[2 * e + 1] - J[2 * a + 1]), t = (c.t0 + c.t1) / 2; x += l * (J[2 * a] + (J[2 * e] - J[2 * a]) * t); y += l * (J[2 * a + 1] + (J[2 * e + 1] - J[2 * a + 1]) * t); w += l; } return 12 * Math.min(9, (4 * ((x / w - at[0] / s) ** 2 + (y / w - at[1] / s) ** 2)) / (R * R)); } : null);
+  tell(b);
+}

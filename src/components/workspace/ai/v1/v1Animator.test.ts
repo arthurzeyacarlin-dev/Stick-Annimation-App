@@ -267,6 +267,42 @@ test("(Nov 15) the panel keeps a bounded amount of picture text: the version use
   assert.deepEqual(await run(one), { placed: [1, 2, 1], fetches: 3 }, "room for one: version 1 was let go when version 2 came, and is asked again on Undo");
   assert.deepEqual(await run(one - 1), { placed: [1, 2, 1], fetches: 3 }, "a version bigger than the room: placed all the same, just not kept");
 });
+test("(Dec 3, memory) a clip is made for the canvas while it comes in: names instead of text are placed, nothing is kept; a canvas that is busy gets the same pictures again; a changed page asks for the clip the old way", async () => {
+  const urls = ["data:image/png;base64,P0", "data:image/png;base64,P1", "data:image/png;base64,P2"], v1 = version(1, { status: "done", report: doneReport([{ sentence: "a mine", made: "new" }]) });
+  const pieceOf = (pictures: string[], total: number) => { const all = withPictures(snap([v1], 1), 1); return { ...all, resultTotal: total, result: { ...all.result, figureLayers: { ...all.result.figureLayers, layers: [{ ...all.result.figureLayers.layers[0], pictures }] } } }; };
+  const run = async (answers: ("ok" | "busy" | "page changed")[], room: number) => {
+    const server = fakeServer(), got: (string | null)[][] = [], firsts: boolean[] = [], timers: (() => void)[] = []; let no = 0;
+    const place = Object.assign((_t: unknown, pictures: V1VersionPictures) => { got.push(pictures.pictures); const a = answers.shift(); if (a === "page changed") throw new Error(a); return a === "ok"; },
+      { ahead: async (list: readonly (string | null)[], _stage: [number, number], first: boolean) => { firsts.push(first); return list.map(() => `made:${(no += 1)}`); } });
+    const controller = new V1AnimatorController({ projectId: "proj-1", fetch: server.fetch, onChange: () => {}, place, setTimer: (go) => { timers.push(go); return timers.length; }, clearTimer: () => {}, now: () => 0, wait: async () => {}, keptPictureText: room });
+    server.answer("turn", json(turnAnswer("FIXTURE", "create", snap([v1], 1))));
+    for (let k = 0; k < 2; k += 1) { server.answer("pictures", json(pieceOf(urls.slice(0, 2), 3))); server.answer("pictures", json(pieceOf(urls.slice(2), 3))); }
+    await controller.send("FIXTURE a mine");
+    for (let k = 0; k < 6 && timers.length; k += 1) { timers.shift()!(); for (let w = 0; w < 6; w += 1) await new Promise((r) => setTimeout(r, 0)); }
+    return { got, firsts, fetches: server.calls.filter((c) => c.kind === "pictures").length, placedVersion: controller.current.placedVersion };
+  };
+  assert.deepEqual(await run(["ok"], 10), { got: [["made:1", "made:2", "made:3"]], firsts: [true, false], fetches: 2, placedVersion: 1 });
+  assert.deepEqual(await run(["ok"], 1e6), { got: [["made:1", "made:2", "made:3"]], firsts: [true, false], fetches: 2, placedVersion: 1 }, "a small clip too");
+  assert.deepEqual(await run(["busy", "ok"], 10), { got: [["made:1", "made:2", "made:3"], ["made:1", "made:2", "made:3"]], firsts: [true, false], fetches: 2, placedVersion: 1 }, "not downloaded again");
+  assert.deepEqual(await run(["page changed", "ok"], 10), { got: [["made:1", "made:2", "made:3"], urls], firsts: [true, false], fetches: 4, placedVersion: 1 });
+  assert.deepEqual(await run(["page changed", "ok"], 1e6), { got: [["made:1", "made:2", "made:3"], urls], firsts: [true, false], fetches: 2, placedVersion: 1 }, "a small clip's text is kept: not downloaded again");
+});
+test("(Dec 3) the hand editor asks one picture at a time when the version's text was too big to keep, and remembers a picture it read", async () => {
+  const server = fakeServer();
+  const controller = new V1AnimatorController({ projectId: "proj-1", fetch: server.fetch, onChange: () => {}, place: () => ({ layerId: "L1", count: 4 }), setTimer: () => 1, clearTimer: () => {}, now: () => 0, wait: async () => {}, keptPictureText: 1 });
+  const v1 = version(1, { status: "done", report: doneReport([{ sentence: "waves", made: "new" }]) });
+  server.answer("turn", json(turnAnswer("FIXTURE one", "create", snap([v1], 1)))); server.answer("pictures", json(withPictures(snap([v1], 1), 1))); server.answer("layer", json({ animation: snap([v1], 1) }));
+  await controller.send("FIXTURE wave");
+  const before = server.calls.length;
+  server.answer("pictures", json({ one: { version: 1, total: 200, fps: 24, stage: [1920, 1080], picture: null } }));
+  const got = await controller.fixPictures();
+  assert.deepEqual([got?.version, got?.pictures.pictures.length, got?.pictures.fps, got?.pictures.stage], [1, 200, 24, [1920, 1080]]);
+  server.answer("pictures", json({ one: { version: 1, total: 200, fps: 24, stage: [1920, 1080], picture: "data:image/png;base64,P7" } }));
+  assert.equal(await got!.pictures.load!(7), "data:image/png;base64,P7");
+  assert.equal(await got!.pictures.load!(7), "data:image/png;base64,P7", "not asked again: his strokes may be in it on the server by now");
+  const asked = server.calls.slice(before).map((c) => new URL(c.url, "http://local").searchParams);
+  assert.deepEqual(asked.map((q) => [q.get("picture"), q.get("of")]), [["-1", "1"], ["7", "1"]]);
+});
 test("(Nov 15) a finished version that never reached the canvas (no layer known) is put there when the panel opens again", async () => {
   const r = rig();
   const made = snap([version(1, { status: "done", report: doneReport([{ sentence: "FIXTURE a long story", made: "new" }]) })], 1);
@@ -504,6 +540,28 @@ test("canvas placer: first version = a new layer; later versions REPLACE that sa
   // (Nov 2, one figure rule: replaces the earlier rule "a different animation never overwrites the first one's layer")
   assert.deepEqual(placements[3], { mode: "replace", layerId: "layer-2", count: 4, layers: 1 }, "a new animation takes the old figure's layer (app Undo brings it back)");
   assert.equal(await placer({ animationId: "c", version: 1 }, { ...FIXTURE_PICTURES, pictures: [null, null] }), false, "no pictures = nothing placed");
+});
+
+test("(Dec 3, memory) canvas placer: pictures made one by one are placed by name; a changed page throws once and the next try uses the pictures themselves; a canvas that cannot make them gets the text", async () => {
+  let placed: unknown[][] = [], fail = false, canMake = true, no = 0;
+  const bridge = {
+    place: (scene: unknown) => { if (fail) { fail = false; throw new Error("engine_picture_page_changed"); } placed.push((scene as { prebuiltFigureLayers: { layers: { pictures: unknown[] }[] } }).prebuiltFigureLayers.layers[0].pictures); return true; },
+    info: () => ({ frameIndex: 0, layerId: "layer-1", layerName: "AI", fps: 24, spans: [] }), goToFrame: () => {}, pageMap: () => null, frameInk: () => null,
+    makePicture: (picture: unknown) => (canMake ? { stand: (no += 1), of: (picture as { url: string }).url } : null),
+  };
+  const placer = createV1CanvasPlacer(bridge as never, async (urls) => urls.map((url) => (url ? ({ url } as unknown as CanvasImageSource) : null)), async () => {});
+  const urls = ["data:a", null, "data:c"], made = { fps: 24, stage: [1920, 1080] as [number, number] };
+  const names = await placer.ahead!(urls, [1920, 1080], true);
+  assert.deepEqual([names[1], names[0]!.startsWith("made:"), names[2]!.startsWith("made:")], [null, true, true]);
+  fail = true;
+  await assert.rejects(async () => placer({ animationId: "a", version: 1 }, { ...made, pictures: names }));
+  await placer({ animationId: "a", version: 1 }, { ...made, pictures: urls });
+  assert.deepEqual(placed[0], [{ url: "data:a" }, null, { url: "data:c" }], "the second try: the pictures themselves");
+  placed = [];
+  await placer({ animationId: "a", version: 2 }, { ...made, pictures: await placer.ahead!(urls, [1920, 1080], true) });
+  assert.deepEqual((placed[0] as ({ of: string } | null)[]).map((p) => p?.of ?? null), ["data:a", null, "data:c"]);
+  canMake = false;
+  assert.deepEqual(await placer.ahead!(urls, [1920, 1080], true), urls);
 });
 
 test("view: Thinking gradient line, Animating card, frames line + marks, Undo/Redo with icons, refusal, error", async () => {
@@ -930,7 +988,7 @@ test("(dad, Nov 26) the plan card: ONE price on Animate (planning + the picture)
   assert.equal(animatePrice(65, { state: "offer", credits: 12, reused: 12, kind: "first" }), 65);
 
   assert.equal(changeCostLine(2, { state: "drawing", kind: "first" }), "Changing the plan is free: 2 changes left.");
-  assert.equal(FREE_FIX_LINE, "Small fix? Click the frame on the timeline and erase or draw it yourself: it's free.");
+  assert.equal(FREE_FIX_LINE, "Small fix? Do it by hand with Multi-Frame: change one frame and it does the same on every frame. It's free.");
   const thread = readFileSync(resolvePath(dirname(fileURLToPath(import.meta.url)), "V1AnimatorThread.tsx"), "utf8");
   assert.match(thread, /<PlayIcon \/>\{handFix\?\.remake \? "Remake" : "Animate"\} · \{creditsText\(price\)\}/, "the price is ON the Animate (or Remake) button");
   assert.match(thread, /\{edit && <p className="v1-gate-note" data-v1-free-fix="">\{FREE_FIX_LINE\}<\/p>\}/, "shown on every edit card");
@@ -972,7 +1030,7 @@ test("(dad + Arthur, Nov 26) the plan card as people see it: the optional pictur
   const lookFix = render({ id: 4, kind: "handfix", fix: { ...handFix, recommend: "hand", remake: null } });
   assert.match(lookFix, /Fix it yourself, free <em[^>]*>Recommended<\/em>/);
   assert.doesNotMatch(lookFix, /Remake/);
-  assert.match(edit, /erase or draw it yourself: it&#x27;s free/);
+  assert.match(edit, /by hand with Multi-Frame: change one frame and it does the same on every frame\. It&#x27;s free/);
   const dir = process.env.CARD_SNAPSHOT_DIR;
   if (dir) {
     const { writeFileSync, mkdirSync } = await import("node:fs");

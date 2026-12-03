@@ -21,8 +21,9 @@ test("the words: exactly where, how, and what the AI makes again", () => {
   const fix = { ...handFixPlace(steps, 2, 2, 24), recommend: "remake" as const, remake: { whole: true, firstStep: 3, lastStep: 3, seconds: 15 } };
   const words = handFixWords(fix);
   assert.equal(words.where, "Step 3: about 5.5–10.5 s, frames about 133–252.");
-  assert.match(words.how[0], /opens frame 133 with the Eraser and Onion skin on/);
-  assert.match(words.how[1], /Eraser.*Brush/);
+  assert.equal(words.how[0], "Press Take me there: it goes to frame 133 and picks the Eraser.");
+  assert.equal(words.how[1], "Erase what's wrong, or pick the Pencil and draw what's missing. Then press Next frame and do it again, up to frame 252.");
+  assert.match(words.how[2], /free, and the AI keeps every fix/);
   assert.equal(words.remake, "Remake the whole animation with this change: this makes the whole 15-second animation again.");
   assert.equal(handFixWords({ ...fix, remake: { whole: false, firstStep: 3, lastStep: 4, seconds: 15 } }).remake, "Make steps 3–4 again with this change: the rest stays as it is.");
 });

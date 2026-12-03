@@ -126,3 +126,43 @@ test("a packed picture still knows how many bytes its pixels are", () => {
   assert.equal(store.pixelDataByteLength(frame.data), 500 * 400 * 4);
   assert.equal(store.pixelDataByteLength(picture(10, 10, 1).data), 400);
 });
+
+// A coloured scene like a mine: every pixel a small step from its neighbour, no long runs.
+const scene = (width: number, height: number) => {
+  const image = new ImageData(width, height), words = new Uint32Array(image.data.buffer);
+  for (let y = 0; y < height; y += 1) for (let x = 0; x < width; x += 1) {
+    const v = 90 + ((x * 7 + y * 13 + ((x * y) >> 5)) % 9), warm = (x >> 4) + (y >> 4) & 7;
+    words[y * width + x] = (255 << 24 | v << 16 | (v + warm) << 8 | (v + 2 * warm)) >>> 0;
+  }
+  return image;
+};
+
+test("(Dec 3) a coloured scene is packed too, and an edit of a small part costs only the bands it touched", () => {
+  const first = scene(1900, 1000), edited = scene(1900, 1000);
+  new Uint32Array(edited.data.buffer).fill(0xff0000ff, 500 * 1900 + 300, 500 * 1900 + 400);
+  const before = first.data.slice(), beforeEdited = edited.data.slice(), start = store.framePictureStoreStats();
+  assert.ok(store.packPixelData(first.data) > before.byteLength / 2, "packed, not left raw");
+  const one = store.framePictureStoreStats();
+  store.packPixelData(edited.data);
+  const two = store.framePictureStoreStats();
+  assert.ok(two.packedBytes - one.packedBytes < (one.packedBytes - start.packedBytes) / 10, "the second picture is nearly free");
+  assert.deepEqual(store.framePixels(first).data, before);
+  assert.deepEqual(store.framePixels(edited).data, beforeEdited);
+  assert.equal(store.knownSamePixels(first, edited), false);
+});
+
+test("(Dec 3) any pixels come back exactly: see-through ones, every size of step, long runs, random ones", () => {
+  let state = 12345;
+  const next = (n: number) => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return (state >>> 8) % n; };
+  for (let round = 0; round < 400; round += 1) {
+    const words = new Uint32Array(next(3000)), step = [1, 3, 9, 40, 256][next(5)];
+    let p = [next(256), next(256), next(256), 255];
+    for (let i = 0; i < words.length;) {
+      const run = next(4) ? 1 : 1 + next([3, 59, 60, 61, 62, 63, 900][next(7)]);
+      p = next(12) ? p.map((v, k) => (k < 3 ? (v + next(2 * step) - step + 512) & 255 : v)) : [next(256), next(256), next(256), [0, 255, next(256)][next(3)]];
+      const word = (p[3] << 24 | p[2] << 16 | p[1] << 8 | p[0]) >>> 0;
+      words.fill(word, i, i + run); i += run;
+    }
+    assert.deepEqual(store.unpackPixelWords(store.packPixelWords(words), words.length), words);
+  }
+});

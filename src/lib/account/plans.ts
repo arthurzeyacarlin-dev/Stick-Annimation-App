@@ -256,13 +256,19 @@ export function isCyclePaid(record: AccountPlanRecord, windowStart: number) {
   return windowStart >= record.paidFrom - PAID_SLACK_MS && windowStart < record.paidUntil - PAID_SLACK_MS;
 }
 
+/** (Arthur, Nov 28: "a brand new account in my test copy always says no credits") On this computer's TEST COPIES - the development
+ *  server, never the live app (that runs the production build) - a new account's free trial starts at once: no email to confirm and
+ *  no one-trial-per-inbox. Dad's rule (Nov 26) is unchanged on the live app. DIAMOND_TRIAL_CONFIRM_IN_DEV=1 turns the rule back on in
+ *  a copy, to test the confirm step itself. */
+export const trialGateOffHere = () => process.env.NODE_ENV === "development" && process.env.DIAMOND_TRIAL_CONFIRM_IN_DEV !== "1";
+
 export function accountPlanStatus(record: AccountPlanRecord, usedInWindow: number, now: number): AccountPlanStatus {
   const { start, end } = creditWindow(record, now);
   const trial = record.plan === "trial";
   const paid = isCyclePaid(record, start);
   const paidPlan = !trial && record.paidPlan && isAccountPlanId(record.paidPlan) && record.paidPlan !== "trial" ? record.paidPlan : record.plan;
   // (dad, Nov 26) a free trial gives its credits only once the email is confirmed, and only to an inbox that never had one
-  const gate = trial ? record.trialGate ?? null : null;
+  const gate = trial && !trialGateOffHere() ? record.trialGate ?? null : null;
   const emailConfirmNeeded = gate === "confirm" || gate === "confirm_legacy";
   const total = paid && !emailConfirmNeeded && gate !== "no_trial" ? ACCOUNT_PLANS[paidPlan].credits : 0;
   const used = usedInWindow + record.testUsedExtra;

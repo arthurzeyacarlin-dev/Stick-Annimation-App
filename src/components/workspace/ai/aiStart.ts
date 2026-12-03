@@ -28,14 +28,18 @@ export function takeAnimateStart(): { text: string } | null {
   } catch { return null; }
 }
 
-/** How many AI animations have landed on a canvas in this browser. */
-export function landedCount(): number {
-  try { return Math.max(0, Number(box("local")?.getItem(LANDED_KEY) ?? 0) || 0); } catch { return 0; }
+/** (Nov 27, Arthur: "I haven't seen that card in a while ... only works on new accounts") the count is kept per ACCOUNT, so a
+ *  brand-new account always gets the "It's yours" card and the guide, even in a browser that made animations before. */
+const landedKey = (userId?: string | null) => (userId ? `${LANDED_KEY}.${userId}` : LANDED_KEY);
+
+/** How many AI animations have landed on a canvas for this account (in this browser). */
+export function landedCount(userId?: string | null): number {
+  try { return Math.max(0, Number(box("local")?.getItem(landedKey(userId)) ?? 0) || 0); } catch { return 0; }
 }
 
-export function noteLanded(): number {
-  const next = landedCount() + 1;
-  try { box("local")?.setItem(LANDED_KEY, String(next)); } catch { /* storage blocked */ }
+export function noteLanded(userId?: string | null): number {
+  const next = landedCount(userId) + 1;
+  try { box("local")?.setItem(landedKey(userId), String(next)); } catch { /* storage blocked */ }
   return next;
 }
 

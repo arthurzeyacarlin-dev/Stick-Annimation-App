@@ -5,7 +5,7 @@ import { creditsText } from "../../../../lib/account/credits.ts";
 import { PAID_CHANGE_MAX_CREDITS } from "../../../../lib/account/plans.ts";
 import type { V1GatePicture } from "./v1AnimatorController.ts";
 
-export const FREE_FIX_LINE = "Small fix? Click the frame on the timeline and erase or draw it yourself: it's free.";
+export const FREE_FIX_LINE = "Small fix? Do it by hand with Multi-Frame: change one frame and it does the same on every frame. It's free.";
 /** What a change of the plan costs, said BEFORE it is sent. The words of the plan: free (the first FREE_PLAN_CHANGES), then their warm
  *  cost, never above 20. Once the first picture is drawn, a change throws it away and it is charged its real cost (dad, Nov 26, rule d);
  *  the new plan goes back to step 1 (text): a new picture is drawn only when the new text is approved. */

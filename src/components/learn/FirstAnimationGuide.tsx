@@ -11,7 +11,7 @@ import { useAccountSession } from "@/src/components/account/AccountSessionProvid
 import { firstVisible, LEARN_CSS } from "@/src/components/learn/LearnMode";
 import { readAccountJson, writeAccountJson } from "@/src/lib/account/accountDataClient";
 import {
-  GUIDE_PREF_KEY, GUIDE_STEPS, getGuidePhase, isGuideSeen, placeGuideCard, setGuidePhase, shouldShowGuide,
+  GUIDE_PREF_KEY, GUIDE_SCHEMA, GUIDE_STEPS, getGuidePhase, isGuideSeen, placeGuideCard, setGuidePhase, shouldShowGuide,
   type Box, type GuideSeen, type GuideTarget,
 } from "./firstAnimationGuideRules";
 
@@ -20,6 +20,7 @@ const findTarget = (target: GuideTarget): HTMLElement | null => {
   if (target === "play") return firstVisible(document.querySelectorAll('[data-tour="play"]'));
   if (target === "timeline") return firstVisible(document.querySelectorAll('[data-tour="timeline"]'));
   if (target === "eraser") return firstVisible(document.querySelectorAll('[data-workspace-tool="eraser"]'));
+  if (target === "fix") return firstVisible(document.querySelectorAll('[data-tour="fix-frames"]'));   // (Nov 27) the Fix frames button
   // the AI box: the top bar's field on a computer, the bottom bar's AI tab on a phone (or the right panel's AI tab)
   return firstVisible(document.querySelectorAll(".ai-top-field")) ?? firstVisible(document.querySelectorAll('[data-pe-tab="ai"]'))
     ?? firstVisible(document.querySelectorAll(".ai-cmd"));
@@ -55,7 +56,7 @@ export function FirstAnimationGuide({ landedEvent }: { landedEvent: string }) {
           if (settled) return;
           if (isGuideSeen(record?.value)) { decidedThisPage = true; settled = true; setGuidePhase("idle"); return; }
           // remembered BEFORE it shows: a failed save = not shown (never twice), like the trial cards
-          await writeAccountJson<GuideSeen>("preferences", GUIDE_PREF_KEY, { schema: "first-animation-guide/v1", seenAt: new Date().toISOString() }, record?.revision ?? 0);
+          await writeAccountJson<GuideSeen>("preferences", GUIDE_PREF_KEY, { schema: GUIDE_SCHEMA, seenAt: new Date().toISOString() }, record?.revision ?? 0);
           if (settled) return;
           settled = true;
           decidedThisPage = true;
@@ -74,6 +75,14 @@ export function FirstAnimationGuide({ landedEvent }: { landedEvent: string }) {
   }, [userId, landedEvent]);
 
   const showing = step !== null;
+  // (Arthur, Nov 28: "a 5-second time limit... the user has to read it") a must-read step: Next and Skip wait five seconds
+  const mustRead = step !== null && Boolean(GUIDE_STEPS[step]?.must);
+  const [wait, setWait] = useState(0);
+  useEffect(() => {
+    const start = window.setTimeout(() => setWait(mustRead ? 5 : 0), 0);
+    const timer = mustRead ? window.setInterval(() => setWait((left) => (left > 0 ? left - 1 : 0)), 1000) : 0;
+    return () => { window.clearTimeout(start); if (timer) window.clearInterval(timer); };
+  }, [mustRead, step]);
   const close = () => { setStep(null); setRects([]); rectsRef.current = []; setGuidePhase("idle"); };
   useEffect(() => () => { if (getGuidePhase() === "showing") setGuidePhase("idle"); }, []);
 
@@ -99,19 +108,22 @@ export function FirstAnimationGuide({ landedEvent }: { landedEvent: string }) {
 
   useEffect(() => {
     if (!showing || aiWindowOpen) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { event.stopPropagation(); close(); } };
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { event.stopPropagation(); if (wait === 0) close(); } };   // (a must-read step can't be skipped with Esc either)
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [showing, aiWindowOpen]);
+  }, [showing, aiWindowOpen, wait]);
 
   if (step === null || aiWindowOpen || typeof document === "undefined") return null;
+  const waiting = wait > 0;
   const current = GUIDE_STEPS[step];
   const last = step >= GUIDE_STEPS.length - 1;
   const text = phone ? current.text.phone : current.text.computer;
   const view = { width: window.innerWidth, height: window.innerHeight };
-  const spot = rects[0] ? placeGuideCard(rects[0], view) : null;
   const rings = rects.map((box) => placeGuideCard(box, view));
   const barAtTop = rings.some((r) => r.barAtTop);
+  const cardWide = Math.min(340, view.width - 24), anchorLeft = Math.max(12, (view.width - cardWide) / 2);
+  const overCard = (y0: number, y1: number) => rings.some(({ ring }) => ring.top < y1 && ring.top + ring.height > y0 && ring.left < anchorLeft + cardWide && ring.left + ring.width > anchorLeft);
+  const anchorTop = barAtTop || (overCard(view.height - 84 - 178, view.height) && !overCard(0, 60 + 178));
 
   return createPortal(
     <div data-first-animation-guide="" data-step={step + 1}>
@@ -119,9 +131,10 @@ export function FirstAnimationGuide({ landedEvent }: { landedEvent: string }) {
       {/* like the tour: nothing behind can be clicked while it talks (Skip / Next are on the bar) */}
       <div onMouseDown={(event) => event.preventDefault()} onClick={(event) => event.preventDefault()} style={{ position: "fixed", inset: 0, zIndex: 9000, cursor: "default" }} />
       {rings.map((r, i) => <div key={i} aria-hidden="true" className="da-learn-ring" style={{ left: r.ring.left, top: r.ring.top, width: r.ring.width, height: r.ring.height }} />)}
-      <div role="dialog" aria-label={`${current.title}: step ${step + 1} of ${GUIDE_STEPS.length}`} className="da-learn-card"
-        style={spot ? { left: spot.cardLeft, top: spot.cardTop, bottom: spot.cardBottom } : { left: "50%", top: 90, transform: "translateX(-50%)" }}>
-        {spot && spot.place !== "inside" && <span aria-hidden="true" className="da-learn-tip" data-below={spot.place === "below" ? "true" : undefined} style={{ left: spot.tipLeft }} />}
+      {/* (Arthur, Nov 28: "that box, I want it to just stay anchored") the card stays in one place: bottom middle, right above the
+          Skip / Next bar - top middle only when the outlined control sits where the card would be */}
+      <div role="dialog" aria-label={`${current.title}: step ${step + 1} of ${GUIDE_STEPS.length}`} className="da-learn-card" data-must={current.must ? "" : undefined}
+        style={anchorTop ? { left: anchorLeft, top: barAtTop ? 84 : 60 } : { left: anchorLeft, bottom: 84 }}>
         <span className="da-learn-count">Step {step + 1} of {GUIDE_STEPS.length}</span>
         <strong>{current.title}</strong>
         <span className="da-learn-text">{text}</span>
@@ -131,8 +144,8 @@ export function FirstAnimationGuide({ landedEvent }: { landedEvent: string }) {
           {GUIDE_STEPS.map((_, index) => <span key={index}><span style={{ width: index <= step ? "100%" : "0%" }} /></span>)}
         </div>
         <span className="da-learn-num">{step + 1}/{GUIDE_STEPS.length}</span>
-        <button type="button" className="da-learn-quiet da-learn-small" onClick={close}>Skip</button>
-        <button type="button" className="da-learn-primary da-learn-small" onClick={() => (last ? close() : setStep(step + 1))}>{last ? "Done" : "Next"}</button>
+        <button type="button" className="da-learn-quiet da-learn-small" disabled={waiting} onClick={close}>Skip</button>
+        <button type="button" className="da-learn-primary da-learn-small" disabled={waiting} onClick={() => (last ? close() : setStep(step + 1))}>{last ? "Done" : "Next"}{waiting ? ` (${wait})` : ""}</button>
       </div>
     </div>,
     document.body,

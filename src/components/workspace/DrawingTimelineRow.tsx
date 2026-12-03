@@ -6,7 +6,7 @@ import {
   type DrawingAiSoundOption,
 } from "@/src/lib/ai/drawingAiContract";
 import { workspaceColors } from "./workspaceTheme";
-import { followPlayhead, isUserTimelineScroll, revealFrame } from "./timelineFollow";
+import { FOLLOW_ANCHOR, isUserTimelineScroll, revealFrame } from "./timelineFollow";
 
 export type TimelineFrameKind = "frame" | "keyframe" | "tween";
 
@@ -770,31 +770,36 @@ const TimelineLayerLane = memo(function TimelineLayerLane({
 // A look only: it reads the playing frame and the fps, it never changes them.
 // (Nov 26 15:03, dad: "the timeline doesn't tell me where I'm actually at") it also stays when paused, sitting exactly on the
 // current frame (before, it vanished on pause).
-function TimelinePlayheadLine({ frameIndex, fps, playing, height }: { frameIndex: number; fps: number; playing: boolean; height: number }) {
+function TimelinePlayheadLine({ frameIndex, fps, playing, height, onMove }: { frameIndex: number; fps: number; playing: boolean; height: number; onMove?: (position: number) => void }) {
   const lineRef = useRef<HTMLDivElement | null>(null);
-  const frameStartRef = useRef({ index: frameIndex, at: 0 });
+  // (Nov 29, Arthur: "the timeline jitters when I play it... a smooth left to right. No jitters") the frame number reaches the
+  // timeline only every 48 ms (timelinePlayback.ts), so a line set from it stopped and jumped. While playing the line runs on ITS OWN
+  // steady clock (fps pictures a second) and is only gently kept in step with the real frame: a little faster when it is behind, a
+  // little slower when ahead, never backwards. Started over (the frame number goes back) = straight to the start.
+  const realRef = useRef(frameIndex);
+  realRef.current = frameIndex;
+  const onMoveRef = useRef(onMove);
+  onMoveRef.current = onMove;
   useEffect(() => {
-    frameStartRef.current = { index: frameIndex, at: typeof performance === "undefined" ? 0 : performance.now() };
-  }, [frameIndex]);
+    if (!playing && lineRef.current) lineRef.current.style.transform = `translateX(${frameIndex * FRAME_CELL_WIDTH}px)`;
+  }, [playing, frameIndex]);
   useEffect(() => {
-    if (!playing) {
-      // paused: exactly on the current frame (while playing it glides ahead between frames)
-      if (lineRef.current) lineRef.current.style.transform = `translateX(${frameIndex * FRAME_CELL_WIDTH}px)`;
-      return;
-    }
-    let raf = 0;
-    const tick = () => {
-      const line = lineRef.current;
-      if (line) {
-        const { index, at } = frameStartRef.current;
-        const within = Math.min(1, Math.max(0, ((performance.now() - at) * Math.max(1, fps || 24)) / 1000));
-        line.style.transform = `translateX(${(index + within) * FRAME_CELL_WIDTH}px)`;
-      }
+    if (!playing) return;
+    const rate = Math.max(1, fps || 24);
+    let raf = 0, last = performance.now(), seen = realRef.current, position = realRef.current;
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); last = now;
+      const real = realRef.current;
+      if (real < seen || Math.abs(real + 0.5 - position) > 4) position = real;
+      else position += rate * dt * Math.min(2, Math.max(0.25, 1 + (real + 0.5 - position) * 0.3));
+      seen = real;
+      if (lineRef.current) lineRef.current.style.transform = `translateX(${position * FRAME_CELL_WIDTH}px)`;
+      onMoveRef.current?.(position);
       raf = window.requestAnimationFrame(tick);
     };
     raf = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(raf);
-  }, [playing, fps, frameIndex]);
+  }, [playing, fps]);
   return (
     <div
       ref={lineRef}
@@ -1493,7 +1498,9 @@ export function DrawingTimelineRow({
     if (isPlaying && !follow.wasPlaying) follow.following = true;
     const viewport = frameLaneViewportRef.current;
     const view = { frameIndex: playheadFrame, cell: FRAME_CELL_WIDTH, viewWidth: visibleTimelineWidth, scrollLeft: viewport?.scrollLeft ?? 0, maxScroll: maxTimelineScrollLeft };
-    const target = isPlaying ? (follow.following ? followPlayhead(view) : null) : follow.wasPlaying ? revealFrame(view) : null;
+    // (while playing the strip moves WITH the line, smoothly: followLine below. Here only: on pause, the frame is brought into view)
+    const target = isPlaying ? null : follow.wasPlaying ? revealFrame(view) : null;
+    if (!isPlaying && follow.wasPlaying && viewport) { autoScrollRef.current = null; setTimelineScrollLeft(viewport.scrollLeft); }
     follow.wasPlaying = isPlaying;
     if (target === null || !viewport) return;
     window.cancelAnimationFrame(glideRef.current);
@@ -1509,6 +1516,22 @@ export function DrawingTimelineRow({
     glideRef.current = window.requestAnimationFrame(step);
   }, [isPlaying, playheadFrame, visibleTimelineWidth, maxTimelineScrollLeft]);
   useEffect(() => () => window.cancelAnimationFrame(glideRef.current), []);
+  // (Nov 29) while playing: once the line is a third of the way along the strip, the strip moves with it, every screen frame, so
+  // the line stays put and the frames slide under it (no page turns). Started over = the strip is back at the start at once. The
+  // scroll is set on the strip itself; the timeline's own record of it is brought up to date 4 times a second (and on pause).
+  const autoScrollRef = useRef<number | null>(null);
+  const lastScrollSyncRef = useRef(0);
+  const followLine = useCallback((position: number) => {
+    const viewport = frameLaneViewportRef.current;
+    if (!followRef.current.following || !viewport) return;
+    const x = position * FRAME_CELL_WIDTH, anchor = viewport.clientWidth * FOLLOW_ANCHOR, max = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+    let target = viewport.scrollLeft;
+    if (x - target > anchor || x < target) target = x - anchor;
+    target = Math.max(0, Math.min(max, target));
+    if (Math.abs(target - viewport.scrollLeft) < 0.25) return;
+    autoScrollRef.current = target;
+    viewport.scrollLeft = target;
+  }, []);
 
   useEffect(() => { scrollSetterRef.current = setTimelineScrollPosition; });
 
@@ -1825,7 +1848,16 @@ export function DrawingTimelineRow({
             className="timeline-frame-main-scroll"
             onPointerDown={onPickPointerDown}
             onClickCapture={onPickClickCapture}
-            onScroll={attachInteractionRefs ? (event) => setTimelineScrollLeft(event.currentTarget.scrollLeft) : undefined}
+            onScroll={attachInteractionRefs ? (event) => {
+              const left = event.currentTarget.scrollLeft;
+              // (the strip moved with the playing line: its record is brought up to date now and then, not on every screen frame)
+              if (autoScrollRef.current !== null && Math.abs(left - autoScrollRef.current) < 1.5) {
+                const now = performance.now();
+                if (now - lastScrollSyncRef.current < 250) return;
+                lastScrollSyncRef.current = now;
+              }
+              setTimelineScrollLeft(left);
+            } : undefined}
             style={{
               flex: 1,
               minWidth: 0,
@@ -1837,7 +1869,7 @@ export function DrawingTimelineRow({
             }}
           >
             <div style={{ width: rulerWidth, minWidth: rulerWidth, height: rowLanesHeight, position: "relative" }}>
-              <TimelinePlayheadLine frameIndex={playheadFrame} fps={fps} playing={isPlaying} height={rowLanesHeight} />
+              <TimelinePlayheadLine frameIndex={playheadFrame} fps={fps} playing={isPlaying} height={rowLanesHeight} onMove={followLine} />
               {renderedLayers.map((layer) => {
                 const isActiveLayer = layer.id === activeLayerId;
                 const highlightedSpanBounds = isActiveLayer

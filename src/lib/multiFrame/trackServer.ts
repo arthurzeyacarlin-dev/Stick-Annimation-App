@@ -1,0 +1,624 @@
+// (Nov 29 21:45) The piece map on the server: the thing followed over a version's pictures once (pieceTrack.ts), kept for the
+// next look (the blue boxes, then putting the change on) so it is never worked out twice. Server only (sharp).
+import { Worker } from "node:worker_threads";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { cpus } from "node:os";
+import { looksLike, remember, trackThingFlow, type Memory } from "./flowTrack.ts";
+import { partFromDrag, partOnFrame, partOnOwn, type PartModel } from "./partPlace.ts";
+import { labelFollow, paletteOf, thingOwn, thingUnder } from "./labelTrack.ts";
+import { brainOf, brainRun, mapsOf, type Brain } from "./graphTrack.ts";
+import { jumpMapOf, jumpRun, stillRun, thingOf, type JumpFact, type JumpMap } from "./jumpTrack.ts";
+import { twinRun, twinsOf } from "./twinTrack.ts";
+import { cleanOf } from "./bodyGuide.ts";
+import { goneStill } from "./goneStill.ts";
+import { bodyMasks, bodySet, bodyThing, type BodyThing } from "./bodyPart.ts";
+import { limbFollow, limbFromMask, limbOnOwn, limbPlace, limbUnder, type LimbModel } from "./limbTrack.ts";
+import { byOwnShape, fillInside, findByMakeup, makeupOf, segment, stillBehind, thingOnOwn, trackThing, midOf, type Half, type HalfMask, type Makeup, type Seg, type Still } from "./pieceTrack.ts";
+import { firstThis, keep } from "./keep.ts";
+
+// (Nov 29 22:30, "finding takes at most 5 seconds") the frames are cut into their pieces on a few helper threads, ahead of the
+// following: the very same code (segment), only side by side. A helper that fails: cut right here as before - never another answer.
+const SEG_SRC = `
+const { parentPort } = require("node:worker_threads");
+const segmentFn = ${segment.toString()};
+parentPort.on("message", (m) => {
+  try { const s = segmentFn({ w: m.w, h: m.h, rgb: m.rgb }); parentPort.postMessage({ id: m.id, s }, [s.lab.buffer, s.cnt.buffer, s.r.buffer, s.g.buffer, s.b.buffer]); }
+  catch (e) { parentPort.postMessage({ id: m.id, error: String(e) }); }
+});
+`;
+function segPool(size = Math.max(1, Math.min(3, cpus().length - 2))) {
+  const workers: Worker[] = [], waiting = new Map<number, (s: Seg | null) => void>(); let next = 0, id = 0, broken = false;
+  try { for (let k = 0; k < size; k += 1) { const w = new Worker(SEG_SRC, { eval: true }); w.on("message", (m: { id: number; s?: Seg }) => { const p = waiting.get(m.id); if (p) { waiting.delete(m.id); p(m.s ?? null); } }); const fail = () => { broken = true; for (const p of waiting.values()) p(null); waiting.clear(); }; w.on("error", fail); w.on("exit", fail); workers.push(w); } } catch { broken = true; }
+  const seg = async (f: Half): Promise<Seg> => {
+    if (!broken && workers.length) { const s = await new Promise<Seg | null>((resolve) => { const k = id++; waiting.set(k, resolve); try { workers[next++ % workers.length].postMessage({ id: k, w: f.w, h: f.h, rgb: f.rgb.slice() }); } catch { waiting.delete(k); resolve(null); } }); if (s && s.lab.length === f.w * f.h) return s; }
+    return segment(f);
+  };
+  const close = () => { for (const w of workers) void w.terminate(); workers.length = 0; for (const p of waiting.values()) p(null); waiting.clear(); };
+  return { seg, close };
+}
+
+export type TrackSeed = { own: number; x: number; y: number; w: number; h: number; bits: string; /** (Dec 3) he rubbed it out: it goes */ gone?: boolean };
+export type Tracked = { /** (Dec 3) a still thing that goes: the place it stands on, on the frames where it stands there */ gone?: Map<number, HalfMask>; /** (Dec 2) the jump tracker + the judge: what the one answer is made from */ way?: string; /** (Dec 2) it is a part of a body: an arm, a leg, the body line */ body?: BodyThing; jump?: { map: JumpMap; facts: JumpFact[]; old: Map<number, HalfMask>; still: boolean; /** it has look-alikes: followed together with them, by movement */ twins?: ReturnType<typeof twinsOf>; w: number; h: number }; graph?: { brain: Brain; inStroke: (x: number, y: number) => boolean }; label?: { pal: Uint8Array; dark: boolean }; limb?: LimbModel; part?: { model: PartModel; wholes: Map<number, HalfMask>; tips: Map<number, number>; w: number; h: number }; masks: Map<number, HalfMask>; lost: Set<number>; mid: number; mk?: Makeup; memory?: Memory; unsure?: Set<number>; still?: Promise<Still | null>; wait?: (a: number, b: number) => Promise<void>; done?: Promise<void>; live?: (i: number) => HalfMask | null };
+type SharpLike = (input: string) => { metadata(): Promise<{ width?: number; height?: number }>; flatten(o: { background: string }): { resize(w: number, h: number, o: object): { raw(): { toBuffer(o: { resolveWithObject: true }): Promise<{ data: Buffer; info: { width: number; height: number; channels: number } }> } } } };
+
+const kept = keep("old tracks", () => [] as { key: string; value: Promise<Tracked | null> }[]);
+
+/** his change on his frame, as a test of a half-size pixel: any of its 4 full pixels changed */
+function seedTest(seed: TrackSeed): (x: number, y: number) => boolean {
+  const bytes = Buffer.from(seed.bits, "base64");
+  const at = (X: number, Y: number) => { const x = X - seed.x, y = Y - seed.y; if (x < 0 || y < 0 || x >= seed.w || y >= seed.h) return false; const i = y * seed.w + x; return (bytes[i >> 3] & (128 >> (i & 7))) !== 0; };
+  return (x, y) => at(2 * x, 2 * y) || at(2 * x + 1, 2 * y) || at(2 * x, 2 * y + 1) || at(2 * x + 1, 2 * y + 1);
+}
+
+/** (Dec 1) his MARK on another frame: what he painted over (paint) or rubbed off (rub) there, 1 bit a picture pixel */
+export type TrackMark = { kind: "paint" | "rub"; x: number; y: number; w: number; h: number; bits: string };
+function markTest(mk: TrackMark): (x: number, y: number) => boolean { return seedTest({ own: 0, x: mk.x, y: mk.y, w: mk.w, h: mk.h, bits: mk.bits }); }
+
+function trackOld(sharp: SharpLike, file: (i: number) => string, count: number, seed: TrackSeed, readSeen: (i: number) => Promise<{ width: number; height: number; data: Uint8ClampedArray | Uint8Array }>): Promise<Tracked | null> {
+  const key = `${file(0)}|${seed.own}|${seed.x},${seed.y},${seed.w},${seed.h}|${seed.bits.length}|${seed.bits.slice(0, 64)}|${seed.bits.slice(-64)}`;
+  const hit = kept.find((k) => k.key === key); if (hit) return hit.value;
+  const value = (async (): Promise<Tracked | null> => {
+    const meta = await sharp(file(seed.own)).metadata(), hw = Math.floor((meta.width ?? 2) / 2), hh = Math.floor((meta.height ?? 2) / 2);
+    const halves = new Map<number, Promise<Half>>();
+    const read = (i: number) => sharp(file(i)).flatten({ background: "#ffffff" }).resize(hw, hh, { kernel: "linear", fit: "fill" }).raw().toBuffer({ resolveWithObject: true }).then((r) => {
+      const n = r.info.width * r.info.height, rgb = new Uint8Array(n * 3), ch = r.info.channels;
+      for (let q = 0; q < n; q += 1) { rgb[q * 3] = r.data[q * ch]; rgb[q * 3 + 1] = r.data[q * ch + 1]; rgb[q * 3 + 2] = r.data[q * ch + 2]; }
+      return { w: r.info.width, h: r.info.height, rgb } as Half;
+    });
+    // (read a few pictures ahead of each of the two ways it goes; a picture gone past is not read again; the newest 40 are kept)
+    const asked = new Set<number>();
+    const load = (i: number) => {
+      for (let k = -6; k <= 6; k += 1) { const j = i + k; if (j >= 0 && j < count && !asked.has(j)) { asked.add(j); halves.set(j, read(j)); } }
+      if (!halves.has(i)) halves.set(i, read(i));
+      const got = halves.get(i)!;
+      if (halves.size > 40) for (const j of halves.keys()) { if (halves.size <= 40) break; if (Math.abs(j - i) > 8) halves.delete(j); }
+      return got;
+    };
+    const own = await load(seed.own), seg = segment(own);
+    // (Dec 2) his stroke on BLACK LINES that are part of a drawing - a stick figure's arm, hand, head, leg: the limb follower
+    // (limbTrack.ts) reads the ink as lines and follows that stretch of line from its own end on every frame
+    // (Dec 2) THE THING AND THE REST (labelTrack.ts): his stroke is a PART of more drawing of its own kind - an arm on a figure (solid
+    // or blurred), a head on a horse. The thing and the rest it hangs on are followed together and compete for every pixel.
+    const pal = paletteOf(own, seg), lab = thingOwn(own, pal, seedTest(seed));
+    if (process.env.MF_DEBUG) console.log("trackOn way", { label: lab ? { part: lab.part, dark: lab.dark, n: lab.mask.count } : null });
+    // (Dec 2, THE BRAIN - graphTrack.ts) a PART of a line drawing (an arm, a hand, a leg, the head, an extra hand): every frame read
+    // by itself into a map of its lines (kept for this animation), his stroke made an address, and the thing found on ALL frames at
+    // once - every other limb followed too, so a line can be only one thing, and where his is gone it is NOT THERE
+    // (only a LINE-like thing - about as thick as a drawn line, not a solid shape like a dolphin or a head)
+    const lineLike = lab ? lab.mask.count / Math.max(1, Math.hypot(lab.mask.w, lab.mask.h)) < 20 : false;
+    // (a frame that is a quarter dark paint - a tank, a night - is no line drawing: reading its "lines" gave a giant circle, and took 26 s)
+    let inky = 0; for (let q = 0; q < own.w * own.h; q += 5) { const r = own.rgb[q * 3], g = own.rgb[q * 3 + 1], b = own.rgb[q * 3 + 2]; if (r + g + b < 480 && Math.max(r, g, b) - Math.min(r, g, b) < 60) inky += 5; }
+    if (lab?.part && lab.dark && lineLike && inky < 0.12 * own.w * own.h && !process.env.MF_NO_BRAIN) {
+      const readAll = async (i: number) => { const r = await sharp(file(i)).flatten({ background: "#ffffff" }).resize(hw, hh, { kernel: "linear", fit: "fill" }).raw().toBuffer({ resolveWithObject: true });
+        const n = r.info.width * r.info.height, rgb = new Uint8Array(n * 3), ch = r.info.channels; for (let q = 0; q < n; q += 1) { rgb[q * 3] = r.data[q * ch]; rgb[q * 3 + 1] = r.data[q * ch + 1]; rgb[q * 3 + 2] = r.data[q * ch + 2]; } return { w: r.info.width, h: r.info.height, rgb } as Half; };
+      const maps = await mapsOf(file(0), count, readAll);
+      const inS = seedTest(seed), brain = brainOf(maps, seed.own, inS);
+      if (brain) {
+        const res = brainRun(brain, inS), om = res.masks.get(seed.own) ?? lab.mask;
+        res.masks.set(seed.own, om); res.lost.delete(seed.own); res.unsure.delete(seed.own);
+        const out: Tracked = { graph: { brain, inStroke: inS }, masks: res.masks, lost: res.lost, unsure: res.unsure, mid: midOf(own, om), mk: makeupOf(own, seg, om), wait: async () => undefined, done: Promise.resolve() };
+        out.live = (i: number) => out.masks.get(i) ?? null;
+        Object.defineProperty(out, "still", { configurable: true, enumerable: true, get() {
+          const p = (async () => { const pick: number[] = []; for (let k = 0; k < 9; k += 1) pick.push(Math.round((k * (count - 1)) / 8));
+            const frames = await Promise.all([...new Set(pick)].map(async (i) => ({ pic: await readSeen(i), hm: out.masks.get(i) ?? null }))); return stillBehind(frames); })();
+          Object.defineProperty(out, "still", { value: p, enumerable: true }); return p; } });
+        if (process.env.MF_DEBUG) console.log("trackOn way: brain", { found: res.masks.size, lost: res.lost.size, unsure: res.unsure.size, ad: brain.ad });
+        return out;
+      }
+    }
+    if (lab?.part && lab.dark) {
+      const om = lab.mask, masks = new Map<number, HalfMask>([[seed.own, om]]), lost = new Set<number>(), unsureLive = new Set<number>();
+      let lo = seed.own, hi = seed.own, finished = false; const waiters: { a: number; b: number; go: () => void }[] = [];
+      const tell = () => { for (let t = waiters.length - 1; t >= 0; t -= 1) if (finished || (lo <= waiters[t].a && hi >= waiters[t].b)) waiters.splice(t, 1)[0].go(); };
+      const out: Tracked = { label: { pal, dark: lab.dark }, masks, lost, mid: midOf(own, om), mk: makeupOf(own, seg, om), unsure: unsureLive,
+        wait: (a2: number, b2: number) => new Promise<void>((go) => { const a3 = Math.max(0, a2), b3 = Math.min(count - 1, b2); if (finished || (lo <= a3 && hi >= b3)) go(); else waiters.push({ a: a3, b: b3, go }); }) };
+      const done = new Set<number>([seed.own]);
+      const reached = () => { while (done.has(lo - 1)) lo -= 1; while (done.has(hi + 1)) hi += 1; tell(); };
+      const all = labelFollow(load, seed.own, om, pal, 0, count - 1, (i, m) => { if (m) { masks.set(i, m); lost.delete(i); unsureLive.delete(i); } done.add(i); reached(); })
+        .then((tr) => { for (const i of tr.lost) { lost.add(i); masks.delete(i); } for (const i of tr.unsure) { unsureLive.add(i); masks.delete(i); } for (const [i, m] of tr.masks) masks.set(i, m); })
+        .then(() => undefined, () => undefined).then(() => { finished = true; lo = 0; hi = count - 1; halves.clear(); tell(); });
+      out.done = all; out.live = (i: number) => masks.get(i) ?? null;
+      Object.defineProperty(out, "still", { configurable: true, enumerable: true, get() {
+        const p = (async () => { await all; const pick: number[] = []; for (let k = 0; k < 9; k += 1) pick.push(Math.round((k * (count - 1)) / 8));
+          const frames = await Promise.all([...new Set(pick)].map(async (i) => ({ pic: await readSeen(i), hm: masks.get(i) ?? null }))); return stillBehind(frames); })();
+        Object.defineProperty(out, "still", { value: p, enumerable: true }); return p; } });
+      return out;
+    }
+    const limb = limbOnOwn(own, seedTest(seed), seg);
+    if (limb) {
+      const om = limb.mask, masks = new Map<number, HalfMask>([[seed.own, om]]), lost = new Set<number>(), unsureLive = new Set<number>();
+      let lo = seed.own, hi = seed.own, finished = false; const waiters: { a: number; b: number; go: () => void }[] = [];
+      const tell = () => { for (let t = waiters.length - 1; t >= 0; t -= 1) if (finished || (lo <= waiters[t].a && hi >= waiters[t].b)) waiters.splice(t, 1)[0].go(); };
+      const out: Tracked = { limb: limb.model, masks, lost, mid: midOf(own, om), mk: makeupOf(own, seg, om), unsure: unsureLive,
+        wait: (a2: number, b2: number) => new Promise<void>((go) => { const a3 = Math.max(0, a2), b3 = Math.min(count - 1, b2); if (finished || (lo <= a3 && hi >= b3)) go(); else waiters.push({ a: a3, b: b3, go }); }) };
+      // (frames are reached outwards from his, both ways at once: "reached" = everything between is known)
+      const done = new Set<number>([seed.own]);
+      const reached = () => { while (done.has(lo - 1)) lo -= 1; while (done.has(hi + 1)) hi += 1; tell(); };
+      const all = limbFollow(load, seed.own, limb.model, 0, count - 1, (i, m) => { if (m) { masks.set(i, m); lost.delete(i); unsureLive.delete(i); } done.add(i); reached(); })
+        .then((tr) => { for (const i of tr.lost) { lost.add(i); masks.delete(i); } for (const i of tr.unsure) { unsureLive.add(i); masks.delete(i); } for (const [i, m] of tr.masks) masks.set(i, m); })
+        .then(() => undefined, () => undefined).then(() => { finished = true; lo = 0; hi = count - 1; halves.clear(); tell(); });
+      out.done = all; out.live = (i: number) => masks.get(i) ?? null;
+      Object.defineProperty(out, "still", { configurable: true, enumerable: true, get() {
+        const p = (async () => { await all; const pick: number[] = []; for (let k = 0; k < 9; k += 1) pick.push(Math.round((k * (count - 1)) / 8));
+          const frames = await Promise.all([...new Set(pick)].map(async (i) => ({ pic: await readSeen(i), hm: masks.get(i) ?? null }))); return stillBehind(frames); })();
+        Object.defineProperty(out, "still", { value: p, enumerable: true }); return p; } });
+      return out;
+    }
+    // (SPEC-0034, 18:22) his stroke is a PART of one whole piece (the dragon's tail on the dragon): the part is a PLACE on that whole,
+    // found again from each frame's own shape (partPlace.ts) - not a colour patch, not a chain of its own guesses
+    const pmodel = partOnOwn(own, seg, seedTest(seed));
+    const om = pmodel ? pmodel.part : thingOnOwn(own, seg, seedTest(seed));
+    if (!om) return null;
+    // (Nov 30) THE BRAIN (flowTrack.ts): the thing is carried on by how it moves, outwards from his frame both ways at once. A
+    // frame is cut into its pieces only where the thing was gone and has to be known again. What is asked for (the frames near
+    // his, for the first blue boxes) is answered as soon as THOSE frames are reached - the rest goes on meanwhile.
+    const mk = makeupOf(own, seg, om), masks = new Map<number, HalfMask>([[seed.own, om]]), lost = new Set<number>();
+    let lo = seed.own, hi = seed.own, finished = false; const waiters: { a: number; b: number; go: () => void }[] = [];
+    const tell = () => { for (let t = waiters.length - 1; t >= 0; t -= 1) if (finished || (lo <= waiters[t].a && hi >= waiters[t].b)) waiters.splice(t, 1)[0].go(); };
+    const unsureLive = new Set<number>();
+    const out: Tracked = { masks, lost, mid: midOf(own, om), mk, memory: remember(own, om), unsure: unsureLive,
+      wait: (a2: number, b2: number) => new Promise<void>((go) => { const a3 = Math.max(0, a2), b3 = Math.min(count - 1, b2); if (finished || (lo <= a3 && hi >= b3)) go(); else waiters.push({ a: a3, b: b3, go }); }) };
+    const reached = (i: number) => { if (i < lo) lo = i; if (i > hi) hi = i; if (i === 0) lo = 0; if (i === count - 1) hi = count - 1; tell(); };
+    const all = (pmodel
+      ? (() => {
+          // the brain follows the WHOLE thing; each frame's part is rebuilt from that frame's whole (the tip nearest where it was going)
+          const near = new Map<number, { whole: HalfMask; tip: number }>([[seed.own, { whole: pmodel.whole, tip: pmodel.tip }]]);
+          const wholes = new Map<number, HalfMask>([[seed.own, pmodel.whole]]), tips = new Map<number, number>([[seed.own, pmodel.tip]]);
+          out.part = { model: pmodel, wholes, tips, w: own.w, h: own.h };
+          // (the part must LOOK like his part - its own colours and marks: the other end of the body, a head where he painted a tail, is
+          // never taken; such a frame is "not sure" and left alone)
+          // (a finer look: how its colours are mixed, 4x4x4 shades - a head with a dark nose and eye is not a tail of the same fur)
+          const mix = (F: Half, m: HalfMask) => { const hst = new Float64Array(64); let n = 0; for (let y = 0; y < m.h; y += 1) for (let x = 0; x < m.w; x += 1) if (m.m[y * m.w + x]) { const q = ((m.y0 + y) * F.w + m.x0 + x) * 3; hst[((F.rgb[q] >> 6) << 4) | ((F.rgb[q + 1] >> 6) << 2) | (F.rgb[q + 2] >> 6)] += 1; n += 1; } if (n) for (let k = 0; k < 64; k += 1) hst[k] /= n; return hst; };
+          const mix0 = mix(own, pmodel.part), same = (a: Float64Array, b: Float64Array) => { let s2 = 0; for (let k = 0; k < 64; k += 1) s2 += Math.min(a[k], b[k]); return s2; };
+          const partFor = (i: number, whole: HalfMask | null, F?: Half) => {
+            if (i === seed.own) return;
+            let j = -1, dj = Infinity; for (const k of near.keys()) { const d = Math.abs(k - i); if (d < dj) { dj = d; j = k; } }
+            let got = whole && j >= 0 ? partOnFrame(pmodel, whole, own.w, own.h, near.get(j)!.whole, near.get(j)!.tip, Math.max(0, dj - 1)) : null;
+            if (got && F && process.env.PART_DEBUG && i % 10 === 0) console.log("look", i, +same(mix0, mix(F, got.part)).toFixed(2));
+            if (got && F && same(mix0, mix(F, got.part)) < 0.78) got = null;
+            if (whole) wholes.set(i, whole);
+            if (got && whole) { near.set(i, { whole, tip: got.tip }); tips.set(i, got.tip); masks.set(i, got.part); lost.delete(i); unsureLive.delete(i); } else { masks.delete(i); lost.add(i); unsureLive.add(i); }
+          };
+          const pend: Promise<void>[] = [];
+          return trackThingFlow(load, seed.own, pmodel.whole, 0, count - 1, (i, f) => (i === seed.own ? seg : segment(f)), makeupOf(own, seg, pmodel.whole), (i, m) => { pend.push(load(i).then((F) => { partFor(i, m, F); reached(i); })); }, undefined, new Set<number>())
+            .then(async (tr) => { await Promise.all(pend); for (let i = 0; i < count; i += 1) if (i !== seed.own && !near.has(i) && !lost.has(i)) partFor(i, tr.masks.get(i) ?? null, await load(i)); out.unsure = unsureLive; });
+        })()
+      : trackThingFlow(load, seed.own, om, 0, count - 1, (i, f) => (i === seed.own ? seg : segment(f)), mk, (i, m) => { if (m) { masks.set(i, m); lost.delete(i); } else lost.add(i); reached(i); }, undefined, unsureLive)
+        .then((tr) => { for (const [i, m] of tr.masks) masks.set(i, m); for (const i of tr.lost) lost.add(i); out.memory = tr.memory; out.unsure = tr.unsure; }))
+      .then(() => undefined, () => undefined)
+      .then(() => { finished = true; halves.clear(); tell(); });
+    out.done = all;
+    // (while it goes on, its finds are seen as they come: the same map)
+    out.live = (i: number) => masks.get(i) ?? null;
+    // (the still place behind it: made only when the thing is taken off or made see-through, from 9 frames over the animation)
+    out.still = undefined;
+    Object.defineProperty(out, "still", { configurable: true, enumerable: true, get() {
+      const p = (async () => {
+        await all;
+        const pick: number[] = []; for (let k = 0; k < 9; k += 1) pick.push(Math.round((k * (count - 1)) / 8));
+        const frames = await Promise.all([...new Set(pick)].map(async (i) => ({ pic: await readSeen(i), hm: masks.get(i) ?? null })));
+        return stillBehind(frames);
+      })();
+      Object.defineProperty(out, "still", { value: p, enumerable: true }); return p;
+    } });
+    return out;
+  })().catch(() => null);
+  kept.unshift({ key, value }); while (kept.length > 2) kept.pop();
+  return value;
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------
+// (Dec 2, Arthur: "the best tracker in your ability - just tracking") THE JUDGE. The jump tracker (jumpTrack.ts) says where the thing is
+// or that it is not sure. The trackers made before it are kept for what they are good at (a fast whole ball, a stick figure's arm): they
+// fill the frames the jump tracker leaves open - but only if they AGREED with it where both have an answer. One that disagreed (a giant
+// circle over a tank, the man's arm for the foot of a pole) is thrown out. Nobody sure = NOT SURE, never a guess.
+const centre = (m: HalfMask): [number, number, number] => { let x = 0, y = 0, n = 0; for (let v = 0; v < m.h; v += 1) for (let u = 0; u < m.w; u += 1) if (m.m[v * m.w + u]) { x += u; y += v; n += 1; } return [m.x0 + x / Math.max(1, n), m.y0 + y / Math.max(1, n), n]; };
+const agree = (a: HalfMask, b: HalfMask): boolean => { const [ax, ay, an] = centre(a), [bx, by, bn] = centre(b), size = Math.max(6, Math.hypot(a.w, a.h) / 2, Math.hypot(b.w, b.h) / 2); return Math.hypot(ax - bx, ay - by) < 0.45 * size && an < 3.2 * bn && bn < 3.2 * an; };
+/** look-alikes: from each frame he showed, all of them followed together; between two such frames the nearer one counts, and where the two
+ *  ways disagree the frame is not sure */
+function byTwins(J: NonNullable<Tracked["jump"]>): ReturnType<typeof jumpRun> {
+  const rs = J.facts.filter((f) => f.mask).map((f) => { const t = twinsOf(J.map, f.picture, f.mask!) ?? null; return { at: f.picture, r: t ? twinRun(J.map, f.picture, f.mask!, t, J.w, J.h) : jumpRun(J.map, [f], J.w, J.h, true) }; }), n = J.map.small.length, none = new Set(J.facts.filter((f) => !f.mask).map((f) => f.picture));
+  const masks = new Map<number, HalfMask>(), lost = new Set<number>(), unsure = new Set<number>(); for (let i = 0; i < n; i += 1) { if (none.has(i)) { lost.add(i); continue; } const l = rs.map((q) => ({ d: Math.abs(q.at - i), m: q.r.masks.get(i) ?? null, u: q.r.unsure.has(i) })).sort((a, b) => a.d - b.d), m = l[0]?.m ?? null; if (m) masks.set(i, m); else { lost.add(i); if (l[0]?.u) unsure.add(i); } }
+  return { masks, lost, unsure, claim: masks.size };
+}
+function judge(out: Tracked, count: number): void {
+  const J = out.jump!, r = J.still && J.facts.length === 1 ? stillRun(J.map, J.facts[0].picture, J.facts[0].mask!) ?? jumpRun(J.map, J.facts, J.w, J.h) : J.twins ? byTwins(J) : jumpRun(J.map, J.facts, J.w, J.h), fact = new Map(J.facts.map((f) => [f.picture, f.mask]));
+  out.masks.clear(); out.lost.clear(); out.unsure?.clear();
+  let same = 0, not = 0; const wrong: number[] = []; for (const [i, m] of r.masks) { const o = J.old.get(i); if (!o) continue; if (agree(o, m)) same += 1; else { not += 1; if (fact.has(i)) wrong.push(i); } } for (const [i, m] of fact) if (!m && J.old.has(i)) { not += 1; wrong.push(i); }
+  const trust = J.old.size > 0 && same >= 2 && same / Math.max(1, same + not) >= 0.8 && !J.still, size0 = J.facts[0].mask ? J.facts[0].mask.count : 1;
+  // (where he showed the old one to be wrong, the whole stretch up to the next sure frame is not taken from it)
+  const shut = new Set<number>(); for (const w of wrong) for (const d of [-1, 1]) for (let i = w; i >= 0 && i < count && (i === w || !r.masks.has(i)); i += d) shut.add(i);
+  for (let i = 0; i < count; i += 1) {
+    if (fact.has(i)) { const m = fact.get(i); if (m) out.masks.set(i, m); else out.lost.add(i); continue; }
+    const m = r.masks.get(i) ?? null, o = J.old.get(i) ?? null;
+    if (m) { out.masks.set(i, o && agree(o, m) ? o : m); continue; }
+    if (o && trust && !shut.has(i) && o.count < 3.2 * size0 && size0 < 5 * o.count) { out.masks.set(i, o); continue; }
+    out.lost.add(i); if (r.unsure.has(i) || (o && !J.still)) out.unsure?.add(i);
+  }
+  out.way = J.still && J.facts.length === 1 ? "still" : J.twins ? `${J.twins.at.length} look-alikes followed together` : trust ? `jump ${r.claim} + old` : `jump ${r.claim}, old thrown out (${same}/${same + not})`;
+}
+// (a version's folder that is built again and swapped in keeps its name: its time says it is another one)
+export const stampOf = (file0: string): string => { try { return `${file0}|${statSync(dirname(file0)).mtimeMs}`; } catch { return file0; } };
+const judged = keep("tracks", () => [] as { key: string; value: Promise<Tracked | null> }[]);
+const halfReader = (sharp: SharpLike, file: (i: number) => string, hw: number, hh: number) => async (i: number): Promise<Half> => { const r = await sharp(file(i)).flatten({ background: "#ffffff" }).resize(hw, hh, { kernel: "linear", fit: "fill" }).raw().toBuffer({ resolveWithObject: true }); const n = r.info.width * r.info.height, rgb = new Uint8Array(n * 3), ch = r.info.channels; for (let q = 0; q < n; q += 1) { rgb[q * 3] = r.data[q * ch]; rgb[q * 3 + 1] = r.data[q * ch + 1]; rgb[q * 3 + 2] = r.data[q * ch + 2]; } return { w: r.info.width, h: r.info.height, rgb }; };
+/** read the animation AHEAD (called when Multi-Frame is turned on): his first mark then has nothing to wait for */
+export async function readAhead(sharp: SharpLike, file: (i: number) => string, count: number): Promise<void> { const meta = await sharp(file(0)).metadata(); await jumpMapOf(stampOf(file(0)), count, halfReader(sharp, file, Math.floor((meta.width ?? 2) / 2), Math.floor((meta.height ?? 2) / 2))); }
+export function trackOn(sharp: SharpLike, file: (i: number) => string, count: number, seed: TrackSeed, readSeen: (i: number) => Promise<{ width: number; height: number; data: Uint8ClampedArray | Uint8Array }>): Promise<Tracked | null> {
+  if (process.env.MF_NO_JUMP || count < 2) return trackOld(sharp, file, count, seed, readSeen);
+  const key = `${stampOf(file(0))}|${seedKey(file(0), seed)}`, hit = judged.find((k) => k.key === key); if (hit) return hit.value;
+  const value = (async (): Promise<Tracked | null> => {
+    const meta = await sharp(file(seed.own)).metadata(), hw = Math.floor((meta.width ?? 2) / 2), hh = Math.floor((meta.height ?? 2) / 2), read = halfReader(sharp, file, hw, hh), own = await read(seed.own), om = thingOf(own, seedTest(seed)); if (!om && !seed.gone) return trackOld(sharp, file, count, seed, readSeen);
+    // (Dec 3, big objects) he rubbed out a thing that stands still: what he rubbed is the thing
+    const gone = seed.gone ? await firstThis(() => goneStill(read, readSeen, count, seed.own, seedTest(seed), om)).catch((e) => { console.error("[multi-frame] goneStill:", e); return null; }) : null;
+    if (gone && gone.share >= 0.95) { const own2 = gone.masks.get(seed.own)!; const lost = new Set<number>(); for (let i = 0; i < count; i += 1) if (!gone.masks.has(i)) lost.add(i);
+      return { gone: gone.masks, way: "a still thing goes", masks: new Map(gone.masks), lost, unsure: new Set(), mid: midOf(own, own2), mk: makeupOf(own, segment(own), own2), still: Promise.resolve(gone.still), wait: async () => undefined, done: Promise.resolve(), live: (i: number) => gone.masks.get(i) ?? null }; }
+    if (!om) return trackOld(sharp, file, count, seed, readSeen);
+    // (Dec 2, "arms and legs") his stroke is on an arm, a leg or the body line of a figure: the body is read on every picture, and that part is it
+    if (!process.env.MF_NO_BODY) {
+      const clean = cleanOf(file, count), bt = await firstThis(() => bodyThing(sharp as never, clean, count, seed.own, seedTest(seed), { x: seed.x, y: seed.y, w: seed.w, h: seed.h }, hw, hh, halfReader(sharp, clean, hw, hh), dirname(clean(0)), clean === file ? null : read)).catch((e) => { if (process.env.MF_DEBUG) console.log("body failed", e); return null; });
+      if (bt) { const g = await firstThis(() => bodyMasks(bt)), m0 = g.masks.get(seed.own); if (m0 && g.masks.size >= 2) {
+        const out: Tracked = { body: bt, way: "body", masks: g.masks, lost: g.lost, unsure: new Set(), mid: midOf(own, m0), mk: makeupOf(own, segment(own), m0), wait: async () => undefined, done: Promise.resolve() }; out.live = (i: number) => out.masks.get(i) ?? null;
+        Object.defineProperty(out, "still", { configurable: true, enumerable: true, get() { const p = (async () => { const pick: number[] = []; for (let k = 0; k < 9; k += 1) pick.push(Math.round((k * (count - 1)) / 8)); return stillBehind(await Promise.all([...new Set(pick)].map(async (i) => ({ pic: await readSeen(i), hm: out.masks.get(i) ?? null })))); })(); Object.defineProperty(out, "still", { value: p, enumerable: true }); return p; } });
+        return out; } }
+    }
+    const seg = segment(own), masks = new Map<number, HalfMask>([[seed.own, om]]), lost = new Set<number>(), unsure = new Set<number>();
+    let ready = false, tellFirst: () => void = () => undefined; const first = new Promise<void>((go) => { tellFirst = go; });
+    // (the frames near his are answered as soon as the jump tracker is sure of them; the old trackers are asked only when it left gaps)
+    const out: Tracked = { ...(gone ? { gone: gone.masks } : {}), masks, lost, unsure, mid: midOf(own, om), mk: makeupOf(own, seg, om), wait: async (a: number, b: number) => { await first; if (!ready) { for (let i = Math.max(0, a); i <= Math.min(count - 1, b); i += 1) if (!masks.has(i)) { await all; return; } } } };
+    const all: Promise<void> = (async () => {
+      const map = await jumpMapOf(stampOf(file(0)), count, read), twins = twinsOf(map, seed.own, om), still = !twins && stillRun(map, seed.own, om) !== null;   // (look-alikes first: another cup in its place is not "still there")
+      out.jump = { map, facts: [{ picture: seed.own, mask: om }], old: new Map(), still, twins, w: hw, h: hh }; judge(out, count); tellFirst();
+      if (still || out.jump.twins || masks.size >= 0.97 * count) return;
+      const old = await trackOld(sharp, file, count, seed, readSeen).catch(() => null); if (!old) return; await old.done?.catch(() => undefined);
+      if (old.graph) out.graph = old.graph; if (old.limb) out.limb = old.limb; if (old.label) out.label = old.label;
+      // (a black line: the line trackers cut it out of the other ink exactly - their own frame is the better start then)
+      const om0 = old.masks.get(seed.own) ?? null, J = out.jump!; if (!om0 || !agree(om0, om)) return;
+      for (const [i, m] of old.masks) if (!old.unsure?.has(i)) J.old.set(i, m); if ((old.graph || old.limb) && J.facts.length === 1 && jumpRun(J.map, [{ picture: seed.own, mask: om0 }], hw, hh).claim >= jumpRun(J.map, J.facts, hw, hh).claim) J.facts[0] = { picture: seed.own, mask: om0 };
+      judge(out, count);
+    })().catch((e) => { if (process.env.MF_DEBUG) console.log("jump failed", e); }).then(() => { ready = true; tellFirst(); });
+    out.done = all; out.live = (i: number) => masks.get(i) ?? null;
+    if (gone) out.still = Promise.resolve(gone.still); else Object.defineProperty(out, "still", { configurable: true, enumerable: true, get() { const p = (async () => { await all; const pick: number[] = []; for (let k = 0; k < 9; k += 1) pick.push(Math.round((k * (count - 1)) / 8)); return stillBehind(await Promise.all([...new Set(pick)].map(async (i) => ({ pic: await readSeen(i), hm: masks.get(i) ?? null })))); })(); Object.defineProperty(out, "still", { value: p, enumerable: true }); return p; } });
+    return out;
+  })().catch(() => null);
+  judged.unshift({ key, value }); while (judged.length > 2) judged.pop(); return value;
+}
+
+// (Nov 30, Arthur: "when the blue box starts drifting, I grab it and I put it on the thing... once, 2 tops. And the system instantly
+// understands") HIS BOX IS THE TRUTH: on the frame where he put the box right, the thing is found under his box (its own shape from his
+// frame, put where his box says, with the thing's colours in it), and followed from THERE over the frames around it. Kept, so the
+// change is put on exactly where it was followed from his box - never back on the old guess.
+const corrections = keep("corrections", () => new Map<string, { first: number; last: number; at: number; masks: Map<number, HalfMask> }[]>());
+// (Dec 1) what he RUBBED off the box is NOT the thing - followed on its own over the whole animation and taken out of the thing on
+// every frame, so the same wrong pick (a bush, the rider's leg, the other hand) never comes back anywhere
+const bans = keep("bans", () => new Map<string, { at: number; masks: Map<number, HalfMask> }[]>());
+const seedKey = (file0: string, seed: TrackSeed) => `${file0}|${seed.gone ? "gone|" : ""}${seed.own}|${seed.x},${seed.y},${seed.w},${seed.h}|${seed.bits.length}|${seed.bits.slice(0, 64)}|${seed.bits.slice(-64)}`;
+export async function trackFromBox(sharp: SharpLike, file: (i: number) => string, count: number, seed: TrackSeed, readSeen: (i: number) => Promise<{ width: number; height: number; data: Uint8ClampedArray | Uint8Array }>, at: { picture: number; dx: number; dy: number; mark?: TrackMark }, first: number, last: number): Promise<Map<number, HalfMask> | null> {
+  const base = await trackOn(sharp, file, count, seed, readSeen); if (!base?.mk) return null;
+  const keep = (masks: Map<number, HalfMask>, fromAt: number, toAt: number) => {
+    const key = seedKey(file(0), seed), list = (corrections.get(key) ?? []).filter((c) => c.at !== at.picture);
+    list.push({ first: fromAt, last: toAt, at: at.picture, masks }); corrections.set(key, list); if (corrections.size > 4) corrections.delete(corrections.keys().next().value!);
+    if (!replaying) saveDrag(file(0), key, { picture: at.picture, dx: at.dx, dy: at.dy, first: fromAt, last: toAt, ...(at.mark ? { mark: at.mark } : {}) });
+  };
+  // (Dec 1) HIS MARK, rub: what the box took there is wrong where he rubbed. Nothing left = the thing is NOT on that frame - a fact,
+  // kept like any other: that frame stays as it is, and the frames round it are only taken where both sides agree.
+  const rubbedAway = (was: HalfMask | null): HalfMask | null => {
+    if (!was || at.mark?.kind !== "rub") return was;
+    const t = markTest(at.mark), m = was.m.slice(); let n = 0;
+    for (let y = 0; y < was.h; y += 1) for (let x = 0; x < was.w; x += 1) { const q = y * was.w + x; if (m[q] && t(was.x0 + x, was.y0 + y)) m[q] = 0; if (m[q]) n += 1; }
+    return n >= 6 ? { ...was, m, count: n } : null;
+  };
+  // (Dec 2, THE JUDGE) HIS CORRECTION IS A FACT, never refused: "it is here" (a box put on it, paint), "this bit is not it" (rub), "it is not on
+  // this frame" (all rubbed away). It is one more frame the thing is known on, and the whole animation is worked out again with it.
+  await base.done;
+  // (Dec 2, "arms and legs") where he put the box or painted = that part of the body is THERE; rubbed all away = not on that frame. The whole story is
+  // told again with everything he ever showed
+  // (Dec 3, big objects) a big thing that goes: what he shows on a frame is what goes there
+  if (base.gone && (base.gone.has(at.picture) || !base.jump)) {
+    const G = base.gone, had = G.get(at.picture) ?? null, home = G.get(seed.own)!; let now: HalfMask | null = null;
+    if (at.mark?.kind === "rub") { now = rubbedAway(had); if (now) now.all = true; }
+    else if (at.mark?.kind === "paint") { const F = await readHalf(sharp, file, seed.own, at.picture), add = maskOfTest(markTest(at.mark), F.w, F.h); if (!add) return null; now = { ...(had ? unite(had, add) : add), all: true }; }
+    else { const near = had ?? home, [hx, hy] = centre(home), [nx, ny] = centre(near); now = { ...near, x0: near.x0 + Math.round(hx + at.dx / 2 - nx), y0: near.y0 + Math.round(hy + at.dy / 2 - ny), keep: undefined, all: true }; }
+    if (now) { G.set(at.picture, now); base.masks.set(at.picture, now); base.lost.delete(at.picture); } else { G.delete(at.picture); base.masks.delete(at.picture); base.lost.add(at.picture); }
+    if (!replaying) saveDrag(file(0), seedKey(file(0), seed), { picture: at.picture, dx: at.dx, dy: at.dy, first, last, ...(at.mark ? { mark: at.mark } : {}) });
+    const res = new Map<number, HalfMask>(); for (let i = Math.max(0, first); i <= Math.min(count - 1, last); i += 1) { const m = G.get(i) ?? base.masks.get(i); if (m) res.set(i, m); } return res;
+  }
+  if (base.body) {
+    const B = base.body, had = base.masks.get(at.picture) ?? null, home = base.masks.get(seed.own); let to: [number, number] | null = null, own1: HalfMask | null | undefined;
+    if (at.mark?.kind === "paint") { const m = maskOfTest(markTest(at.mark), B.hw, B.hh); if (!m) return null; const c = centre(m); to = [c[0], c[1]]; }
+    else if (at.mark?.kind === "rub") own1 = rubbedAway(had);
+    else { if (!home) return null; const c = centre(home); to = [c[0] + at.dx / 2, c[1] + at.dy / 2]; }
+    if (own1 === undefined) bodySet(B, at.picture, to); else if (own1 === null) bodySet(B, at.picture, null);
+    if (!own1) { const g = await bodyMasks(B); base.masks.clear(); base.lost.clear(); for (const [i, m] of g.masks) base.masks.set(i, m); for (const i of g.lost) base.lost.add(i); } else base.masks.set(at.picture, own1);
+    if (!replaying) saveDrag(file(0), seedKey(file(0), seed), { picture: at.picture, dx: at.dx, dy: at.dy, first, last, ...(at.mark ? { mark: at.mark } : {}) });
+    const res = new Map<number, HalfMask>(); for (let i = Math.max(0, first); i <= Math.min(count - 1, last); i += 1) { const m = base.masks.get(i); if (m) res.set(i, m); } return res;
+  }
+  if (base.jump) {
+    const J = base.jump, had = base.masks.get(at.picture) ?? null, home = J.facts[0].mask; let fact: HalfMask | null = null;
+    if (at.mark?.kind === "paint") { const F = await readHalf(sharp, file, seed.own, at.picture), add = thingOf(F, markTest(at.mark)) ?? maskOfTest(markTest(at.mark), J.w, J.h); if (!add) return null; fact = had && overlap(had, add) > 0 ? unite(had, add) : add; }
+    else if (at.mark?.kind === "rub") fact = rubbedAway(had);
+    else { if (!home) return null; const near = had ?? home, sx = Math.round(at.dx / 2), sy = Math.round(at.dy / 2), [hx, hy] = centre(home), [nx, ny] = centre(near), shape = had ? near : home; fact = { ...shape, x0: shape.x0 + Math.round(hx + sx - nx), y0: shape.y0 + Math.round(hy + sy - ny), keep: undefined }; }
+    J.facts = [J.facts[0], ...J.facts.slice(1).filter((f) => f.picture !== at.picture)]; if (at.picture === seed.own) J.facts[0] = { picture: seed.own, mask: fact ?? home }; else J.facts.push({ picture: at.picture, mask: fact });
+    J.still = false; judge(base, count);
+    if (!replaying) saveDrag(file(0), seedKey(file(0), seed), { picture: at.picture, dx: at.dx, dy: at.dy, first, last, ...(at.mark ? { mark: at.mark } : {}) });
+    const res = new Map<number, HalfMask>(); for (let i = Math.max(0, first); i <= Math.min(count - 1, last); i += 1) { const m = base.masks.get(i); if (m) res.set(i, m); } return res;
+  }
+  // (Dec 2, THE BRAIN) his box / his mark on a frame is a PIN there: "this is it" (paint, or the box put on it), "not this" (rub) or
+  // "not on this frame" (rubbed all away). The whole animation is linked again with every pin he ever gave - a mistake he fixed never
+  // comes back - and the one answer is updated everywhere.
+  if (base.graph) {
+    const br = base.graph.brain, pin = br.pins.get(at.picture) ?? {}, had = base.masks.get(at.picture) ?? null;
+    if (at.mark?.kind === "paint") { const t = markTest(at.mark), m = maskOfTest(t, br.maps[at.picture].w, br.maps[at.picture].h); if (!m) return null; pin.force = m; }
+    else if (at.mark?.kind === "rub") { const t = markTest(at.mark), left = rubbedAway(had);
+      if (!left) pin.force = null; else { const cut = had ? cutOf(had, t) : null; if (cut) pin.ban = [...(pin.ban ?? []), cut]; } }
+    else { const om0 = base.masks.get(seed.own); if (!om0) return null; const sx = Math.round(at.dx / 2), sy = Math.round(at.dy / 2); pin.force = { ...om0, x0: om0.x0 + sx, y0: om0.y0 + sy, keep: undefined }; }
+    br.pins.set(at.picture, pin);
+    const res = brainRun(br, base.graph.inStroke), own0 = base.masks.get(seed.own);
+    base.masks.clear(); base.lost.clear(); base.unsure?.clear();
+    for (const [i, m] of res.masks) base.masks.set(i, m); for (const i of res.lost) base.lost.add(i); for (const i of res.unsure) base.unsure?.add(i);
+    if (own0) { base.masks.set(seed.own, own0); base.lost.delete(seed.own); base.unsure?.delete(seed.own); }
+    if (!replaying) saveDrag(file(0), seedKey(file(0), seed), { picture: at.picture, dx: at.dx, dy: at.dy, first, last, ...(at.mark ? { mark: at.mark } : {}) });
+    const out = new Map<number, HalfMask>(); for (let i = Math.max(0, first); i <= Math.min(count - 1, last); i += 1) { const m = base.masks.get(i); if (m) out.set(i, m); }
+    return out;
+  }
+  // (Dec 2) THE THING AND THE REST: his box / his mark on that frame is the fact there - the drawing under it is the thing there (paint:
+  // "this too"; rub: "not this" - and what he rubbed off is followed on its own and never taken again on any frame)
+  if (base.label) {
+    await base.done;
+    const pal = base.label.pal, F = await readHalf(sharp, file, seed.own, at.picture), load = (i: number) => readHalf(sharp, file, seed.own, i);
+    let startM: HalfMask | null = null;
+    const had = decidedMask(file(0), seed, at.picture, base).m;
+    if (at.mark?.kind === "paint") { const add = thingUnder(F, pal, markTest(at.mark)); if (!add) return null; startM = had ? unite(had, add) : add; }
+    else if (at.mark?.kind === "rub") {
+      startM = rubbedAway(had);
+      if (had) { const banM = cutOf(had, markTest(at.mark));
+        if (banM) { const tb = await labelFollow(load, at.picture, banM, pal, 0, count - 1).catch(() => null);
+          const bk = seedKey(file(0), seed), bl = (bans.get(bk) ?? []).filter((b) => b.at !== at.picture), bmasks = tb ? tb.masks : new Map<number, HalfMask>();
+          bmasks.set(at.picture, banM); bl.push({ at: at.picture, masks: bmasks }); bans.set(bk, bl); } }
+      if (!startM) { keep(new Map(), at.picture, at.picture); return new Map(); }
+    } else { const om0 = base.masks.get(seed.own); if (!om0) return null; const sx = Math.round(at.dx / 2), sy = Math.round(at.dy / 2);
+      startM = thingUnder(F, pal, (x, y) => { const X = x - sx - om0.x0, Y = y - sy - om0.y0; return X >= 0 && Y >= 0 && X < om0.w && Y < om0.h && om0.m[Y * om0.w + X] === 1; }, 3); }
+    if (!startM) return null;
+    const tr = await labelFollow(load, at.picture, startM, pal, Math.max(0, first), Math.min(count - 1, last));
+    tr.masks.set(at.picture, startM);
+    keep(tr.masks, first, last);
+    return tr.masks;
+  }
+  // (Dec 2) A LIMB-PART (black lines): his box / his mark on that frame is the fact there, and the same stretch of line is followed
+  // from there both ways. What he rubbed off is followed too, and never taken again on any frame.
+  if (base.limb) {
+    await base.done;
+    const F = await readHalf(sharp, file, seed.own, at.picture), load = (i: number) => readHalf(sharp, file, seed.own, i);
+    let startM: HalfMask | null = null;
+    const had = decidedMask(file(0), seed, at.picture, base).m;
+    if (at.mark?.kind === "paint") { const add = limbUnder(F, markTest(at.mark)); if (!add) return null; startM = had ? unite(had, add) : add; }
+    else if (at.mark?.kind === "rub") {
+      startM = rubbedAway(had);
+      if (had) { const t = markTest(at.mark), banM = cutOf(had, t);
+        if (banM) { const bm = await limbFromMask(F, banM); const tb = bm ? await limbFollow(load, at.picture, bm, 0, count - 1).catch(() => null) : null;
+          const bk = seedKey(file(0), seed), bl = (bans.get(bk) ?? []).filter((b) => b.at !== at.picture), bmasks = tb ? tb.masks : new Map<number, HalfMask>();
+          bmasks.set(at.picture, banM); bl.push({ at: at.picture, masks: bmasks }); bans.set(bk, bl); } }
+      if (!startM) { keep(new Map(), at.picture, at.picture); return new Map(); }
+    } else startM = limbPlace(F, base.limb, at.dx / 2, at.dy / 2);
+    if (!startM) return null;
+    const model = await limbFromMask(F, startM); if (!model) return null;
+    const tr = await limbFollow(load, at.picture, model, Math.max(0, first), Math.min(count - 1, last));
+    tr.masks.set(at.picture, startM);
+    keep(tr.masks, first, last);
+    return tr.masks;
+  }
+  // (SPEC-0034 piece 3) A PART: his drag says "the part is HERE on this frame" and "the tip it had here is NOT it" - rebuilt from there
+  // both ways from each frame's whole thing, kept (memory + disk), and read by the boxes, the preview and the change alike
+  if (base.part) {
+    await base.done;
+    const om0 = base.masks.get(seed.own); if (!om0) return null;
+    let cx = om0.x0 + om0.w / 2 + at.dx / 2, cy = om0.y0 + om0.h / 2 + at.dy / 2;
+    if (process.env.MF_DEBUG) console.log("trackFromBox", { at: at.picture, mark: at.mark?.kind, part: Boolean(base.part) });
+    if (at.mark?.kind === "rub") {
+      // (a part he rubbed on another frame: that pick is NOT it there; with nothing left of it, the part is not on that frame)
+      const was = decidedMask(file(0), seed, at.picture, base).m, left = rubbedAway(was);
+      if (!left) { keep(new Map(), at.picture, at.picture); return new Map(); }
+      cx = left.x0 + left.w / 2; cy = left.y0 + left.h / 2;
+    } else if (at.mark) {
+      // (a part he painted over on another frame: HERE is where it is - its middle)
+      const t = markTest(at.mark); let sx = 0, sy = 0, n = 0;
+      for (let y = at.mark.y >> 1; y < (at.mark.y + at.mark.h) >> 1; y += 1) for (let x = at.mark.x >> 1; x < (at.mark.x + at.mark.w) >> 1; x += 1) if (t(x, y)) { sx += x; sy += y; n += 1; }
+      if (!n) return null; cx = sx / n; cy = sy / n;
+    }
+    // ("not that" = only the pick he moved the box AWAY from, on the frame he dragged on; right picks elsewhere stay right)
+    const wrong = new Map<number, number>(); { const t = base.part.tips.get(at.picture), w2 = base.part.w; if (t !== undefined && Math.hypot((t % w2) - cx, ((t / w2) | 0) - cy) > 20) wrong.set(at.picture, t); }
+    const masks = partFromDrag(base.part.model, base.part.wholes, base.part.w, base.part.h, at.picture, cx, cy, wrong, Math.max(0, first), Math.min(count - 1, last));
+    if (!masks.size) return null;
+    keep(masks, first, last);
+    return masks;
+  }
+  const meta = await sharp(file(seed.own)).metadata(), hw = Math.floor((meta.width ?? 2) / 2), hh = Math.floor((meta.height ?? 2) / 2);
+  const read = (i: number) => sharp(file(i)).flatten({ background: "#ffffff" }).resize(hw, hh, { kernel: "linear", fit: "fill" }).raw().toBuffer({ resolveWithObject: true }).then((r) => {
+    const n = r.info.width * r.info.height, rgb = new Uint8Array(n * 3), ch = r.info.channels;
+    for (let q = 0; q < n; q += 1) { rgb[q * 3] = r.data[q * ch]; rgb[q * 3 + 1] = r.data[q * ch + 1]; rgb[q * 3 + 2] = r.data[q * ch + 2]; }
+    return { w: r.info.width, h: r.info.height, rgb } as Half;
+  });
+  const halves = new Map<number, Promise<Half>>();
+  const asked = new Set<number>();
+  const load = (i: number) => { for (let k = -6; k <= 6; k += 1) { const j = i + k; if (j >= first && j <= last && !asked.has(j)) { asked.add(j); halves.set(j, read(j)); } } if (!halves.has(i)) halves.set(i, read(i)); const got = halves.get(i)!; if (halves.size > 40) for (const j of halves.keys()) { if (halves.size <= 40) break; if (Math.abs(j - i) > 8) halves.delete(j); } return got; };
+  const own = await read(seed.own), om = base.masks.get(seed.own); if (!om) return null;
+  // (near his box: what is MADE like the thing - in whatever pose it is in there; else its own shape where his box says)
+  const F = await read(at.picture), SF = segment(F), cx = om.x0 + om.w / 2 + at.dx / 2, cy = om.y0 + om.h / 2 + at.dy / 2;
+  // (Dec 1) HIS MARK is the truth on that frame - exactly, the same way his first stroke was read: what he painted over there IS the
+  // thing there; what he rubbed is NOT. Followed from there both ways with the memory of his own frame.
+  let markM: HalfMask | null | undefined;
+  // (paint = MORE of it: what he painted over joins what the box already had there - a wing it missed; on a grey frame it is all)
+  if (at.mark?.kind === "paint") { const add = thingOnOwn(F, SF, markTest(at.mark)); if (!add) return null; const had = decidedMask(file(0), seed, at.picture, base).m; markM = had ? unite(had, add) : add; }
+  else if (at.mark?.kind === "rub") {
+    const was = decidedMask(file(0), seed, at.picture, base).m;
+    markM = rubbedAway(was);
+    // (the rubbed-off bit, as a thing of its own: what the box took there that he says is NOT it)
+    if (was) { const t = markTest(at.mark), m = new Uint8Array(was.w * was.h); let n = 0, x0 = was.w, y0 = was.h, x1 = -1, y1 = -1;
+      for (let y = 0; y < was.h; y += 1) for (let x = 0; x < was.w; x += 1) { const q = y * was.w + x; if (was.m[q] && t(was.x0 + x, was.y0 + y)) { m[q] = 1; n += 1; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } }
+      if (n >= 12) { const bw = x1 - x0 + 1, bh = y1 - y0 + 1, bm = new Uint8Array(bw * bh); for (let y = 0; y < bh; y += 1) for (let x = 0; x < bw; x += 1) bm[y * bw + x] = m[(y0 + y) * was.w + x0 + x];
+        const banM: HalfMask = { x0: was.x0 + x0, y0: was.y0 + y0, w: bw, h: bh, m: bm, count: n };
+        const tb = await trackThingFlow(load, at.picture, banM, 0, count - 1, (_i, f) => segment(f), makeupOf(F, SF, banM), undefined, remember(F, banM)).catch(() => null);
+        const bk = seedKey(file(0), seed), bl = (bans.get(bk) ?? []).filter((b) => b.at !== at.picture), bmasks = tb ? tb.masks : new Map<number, HalfMask>();
+        bmasks.set(at.picture, banM); bl.push({ at: at.picture, masks: bmasks }); bans.set(bk, bl); } }
+    if (process.env.MF_DEBUG && at.mark) { const t = markTest(at.mark); let inMark = 0, inBoth = 0; for (let y = at.mark.y >> 1; y < (at.mark.y + at.mark.h) >> 1; y += 1) for (let x = at.mark.x >> 1; x < (at.mark.x + at.mark.w) >> 1; x += 1) if (t(x, y)) { inMark += 1; if (was && x >= was.x0 && y >= was.y0 && x < was.x0 + was.w && y < was.y0 + was.h && was.m[(y - was.y0) * was.w + x - was.x0]) inBoth += 1; } console.log("mark px", inMark, "in thing", inBoth, "was box", was && [was.x0, was.y0, was.w, was.h], "mark", at.mark.x, at.mark.y, at.mark.w, at.mark.h, at.mark.bits.length); }
+    if (process.env.MF_DEBUG) console.log("MARK rub", { was: was?.count, left: markM?.count, bans: bans.get(seedKey(file(0), seed))?.length, part: Boolean(base.part) });
+    if (!markM) { keep(new Map(), at.picture, at.picture); return new Map(); }
+  }
+  const near = markM ? null : findByMakeup(F, SF, base.mk, { x: cx, y: cy }, base.mk.count, Math.max(om.w, om.h) / 2 + 20);
+  const got = near ? null : byOwnShape(own, om, F, at.dx / 2, at.dy / 2, base.mk);
+  let startM: HalfMask = markM ?? (near ? fillInside(F, near, base.mk) : got ? got.mask : { ...om, x0: om.x0 + Math.round(at.dx / 2), y0: om.y0 + Math.round(at.dy / 2) });
+  // (Nov 30, the horse: what is under his box must LOOK like the thing - else it is not on this frame, and nothing there is taken)
+  if (base.memory && !markM) { const mem = base.memory, own0 = await read(seed.own), bar = 0.5 * Math.max(0.3, looksLike(own0, om, mem)); if (looksLike(F, startM, mem) < bar) { const near0 = findByMakeup(F, SF, base.mk, { x: cx, y: cy }, base.mk.count, Math.max(om.w, om.h) + 20); const alt = near0 ? fillInside(F, near0, base.mk) : null; if (alt && looksLike(F, alt, mem) >= bar) startM = alt; else return null; } }
+  // (what was already followed onto this frame lies right under his box - he only nudged it: that finer shape is the thing there)
+  if (!markM) { const was = base.masks.get(at.picture);
+    if (was) { const wx = was.x0 + was.w / 2, wy = was.y0 + was.h / 2; if (Math.abs(wx - cx) <= 0.25 * Math.max(was.w, 8) && Math.abs(wy - cy) <= 0.25 * Math.max(was.h, 8)) startM = was; } }
+  const pool = new Map<number, Promise<Seg>>();
+  const segOf = (i: number, f: Half) => { let p = pool.get(i); if (!p) { p = Promise.resolve(segment(f)); pool.set(i, p); } for (const j of pool.keys()) if (Math.abs(j - i) > 3) pool.delete(j); return p; };
+  // (a mark: his frame's memory is used as it is - never loosened by what he showed elsewhere; a rub must never teach "more")
+  const tr = await trackThingFlow(load, at.picture, startM, Math.max(0, first), Math.min(count - 1, last), segOf, base.mk, undefined, at.mark ? remember(F, startM, remember(own, om)) : base.memory);
+  // (and what he showed there is kept: the next time he puts a box right, it is known from all of them)
+  if (!at.mark) base.memory = tr.memory;
+  tr.masks.set(at.picture, startM);
+  // (Nov 30 council, step 2) his drag is kept ON DISK too, next to the animation: after a server restart it is used again, never lost
+  keep(tr.masks, first, last);
+  return tr.masks;
+}
+
+/** a frame at half size, as the following reads it */
+const halfCache = keep("half pictures", () => new Map<string, Promise<Half>>());
+function readHalf(sharp: SharpLike, file: (i: number) => string, own: number, i: number): Promise<Half> {
+  const key = file(i); let p = halfCache.get(key); if (p) return p;
+  p = (async () => { const meta = await sharp(file(own)).metadata(), hw = Math.floor((meta.width ?? 2) / 2), hh = Math.floor((meta.height ?? 2) / 2);
+    const r = await sharp(file(i)).flatten({ background: "#ffffff" }).resize(hw, hh, { kernel: "linear", fit: "fill" }).raw().toBuffer({ resolveWithObject: true });
+    const n = r.info.width * r.info.height, rgb = new Uint8Array(n * 3), ch = r.info.channels;
+    for (let q = 0; q < n; q += 1) { rgb[q * 3] = r.data[q * ch]; rgb[q * 3 + 1] = r.data[q * ch + 1]; rgb[q * 3 + 2] = r.data[q * ch + 2]; }
+    return { w: r.info.width, h: r.info.height, rgb } as Half; })();
+  halfCache.set(key, p); while (halfCache.size > 40) halfCache.delete(halfCache.keys().next().value!);
+  return p;
+}
+/** his mark as a half-size mask */
+function maskOfTest(t: (x: number, y: number) => boolean, W: number, H: number): HalfMask | null {
+  let x0 = W, y0 = H, x1 = -1, y1 = -1; for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) if (t(x, y)) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 < 0) return null; const w = x1 - x0 + 1, h = y1 - y0 + 1, m = new Uint8Array(w * h); let n = 0;
+  for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) if (t(x0 + x, y0 + y)) { m[y * w + x] = 1; n += 1; }
+  return { x0, y0, w, h, m, count: n };
+}
+/** the bit of a mask his mark covers (what he rubbed off it) */
+function cutOf(was: HalfMask, t: (x: number, y: number) => boolean): HalfMask | null {
+  const m = new Uint8Array(was.w * was.h); let n = 0, x0 = was.w, y0 = was.h, x1 = -1, y1 = -1;
+  for (let y = 0; y < was.h; y += 1) for (let x = 0; x < was.w; x += 1) { const q = y * was.w + x; if (was.m[q] && t(was.x0 + x, was.y0 + y)) { m[q] = 1; n += 1; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } }
+  if (n < 12) return null; const bw = x1 - x0 + 1, bh = y1 - y0 + 1, bm = new Uint8Array(bw * bh);
+  for (let y = 0; y < bh; y += 1) for (let x = 0; x < bw; x += 1) bm[y * bw + x] = m[(y0 + y) * was.w + x0 + x];
+  return { x0: was.x0 + x0, y0: was.y0 + y0, w: bw, h: bh, m: bm, count: n };
+}
+
+let replaying = false;
+const dragFile = (file0: string) => join(dirname(dirname(dirname(file0))), "multiframe-drags.json");
+const versionOf = (file0: string) => basename(dirname(dirname(file0)));
+type Drag = { picture: number; dx: number; dy: number; first: number; last: number; mark?: TrackMark };
+function saveDrag(file0: string, key: string, d: Drag) {
+  if (process.env.MF_NO_LOG) return;
+  try { const f = dragFile(file0); let all: Record<string, Drag[]> = {}; try { all = JSON.parse(readFileSync(f, "utf8")); } catch { all = {}; }
+    const k = `${versionOf(file0)}|${key}`, list = (all[k] ?? []).filter((x) => x.picture !== d.picture); list.push(d); all[k] = list.slice(-40);
+    writeFileSync(f, JSON.stringify(all)); } catch { /* (never in the way) */ }
+}
+const restored = new Set<string>();
+/** his drags saved on disk for this thing, followed again once after a restart (so the boxes and the change use them) */
+export async function restoreDrags(sharp: SharpLike, file: (i: number) => string, count: number, seed: TrackSeed, readSeen: (i: number) => Promise<{ width: number; height: number; data: Uint8ClampedArray | Uint8Array }>): Promise<void> {
+  const key = seedKey(file(0), seed); if (restored.has(key)) return; restored.add(key);
+  if (corrections.get(key)?.length) return;
+  let list: Drag[] = []; try { list = (JSON.parse(readFileSync(dragFile(file(0)), "utf8")) as Record<string, Drag[]>)[`${versionOf(file(0))}|${key}`] ?? []; } catch { list = []; }
+  replaying = true;
+  try { for (const d of list) await trackFromBox(sharp, file, count, seed, readSeen, { picture: d.picture, dx: d.dx, dy: d.dy, ...(d.mark ? { mark: d.mark } : {}) }, d.first, d.last).catch(() => null); }
+  finally { replaying = false; }
+}
+/** where the thing is on a frame, as followed from a box HE put right (the nearest such frame), if any */
+export function correctedMask(file0: string, seed: TrackSeed, picture: number): HalfMask | null {
+  const list = corrections.get(seedKey(file0, seed)); if (!list) return null;
+  let best: { d: number; m: HalfMask } | null = null;
+  for (const c of list) { if (picture < c.first || picture > c.last) continue; const m = c.masks.get(picture); if (!m) continue; const d = Math.abs(picture - c.at); if (!best || d < best.d) best = { d, m }; }
+  return best?.m ?? null;
+}
+
+const overlap = (a: HalfMask, b: HalfMask): number => {
+  const x0 = Math.max(a.x0, b.x0), y0 = Math.max(a.y0, b.y0), x1 = Math.min(a.x0 + a.w, b.x0 + b.w), y1 = Math.min(a.y0 + a.h, b.y0 + b.h); let both = 0;
+  for (let y = y0; y < y1; y += 1) for (let x = x0; x < x1; x += 1) if (a.m[(y - a.y0) * a.w + x - a.x0] && b.m[(y - b.y0) * b.w + x - b.x0]) both += 1;
+  return both / Math.max(1, a.count + b.count - both);
+};
+/** (Dec 1, Arthur's final plan) THE ONE ANSWER for a frame - the boxes, the preview and the change all read this.
+ *  The frames he showed (his own frame, every mark, every box he dragged) are facts. A frame between two facts is taken only where
+ *  BOTH sides find it in the same place (or both say it is not there); where they disagree, or only one side finds it, the frame is
+ *  NOT SURE (grey) and left as it is - never a guess from one side. Past the last fact, the nearest one's following is used. */
+export function decidedMask(file0: string, seed: TrackSeed, picture: number, base: Tracked): { m: HalfMask | null; grey: boolean } {
+  { const g = base.gone?.get(picture); if (g) return { m: g, grey: false }; }
+  // (the brain's answer already holds every pin he gave)
+  if (base.graph || base.jump || base.body) return { m: base.masks.get(picture) ?? null, grey: Boolean(base.unsure?.has(picture)) };
+  const d = decided0(file0, seed, picture, base);
+  const bl = bans.get(seedKey(file0, seed)); if (!d.m || !bl?.length) return d;
+  let m: HalfMask = d.m, cut = false;
+  for (const b of bl) { const bm = b.masks.get(picture); if (!bm) continue; const mm = m.m.slice(); let n = 0;
+    for (let y = 0; y < m.h; y += 1) for (let x = 0; x < m.w; x += 1) { const q = y * m.w + x; if (!mm[q]) continue; const X = m.x0 + x - bm.x0, Y = m.y0 + y - bm.y0; if (X >= 0 && Y >= 0 && X < bm.w && Y < bm.h && bm.m[Y * bm.w + X]) { mm[q] = 0; cut = true; } if (mm[q]) n += 1; }
+    m = { ...m, m: mm, count: n }; }
+  if (!cut) return d;
+  // (a wrong pick is something ATTACHED at the edge - a bush, a wing, the other hand. A ban never punches a hole INTO the thing: a
+  // banned bit wholly inside it is the thing's own and goes back)
+  { const w = m.w, h = m.h, out = new Uint8Array(w * h), st: number[] = [], orig = d.m!;
+    const was = (x: number, y: number) => { const X = m.x0 + x - orig.x0, Y = m.y0 + y - orig.y0; return X >= 0 && Y >= 0 && X < orig.w && Y < orig.h && orig.m[Y * orig.w + X] === 1; };
+    const push = (q: number) => { if (!m.m[q] && !out[q]) { out[q] = 1; st.push(q); } };
+    for (let x = 0; x < w; x += 1) { push(x); push((h - 1) * w + x); } for (let y = 0; y < h; y += 1) { push(y * w); push(y * w + w - 1); }
+    // (outside = reachable from the edge through what is not the thing now AND was not the thing before; a ban cut that opens to the
+    // outside lets the outside in - that is a bit at the edge, and it stays out)
+    while (st.length) { const q = st.pop()!, x = q % w, y = (q / w) | 0; for (const [X, Y] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) { if (X < 0 || Y < 0 || X >= w || Y >= h) continue; const r = Y * w + X; if (m.m[r] || out[r]) continue; if (!was(X, Y)) { out[r] = 1; st.push(r); } else { out[r] = 2; st.push(r); } } }
+    const mm = m.m.slice(); let n = m.count;
+    for (let q = 0; q < w * h; q += 1) if (!mm[q] && !out[q] && was(q % w, (q / w) | 0)) { mm[q] = 1; n += 1; }
+    m = { ...m, m: mm, count: n }; }
+  return m.count >= 6 ? { m, grey: false } : { m: null, grey: false };
+}
+function decided0(file0: string, seed: TrackSeed, picture: number, base: Tracked): { m: HalfMask | null; grey: boolean } {
+  type A = { at: number; get: (i: number) => HalfMask | null | undefined };
+  const fromBase = (i: number) => (base.unsure?.has(i) ? undefined : base.masks.get(i) ?? null);
+  const anchors: A[] = [{ at: seed.own, get: fromBase }];
+  for (const c of corrections.get(seedKey(file0, seed)) ?? []) anchors.push({ at: c.at, get: (i) => (i === c.at ? c.masks.get(i) ?? null : i >= c.first && i <= c.last ? (c.masks.get(i) ?? null) : undefined) });
+  const exact = anchors.filter((a) => a.at === picture).pop(); if (exact) { const m = exact.get(picture); return { m: m ?? null, grey: m === undefined }; }
+  // (what every fact he showed says about this frame; the nearest fact on each side)
+  let L: A | null = null, R: A | null = null; const said: { a: A; m: HalfMask | null }[] = [];
+  for (const a of anchors) { const m = a.get(picture); if (m === undefined && a.at !== seed.own) continue; if (m !== undefined) said.push({ a, m }); if (a.at < picture && (!L || a.at > L.at)) L = a; if (a.at > picture && (!R || a.at < R.at)) R = a; }
+  const same = (x: HalfMask, y: HalfMask) => { const o = overlap(x, y), both = o * (x.count + y.count) / (1 + o); return both / Math.max(1, Math.min(x.count, y.count)) >= 0.5; };
+  if (L && R) {
+    // (between two facts: taken only where both sides find it in the same place, or both say it is not there)
+    const l = L.get(picture), r = R.get(picture);
+    if (l === undefined || r === undefined) return { m: null, grey: true };
+    if (!l && !r) return { m: null, grey: false };
+    if (!l || !r || !same(l, r)) return { m: null, grey: true };
+  }
+  // (the answer: the nearest fact's find, JOINED with every other fact's find of the same thing there - a mark that showed a wing adds
+  // the wing; it never takes away what was already found right)
+  const near = (L && R ? (picture - L.at <= R.at - picture ? L : R) : L ?? R); if (!near) return { m: null, grey: true };
+  const m0 = near.get(picture); if (m0 === undefined) return { m: null, grey: true }; if (!m0) return { m: null, grey: false };
+  let m = m0; for (const x of said) if (x.a !== near && x.m && same(m0, x.m)) m = unite(m, x.m);
+  return { m, grey: false };
+}
+
+/** two masks as one (the box's thing + what he painted more) */
+function unite(a: HalfMask, b: HalfMask): HalfMask {
+  const x0 = Math.min(a.x0, b.x0), y0 = Math.min(a.y0, b.y0), x1 = Math.max(a.x0 + a.w, b.x0 + b.w), y1 = Math.max(a.y0 + a.h, b.y0 + b.h), w = x1 - x0, h = y1 - y0, m = new Uint8Array(w * h); let n = 0;
+  for (const c of [a, b]) for (let y = 0; y < c.h; y += 1) for (let x = 0; x < c.w; x += 1) if (c.m[y * c.w + x]) { const q = (c.y0 + y - y0) * w + c.x0 + x - x0; if (!m[q]) { m[q] = 1; n += 1; } }
+  return { x0, y0, w, h, m, count: n, ...(a.keep ?? b.keep ? { keep: a.keep ?? b.keep } : {}) };
+}
+
+/** (Dec 2) HOW THE THING MOVED from his frame to this one (where his added drawing must go): shifted as its middle moved, and turned
+ *  as its long side turned (a long thing - a tail, an arm - only; a round one is not turned: its turn can't be seen). -> the move for
+ *  applyFix: (dx, dy) of his drawing's middle, rot in degrees about that middle. */
+export function addedPose(own: HalfMask, now: HalfMask, drawn: { x: number; y: number; width: number; height: number }): { dx: number; dy: number; rot: number } {
+  const stats = (m: HalfMask) => { let n = 0, sx = 0, sy = 0; for (let y = 0; y < m.h; y += 1) for (let x = 0; x < m.w; x += 1) if (m.m[y * m.w + x]) { n += 1; sx += x; sy += y; }
+    const cx = sx / Math.max(1, n), cy = sy / Math.max(1, n); let xx = 0, yy = 0, xy = 0;
+    for (let y = 0; y < m.h; y += 1) for (let x = 0; x < m.w; x += 1) if (m.m[y * m.w + x]) { xx += (x - cx) ** 2; yy += (y - cy) ** 2; xy += (x - cx) * (y - cy); }
+    const tr = xx + yy, det = xx * yy - xy * xy, l1 = tr / 2 + Math.sqrt(Math.max(0, (tr * tr) / 4 - det)), l2 = tr / 2 - Math.sqrt(Math.max(0, (tr * tr) / 4 - det));
+    return { cx: (m.x0 + cx) * 2 + 1, cy: (m.y0 + cy) * 2 + 1, th: 0.5 * Math.atan2(2 * xy, xx - yy), long: l2 > 0 ? l1 / l2 : 99, len: 4 * 2 * Math.sqrt(Math.max(0, l1 / Math.max(1, n))) }; };
+  const a = stats(own), b = stats(now);
+  // (turned only with a thing long enough to show its turn - a tail it grows out of; a small bit of a body (a shoulder) only carries it)
+  let th = 0; if (a.long > 2.5 && b.long > 2.5 && a.len >= 0.3 * Math.max(drawn.width, drawn.height)) { th = b.th - a.th; while (th > Math.PI / 2) th -= Math.PI; while (th <= -Math.PI / 2) th += Math.PI; }
+  const C = [drawn.x + drawn.width / 2, drawn.y + drawn.height / 2], c = Math.cos(th), s = Math.sin(th), X = C[0] - a.cx, Y = C[1] - a.cy;
+  const T = [b.cx + c * X - s * Y, b.cy + s * X + c * Y];
+  return { dx: T[0] - C[0], dy: T[1] - C[1], rot: (th * 180) / Math.PI };
+}

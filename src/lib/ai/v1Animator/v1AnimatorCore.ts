@@ -4,6 +4,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSyn
 import { join } from "node:path";
 import { AI_ACTION_CREDITS, FREE_PLAN_CHANGES, gatePictureEstimate } from "../../account/plans.ts";
 import { changedStepRange, handFixPlace, type V1HandFix } from "./v1HandFix.ts";
+import { followFixOps, headPlaces, makeFixVersion, readV1FixOps, readPicturesAhead } from "./v1FixVersion.ts";
 import { priceOf, storyLeftAfter, type V1Price } from "./v1Price.ts";
 import type { EngineBlockResult } from "../engineBlocks/engineBlocksContract.ts";
 import type {
@@ -1880,12 +1881,113 @@ export function createV1Animator(deps: V1CoreDeps) {
     if (!anim) return { ok: false, status: 404, error: plain("animation_missing") };
     if (storyBusy.has(anim.animationId)) return { ok: false, status: 409, error: "Your story is still being made. Undo and Redo work again when it is all there." };   // (Nov 20, Fable) never a next part built on an undone version
     const done = anim.versions.filter((v) => v.status === "done").map((v) => v.n);
-    const target = direction === "undo" ? Math.max(...done.filter((n) => n < anim.current)) : Math.min(...done.filter((n) => n > anim.current));
+    let target = direction === "undo" ? Math.max(...done.filter((n) => n < anim.current)) : Math.min(...done.filter((n) => n > anim.current));
+    // (Nov 27 night) a person's own fix goes back to exactly the version it was made from, and Redo comes back to the newest fix of it
+    const here = anim.versions[anim.current - 1];
+    if (direction === "undo" && here?.fixOf && anim.versions[here.fixOf - 1]?.status === "done") target = here.fixOf;
+    if (direction === "redo") { const fixes = anim.versions.filter((v) => v.status === "done" && v.fixOf === anim.current).map((v) => v.n); if (fixes.length) target = Math.max(...fixes); }
     if (!Number.isFinite(target)) return { ok: false, status: 409, error: plain(direction === "undo" ? "nothing_to_undo" : "nothing_to_redo") };
     anim.current = target;
     persist(anim);
     // (Nov 2, Arthur) Undo / Redo are silent: no chat line is said or saved
     return { ok: true, animation: snapshot(anim) };
+  }
+
+  // (Arthur + dad, Nov 27) FIX FRAMES: a person's own free fix of the pictures (an extra handle rubbed out, a stray piece, a bad picture
+  // swapped for the good one next to it) is kept as a NEW VERSION, so every later AI edit and "make it longer" goes on from the fixed
+  // pictures (v1FixVersion.ts). No engine run, no AI, no credits; nothing about how animations are made or edited is touched. The
+  // pictures are written beside the versions first; the version is added in one step only if the animation is still as it was.
+  // (Nov 28, the human manual editor: "edit as many times as you want") same = a fix made stroke by stroke with the normal tools: while the
+  // newest version IS a fix, the next strokes are kept IN it (its folder is built again beside it and swapped in), so a hundred strokes
+  // are one version - the animation's record and every answer stay small, and the AI's Undo takes the whole hand fix back at once.
+  // (Nov 28, Multi-Frame on H3's coloured drawings) follow = his ONE fix goes on the pictures from..to, each time where the thing IS on
+  // that picture: looked for picture by picture (v1FixVersion.followFixOps - pixels only, no AI). lost = pictures it could not be seen on.
+  async function fix(ownerId: string, projectId: string, animationId: string, onVersion: number, fixes: unknown, same = false, follow?: { from: number; to: number; ownFrom?: number; ownClean?: boolean; dry?: boolean; start?: { picture: number; dx: number; dy: number } }): Promise<V1ActionOutcome & { lost?: number; missed?: number; places?: number[][] }> {
+    const anim = own(ownerId, projectId, animationId);
+    if (!anim) return { ok: false, status: 404, error: plain("animation_missing") };
+    const changed = { ok: false as const, status: 409, error: "The animation changed while you were changing it by hand. Please do it again." };
+    const busy = { ok: false as const, status: 409, error: "The animation is being made right now. Your change is kept again when it is done." };
+    if (storyBusy.has(anim.animationId) || busyWith(anim)) return busy;
+    const base = anim.current > 0 ? anim.versions[anim.current - 1] : null, report = base?.report;
+    if (!base || base.n !== onVersion || base.status !== "done" || !report) return changed;
+    // (Dec 2) Multi-Frame was turned on: the pictures are read ahead in the background, so his first mark has nothing to wait for. Nothing changes.
+    if (follow?.dry && Array.isArray(fixes) && fixes.length === 1 && (fixes[0] as { readAhead?: unknown } | null)?.readAhead === true) { void readPicturesAhead(versionDir(anim, base.n)).catch(() => undefined); return { ok: true, animation: snapshot(anim), places: [] }; }
+    // (Dec 2) "Set it myself": where the head next to his change is, on every picture. Only looked at, nothing changes.
+    const near = follow?.dry && Array.isArray(fixes) && fixes.length === 1 ? (fixes[0] as { headAt?: { picture?: unknown; x?: unknown; y?: unknown; w?: unknown; h?: unknown; set?: unknown; stroke?: unknown } } | null)?.headAt : undefined;
+    if (near) {
+      const at = { picture: Number(near.picture), x: Number(near.x), y: Number(near.y), w: Number(near.w), h: Number(near.h) };
+      if (!Number.isInteger(at.picture) || ![at.x, at.y, at.w, at.h].every((v) => Number.isFinite(v) && Math.abs(v) < 20000)) return { ok: false, status: 400, error: plain("animation_missing") };
+      // (set = the places he put right himself: they are facts for an arm or a leg)
+      const set = Array.isArray(near.set) ? (near.set as unknown[]).slice(0, 500).filter((q): q is number[] => Array.isArray(q) && q.length === 5 && Number.isInteger(q[0]) && q.every((v) => typeof v === "number" && Number.isFinite(v) && Math.abs(v) < 20000)) : [];
+      const stroke = Array.isArray(near.stroke) ? (near.stroke as unknown[]).slice(0, 800).filter((v): v is number => typeof v === "number" && Number.isFinite(v) && Math.abs(v) < 20000) : [];
+      // (hand edits never change the movement: the head is looked for on the pictures as they were BEFORE any of them - a head with a hat,
+      // eyes and a mouth on it does not look like a head any more)
+      let clean = base; for (let k = 0; k < 500 && clean.fixOf !== undefined && anim.versions[clean.fixOf - 1]?.status === "done" && existsSync(join(versionDir(anim, clean.fixOf), "layers")); k += 1) clean = anim.versions[clean.fixOf - 1];
+      try { return { ok: true, animation: snapshot(anim), places: await headPlaces(versionDir(anim, clean.n), at, set, stroke) }; } catch (error) { console.error("[fix] the head could not be looked for:", error); return { ok: true, animation: snapshot(anim), places: [] }; }
+    }
+    const total = report.blocks.reduce((t, b) => t + b.frames, 0);
+    const read = readV1FixOps(fixes, total, report.stage);
+    if (typeof read === "string") return { ok: false, status: 400, error: read };
+    let ops = read, lost = 0, missed = 0;
+    const sourceDirs: Record<number, string> = {};
+    if (follow && ops.length === 1) {
+      try {
+        const found = await followFixOps(versionDir(anim, base.n), ops[0], follow.from, follow.to, base.fixOf && anim.versions[base.fixOf - 1]?.status === "done" ? versionDir(anim, base.fixOf) : undefined, follow.dry ? follow.start : undefined);
+        ops = found.ops; lost = found.lostAt.length;
+        // (Nov 28 18:40, his way made stronger: "dry" = only WHERE it is on each picture is told - [picture, dx, dy] - and nothing is
+        // changed: the blue box is put there for him on every frame, and he drags it wherever the app got it wrong)
+        if (follow.dry) return { ok: true, animation: snapshot(anim), places: ops.map((o) => [o.picture, o.move?.dx ?? 0, o.move?.dy ?? 0, o.move?.rot ?? 0, o.move?.scale ?? 1]), ...(lost ? { lost } : {}), ...(found.previews ? { previews: found.previews } : {}) };
+        // (he covered a thing up, and his change was read against the very version this fix was made from: his OWN frame is made
+        // again from the picture before he covered it - closed with the colours around like every other frame, not a flat patch)
+        // (Remove: his scribble was never kept, so his own frame's picture is still clean here: it gets the same fix as the others)
+        if (read[0].recolor && follow.ownClean) ops = [...ops, { ...read[0], move: undefined }];
+        else if (read[0].recolor && ops.length && base.fixOf !== undefined && follow.ownFrom === base.fixOf && anim.versions[base.fixOf - 1]?.status === "done") {
+          ops = [...ops, { ...read[0], move: undefined }]; sourceDirs[read[0].picture] = versionDir(anim, base.fixOf);
+        }
+      } catch (error) { console.error("[fix] the change could not be followed:", { animationId, version: base.n }, error); return { ok: false, status: 500, error: "The fix could not be saved, so nothing changed. Please try again." }; }
+      if (!ops.length) return { ok: false, status: 409, error: "I couldn't see where it goes on those frames, so nothing changed. Tick \"I'll place it myself\" and show me." };
+    }
+    // (the version's folder is the ordinary v<n>, like every version: only that name is read back after a restart - a folder name of its
+    // own was forgotten then, and the version could no longer be edited or fixed. It is built beside it and moved there in the one step.)
+    const versions = anim.versions.length, amend = same && base.fixOf !== undefined && base.n === versions;
+    const finalDir = amend ? versionDir(anim, base.n) : join(anim.dir, `v${versions + 1}`), newDir = `${finalDir}.fix-${randomUUID().slice(0, 8)}`;
+    // (Nov 29: his Mac's disk was full and the change "could not be saved") every changed picture is stored again - about 0.6 MB
+    // each. Too little room = said plainly BEFORE anything is written, and nothing is changed.
+    try {
+      const st = statfsSync(anim.dir), freeMb = (Number(st.bavail) * Number(st.bsize)) / 1e6, needMb = Math.round(ops.length * 0.7) + 300;
+      if (Number.isFinite(freeMb) && freeMb < needMb) return { ok: false, status: 507, error: `There is not enough free space to save this change (${Math.round(freeMb)} MB free, it needs about ${needMb} MB). Nothing was changed. Free up some space and press the button again.` };
+    } catch { /* (the free space could not be read: the change is tried) */ }
+    try {
+      missed = (await makeFixVersion({ prevDir: versionDir(anim, base.n), newDir, knownAs: finalDir, blocks: report.blocks.map((b) => ({ id: b.id, firstFrame: b.firstFrame, frames: b.frames })), ops, mirror: base.plan.mirror === true, sourceDirs })).missed;
+    } catch (error) {
+      console.error("[fix] the fix could not be saved:", { animationId, version: base.n, from: versionDir(anim, base.n), fixes: ops.length }, error);   // (the real reason, for whoever reads the server's log)
+      if (/ENOSPC|no space left/i.test(String((error as { code?: unknown })?.code ?? "") + " " + String(error))) return { ok: false, status: 507, error: "The disk ran out of space while saving this change, so nothing was changed. Free up some space and press the button again." };
+      return { ok: false, status: 500, error: "The fix could not be saved, so nothing changed. Please try again." };
+    }
+    // (from here on nothing waits: the version is added in one step, or not at all)
+    if (anim.versions.length !== versions || anim.current !== base.n || busyWith(anim) || storyBusy.has(anim.animationId) || (!amend && existsSync(finalDir))) { rmSync(newDir, { recursive: true, force: true }); return changed; }
+    if (amend) {
+      // (the same version, with these strokes too: the folder it had is moved aside, the new one takes its name, the old one is removed)
+      const aside = `${finalDir}.old-${randomUUID().slice(0, 8)}`;
+      try { renameSync(finalDir, aside); } catch (error) { console.error("[fix] the fixed version could not be renewed:", finalDir, error); rmSync(newDir, { recursive: true, force: true }); return { ok: false, status: 500, error: "The fix could not be saved, so nothing changed. Please try again." }; }
+      try { renameSync(newDir, finalDir); } catch (error) { console.error("[fix] the renewed version could not be put in its place:", finalDir, error); renameSync(aside, finalDir); rmSync(newDir, { recursive: true, force: true }); return { ok: false, status: 500, error: "The fix could not be saved, so nothing changed. Please try again." }; }
+      rmSync(aside, { recursive: true, force: true });
+      if (base.report) base.report.frames = { edited: (base.report.frames?.edited ?? 0) + ops.length, added: 0, deleted: 0 };
+      base.finishedAt = now();
+      persist(anim);
+      return { ok: true, animation: snapshot(anim), ...(lost ? { lost } : {}), ...(missed ? { missed } : {}) };
+    }
+    try { renameSync(newDir, finalDir); } catch (error) { console.error("[fix] the fixed version could not be put in its place:", finalDir, error); rmSync(newDir, { recursive: true, force: true }); return { ok: false, status: 500, error: "The fix could not be saved, so nothing changed. Please try again." }; }
+    const at = now(), inkBox = placementOf(anim, base, report);
+    anim.versions.push({
+      n: versions + 1, fixOf: base.n, plan: structuredClone(base.plan), ...(base.still ? { still: true } : {}), edits: [], status: "done", stage: null, progress: null,
+      report: { ...structuredClone(report), layersDir: join(finalDir, "layers"), frames: { edited: ops.length, added: 0, deleted: 0 }, blocks: report.blocks.map((b) => ({ ...structuredClone(b), made: "same" as const })), keptPrevious: null, keptPreviousSay: null, viewerSay: null },
+      ...(inkBox ? { inkBox } : {}),   // (its pictures stay exactly where they were on the page)
+      message: null, createdAt: at, finishedAt: at,
+    });
+    anim.current = versions + 1;
+    persist(anim);
+    return { ok: true, animation: snapshot(anim), ...(lost ? { lost } : {}), ...(missed ? { missed } : {}) };
   }
 
   // (Nov 20, Fable) "Leave it as it is": the kept story is let go; nothing is made, nothing charged
@@ -1966,6 +2068,18 @@ export function createV1Animator(deps: V1CoreDeps) {
     }
   }
 
+  // (Dec 3) ONE picture of one version, for the hand editor: it compares his frame with the AI's picture of that frame. Before, the
+  // whole version came for it (600 MB for a coloured clip, with every edit). at < 0 = only how many there are. null = not there.
+  function onePicture(ownerId: string, projectId: string, animationId: string, n: number, at: number): { version: number; total: number; fps: number; stage: [number, number]; picture: string | null } | null {
+    const anim = own(ownerId, projectId, animationId), config = deps.config(), version = anim?.versions[n - 1], report = version?.report;
+    if (!anim || !config || !version || version.status !== "done" || !report) return null;
+    try {
+      const dir = resolveEnginePath(config, versionDir(anim, version.n), report.layersDir), all = readdirSync(dir).filter((f) => f.toLowerCase().endsWith(".png")).sort();
+      if (!all.length || at >= all.length) return null;
+      return { version: version.n, total: all.length, fps: report.fps, stage: report.stage, picture: at < 0 ? null : dataUrl(join(dir, all[at])) };
+    } catch { return null; }
+  }
+
   return {
     idle: () => runningJobs.size === 0 && waiting.length === 0 && gated.size === 0 && storyBusy.size === 0,   // (Nov 20: and no story is between two parts - a new runner would read its saved parts and make the next part a second time)   // (Nov 14) nothing is being made and no card is waiting: a dev server may load a code change now (v1AnimatorServer.ts)
     turn,
@@ -1975,6 +2089,8 @@ export function createV1Animator(deps: V1CoreDeps) {
     latest,
     adopt,
     setLayer,
+    onePicture,
+    fix,
     undo: (ownerId: string, projectId: string, animationId: string) => step(ownerId, projectId, animationId, "undo"),
     redo: (ownerId: string, projectId: string, animationId: string) => step(ownerId, projectId, animationId, "redo"),
     cancel,

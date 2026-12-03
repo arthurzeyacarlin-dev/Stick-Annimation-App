@@ -1,6 +1,6 @@
 import { bitmapCenterOffset, pixelSpaceScale, samePixelSpace } from "./unifiedStageGeometry.ts";
 import { attachBitmapPaintCoverage, cropPaintCoverage, getBitmapPaintCoverage, patchPaintCoverage, type UnifiedRasterPaintCoverageV1 } from "./unifiedRasterPaintCoverageV1.ts";
-import { framePixels } from "./framePictureStore.ts";
+import { framePixels, letPixelsGo } from "./framePictureStore.ts";
 
 // SPEC-0017 compact frames.
 // A frame picture used to be the full "authoring world" size (about 21x the visible page).
@@ -321,7 +321,9 @@ export function compactRaster(bitmap: ImageData): ImageData {
     width: cropWidth, height: cropHeight, data: crop, x: baseX + cropLeft, y: baseY + cropTop, reference,
     paintCoverage: coverage ? cropPaintCoverage(coverage, -baseX, -baseY, reference.width, reference.height) : null,
   });
-  return compact.width === width && compact.height === height && !coverage ? bitmap : compact;
+  letPixelsGo(crop);
+  if (compact.width === width && compact.height === height && !coverage) { letPixelsGo(compact.data); return bitmap; }
+  return compact;
 }
 
 // Puts a compact picture back into its full reference size (for code that needs the full size).

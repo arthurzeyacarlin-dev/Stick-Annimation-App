@@ -69,7 +69,7 @@ export function v1ReplyBlocks(text: string): V1ReplyBlock[] {
 
 // The figure's pictures for one version (data: URLs, null = nothing drawn). The server (B2) sends them as the CURRENT
 // version's `result` (the wired path's EngineBlockResult: figureLayers.layers[0].pictures) with `resultVersion`.
-export type V1VersionPictures = { fps: number; stage: [number, number]; pictures: (string | null)[]; inkBox?: [number, number, number, number] | null; moments?: { x: number; y: number }[] | null;
+export type V1VersionPictures = { fps: number; stage: [number, number]; pictures: (string | null)[]; /** (Dec 3) the hand editor: a picture that is not in the list yet, asked when it is needed */ load?: (at: number) => Promise<string | null>; inkBox?: [number, number, number, number] | null; moments?: { x: number; y: number }[] | null;
   camera?: "still"; stillHeightShare?: number }; // (Nov 2 final round) camera "still" = fitted by his first picture (he can walk off the page)
 // (Nov 2 final round) the user's ground lines (page pixels) + the book's ruler: the page fit puts his standing feet on the one under him
 export type V1GroundFit = { lines: V1GroundLine[]; rule: V1GroundRule; pageW: number; pageH: number; things?: V1Thing[] };
@@ -104,6 +104,9 @@ export type V1Busy = null | "thinking" | "running" | "finishing" | "placing" | "
 // eta arrived (the card counts down between polls). Never a "move i of n" count.
 export type V1Progress = { pct: number | null; etaS: number | null; at: number; onCanvas?: boolean; late?: boolean; part?: [number, number] };   // (Nov 22) late = past its expected time; part = [this part, of parts] // (Nov 17) onCanvas = it IS on the canvas: the only time the bar shows 100%
 export type V1PanelState = {
+  /** (Nov 29, Arthur: "if multi-frame's working, he is working... same thing for the AI") the busy work is MULTI-FRAME's (his fix being
+   *  put on the frames), not the AI's: the AI box does not look busy for it */
+  byFix?: boolean;
   lines: V1ChatLine[];
   animationId: string | null;
   snapshot: V1AnimationSnapshot | null;
@@ -125,7 +128,9 @@ export type V1PanelState = {
 export type V1PlaceTarget = { animationId: string; version: number; fps?: number | null; speed?: number | null; layer?: { layerId: string; count: number } | null; replace?: { layerId: string; count: number } | null;
   ground?: V1GroundFit | null };
 export type V1Placed = boolean | { layerId: string; count: number };
-export type V1Placer = (target: V1PlaceTarget, pictures: V1VersionPictures) => Promise<V1Placed> | V1Placed;
+export type V1Placer = ((target: V1PlaceTarget, pictures: V1VersionPictures) => Promise<V1Placed> | V1Placed) & {
+  /** (Dec 3, memory) a BIG clip: these pictures are made for the canvas while the rest comes in; short names come back in place of their text */
+  ahead?: (urls: readonly (string | null)[], stage: [number, number], first: boolean) => Promise<(string | null)[]> };
 // (Nov 2 final round, owner) EFFORT: the SAME Effort picker as the Help assistant (Auto / Low / Medium / High). The chosen level goes
 // with each turn ("effort" in the turn body; the server turns it into Sonnet's thinking budget from the book) and is remembered per
 // project in this browser (localStorage, every read / write wrapped: a blocked storage just means Auto).
@@ -430,6 +435,7 @@ export class V1AnimatorController {
   private watching: number | null = null;
   private pollTimer: unknown = null;
   private misses = 0;
+  private waiting: { n: number; pictures: V1VersionPictures } | null = null; private aheadOk = true; // (Dec 3) a big clip made ahead that could not be placed yet
   private pictures = new Map<number, V1VersionPictures>(); // Undo / Redo are instant: pictures kept per version
   private disposed = false;
   private readonly setTimer: (run: () => void, ms: number) => unknown;
@@ -511,6 +517,8 @@ export class V1AnimatorController {
     return Boolean(note) && saved !== null && note!.at === saved && note!.n !== current;
   }
   private placedHere: { n: number; at: number } | null = null; // the version this panel last put on the canvas, and when
+  private onCanvas: number | null = null;   // the version the saved canvas was last noted to hold
+  private notedSave: number | null = null;  // ... and the save that note was written for
   // the canvas says twice, a moment apart, that it does not hold the layer (one "no" alone may be a project that is still opening)
   private async gone(layerId: string): Promise<boolean> {
     if (!this.deps.holds || this.deps.holds(layerId) !== false) return false;
@@ -532,7 +540,10 @@ export class V1AnimatorController {
     if (this.disposed || this.state.busy || this.placeTimer) return;
     // a save that is newer than our last placement: the saved project holds that version (noted for exactly that save)
     const saved = this.deps.savedAt?.() ?? null;
-    if (this.placedHere && saved !== null && saved > this.placedHere.at + 1000) { this.deps.kept?.write({ n: this.placedHere.n, at: saved }); this.placedHere = null; }
+    if (this.placedHere && saved !== null && saved > this.placedHere.at + 1000) { this.deps.kept?.write({ n: this.placedHere.n, at: saved }); this.onCanvas = this.placedHere.n; this.notedSave = saved; this.placedHere = null; }
+    // (Nov 28: and every LATER save of the same canvas holds that version too - he drew, fixed a frame by hand, it saved again. Without
+    // this the note was for the save before, and an Undo followed by leaving at once opened with the undone pictures still there.)
+    else if (!this.placedHere && this.onCanvas !== null && this.notedSave !== null && saved !== null && saved > this.notedSave) { this.deps.kept?.write({ n: this.onCanvas, at: saved }); this.notedSave = saved; }
     const layer = this.layer, animationId = this.state.animationId;
     if (!layer || !animationId || !this.deps.holds) return;
     const holds = this.deps.holds(layer.layerId);
@@ -588,7 +599,7 @@ export class V1AnimatorController {
     this.set({ lines: [...this.state.lines, { ...line, id } as V1ChatLine], ...(reveal ? { reveal: [...this.state.reveal, id] } : {}) });
   }
   revealed(id: number) { if (this.state.reveal.includes(id)) this.set({ reveal: this.state.reveal.filter((x) => x !== id) }); }
-  private idle() { this.set({ busy: null, activity: null, progress: null, thinking: null, stage: null }); }
+  private idle() { this.set({ busy: null, activity: null, progress: null, thinking: null, stage: null, ...(this.state.byFix ? { byFix: false } : {}) }); }
 
   private async call(method: "GET" | "POST", body?: Record<string, unknown>, query?: Record<string, string>): Promise<{ ok: boolean; status: number; body: unknown }> {
     const url = query ? `${V1_API}?${new URLSearchParams(query).toString()}` : V1_API;
@@ -801,29 +812,40 @@ export class V1AnimatorController {
     if (!onBar) this.set({ busy: why === "undo" || why === "redo" ? "switching" : "placing", activity: V1_PANEL_WORDS.placing, progress: null });
     // (kept pictures first; else from the server) (Nov 15, Arthur's 35-second story could not be loaded) the pictures come in PIECES,
     // so an animation of any length loads: piece after piece until all `resultTotal` are here; the first may have come with an Undo / Redo answer
-    let pictures = this.pictures.get(n) ?? null;
+    const ready = this.waiting?.n === n ? this.waiting.pictures : null; this.waiting = null;
+    // (Dec 3) made = the pictures are made for the canvas one by one while they come in: names for them are placed. Placing 200 to 280 pictures
+    // in one go froze the page 5 to 30 s and needed 4 to 9 GB for a coloured clip. big = its text is more than is kept: let go at once.
+    const ahead = this.aheadOk ? this.deps.place.ahead : undefined, kept = ready ? null : this.pictures.get(n) ?? null;
+    let pictures = ready ?? kept, made = Boolean(ready), big = false;
+    if (kept && ahead) { const names = await ahead(kept.pictures, kept.stage, true).catch(() => null); if (names) { pictures = { ...kept, pictures: names }; made = true; } }
+    const textOf = (urls: readonly (string | null)[]) => urls.reduce((sum, url) => sum + (url ? url.length : 0), 0), room = this.deps.keptPictureText ?? V1_KEPT_PICTURE_TEXT;
     let said: unknown = null;
-    const have: (string | null)[] = [];   // (the pictures that came so far)
+    const have: (string | null)[] = [], texts: (string | null)[] = [];   // (the pictures that came so far, as they are placed / as text)
     for (let body = answer; !pictures; ) {
       const piece = readV1Pictures(body, n);
       if (isObject(body) && body.resultError) said = body.resultError;
-      if (piece) have.push(...piece.pictures);
-      else if (body !== answer) break;   // the server had no (next) piece: nothing is placed
+      if (piece) {
+        const total = isObject(body) ? Number(body.resultTotal) || 0 : 0;
+        if (!have.length) { made = Boolean(ahead); big = (textOf(piece.pictures) / Math.max(1, piece.pictures.length)) * Math.max(total, piece.pictures.length) > room; }
+        if (!big) texts.push(...piece.pictures);
+        have.push(...(ahead ? await ahead(piece.pictures, piece.stage, !have.length).catch(() => piece.pictures) : piece.pictures));
+        if (big && ahead) body = { resultTotal: total };   // (its text is let go)
+      } else if (body !== answer) break;   // the server had no (next) piece: nothing is placed
       if (piece && !(isObject(body) && Number(body.resultTotal) > have.length)) { pictures = { ...piece, pictures: have }; break; }
       try {
         const got = await this.call("GET", undefined, { projectId: this.deps.projectId, animationId, ...(have.length ? { from: String(have.length) } : {}) });
         body = got.ok ? got.body : { resultError: isObject(got.body) ? got.body.resultError : null };
       } catch { body = {}; }
     }
-    if (pictures) {
+    if (pictures && !ready && !(big && made)) {
       // (Nov 15, Arthur: "if you edit it a million times ... laggy?") every version's pictures were kept here as text for an instant
       // Undo / Redo - half a gigabyte for one version of a 35-second story, and one more with every edit. The panel now holds at most
       // V1_KEPT_PICTURE_TEXT of it: the versions used longest ago are let go first (asked from the server again when Undo needs them),
       // and a version that is bigger than that by itself is not kept at all.
-      this.pictures.delete(n); this.pictures.set(n, pictures);
-      const size = (p: V1VersionPictures) => p.pictures.reduce((sum, url) => sum + (url ? url.length : 0), 0);
+      this.pictures.delete(n); this.pictures.set(n, kept ?? { ...pictures, pictures: big ? pictures.pictures : texts });
+      const size = (p: V1VersionPictures) => textOf(p.pictures);
       let held = [...this.pictures.values()].reduce((sum, p) => sum + size(p), 0);
-      for (const [k, p] of [...this.pictures]) { if (held <= (this.deps.keptPictureText ?? V1_KEPT_PICTURE_TEXT)) break; this.pictures.delete(k); held -= size(p); }
+      for (const [k, p] of [...this.pictures]) { if (held <= room) break; this.pictures.delete(k); held -= size(p); }
     }
     if (!pictures) {
       this.idle();
@@ -841,7 +863,8 @@ export class V1AnimatorController {
         // (kept by the server: after a reload the next edit replaces THIS layer; best effort)
         void this.call("POST", { action: "layer", projectId: this.deps.projectId, animationId, layerId: placed.layerId, count: placed.count }).catch(() => undefined);
       }
-    } catch { ok = false; }
+    } catch { ok = false; if (made) { this.aheadOk = false; made = false; } }   // (the page got another shape meanwhile: the clip is asked for again, the old way)
+    if (!ok && made) this.waiting = { n, pictures };
     if (ok && onBar) { this.set({ progress: { pct: 100, etaS: 0, at: this.now(), onCanvas: true } }); await this.wait(V1_FULL_BAR_MS); }   // (100% = it IS on the canvas)
     this.idle();
     if (!ok) {
@@ -865,6 +888,82 @@ export class V1AnimatorController {
     }
     else if (why === "undo" || why === "redo" || why === "fps") return; // (Nov 2, Arthur: Undo / Redo are silent)
     else if (!this.state.lines.some((line) => line.kind === "result" && line.version === n)) this.push(resultLineFor(version, earlier));
+  }
+
+  // ---- (Arthur + dad, Nov 27) FIX: the person's own free fix of the pictures (the Fix tool, V1FixTool.tsx). It works on the version that
+  // is on the canvas, as the animator drew it; a saved fix comes back as a new version and is put on the canvas like an Undo / Redo.
+  // No AI, no credits: nothing here asks Sonnet or H3 anything.
+  /** Can the Fix tool work right now? (an animation is on the canvas and nothing is being made or placed) */
+  canFix(): boolean {
+    const snapshot = this.state.snapshot, n = snapshot?.current ?? 0;
+    return !this.disposed && !this.state.busy && Boolean(this.state.animationId) && n > 0 && this.state.placedVersion === n && versionByN(snapshot, n)?.status === "done";
+  }
+  /** A plain line in the chat (kept for the panel: why a fix could not be made). */
+  fixNote(text: string) { if (!this.disposed) this.push({ kind: "note", text }); }
+  /** The pictures of the version on the canvas: the kept ones, else each one from the server when it is needed (Dec 3: before, the
+   *  whole version came each time - 600 MB for a coloured clip). null = not now. */
+  async fixPictures(): Promise<{ version: number; pictures: V1VersionPictures } | null> {
+    if (!this.canFix()) return null;
+    const n = this.state.snapshot!.current, animationId = this.state.animationId!;
+    const kept = this.pictures.get(n);
+    if (kept) return { version: n, pictures: kept };
+    const ask = async (at: number) => {
+      try { const { ok, body } = await this.call("GET", undefined, { projectId: this.deps.projectId, animationId, of: String(n), picture: String(at) }); return ok && isObject(body) && isObject(body.one) ? body.one : null; } catch { return null; }
+    };
+    const about = await ask(-1), total = Number(about?.total), fps = Number(about?.fps), stage = about?.stage;
+    if (this.disposed || !(total > 0) || !(fps > 0)) return null;
+    // (a picture once read is remembered here: his next strokes are added to this very version on the server, and every change is told
+    // from the picture as it was before them. A frame he changes was always read first.)
+    const pictures = new Array<string | null>(total);
+    const load = async (at: number) => {
+      const one = at in pictures ? null : await ask(at);
+      if (!(at in pictures) && typeof one?.picture === "string") pictures[at] = one.picture;
+      return pictures[at] ?? null;
+    };
+    return { version: n, pictures: { fps, stage: Array.isArray(stage) && stage.length === 2 ? [Number(stage[0]) || 1920, Number(stage[1]) || 1080] : [1920, 1080], pictures, load } };
+  }
+  /** (Arthur + dad, Nov 28: the human manual editor) Keep his own fixes (v1FixVersion.ts V1FixOp[]) in the AI's version, so the AI goes
+   *  on from them. quiet = his strokes are already on the canvas: nothing is re-placed and nothing looks busy, the AI just knows the
+   *  frames now. Not quiet (the same fix put on more frames): the pictures come back and are put on the canvas, like an Undo / Redo.
+   *  null = kept; else the plain words why not (nothing changed). */
+  /** (Nov 28 18:40) Where the thing of his fix is on the pictures from..to: [picture, dx, dy] each, found by how the pictures look
+   *  (no AI, nothing is changed, free). For the blue box: put there for him, corrected by him. A string = the plain words why not. */
+  async findPlaces(version: number, fixes: readonly unknown[], span: { from: number; to: number }, start?: { picture: number; dx: number; dy: number }): Promise<{ places: number[][]; lost: number; previews?: Record<number, { x: number; y: number; w: number; h: number; bits: string }> } | string> {
+    if (!this.canFix() || this.state.snapshot!.current !== version) return "The animation changed meanwhile. Please do it again.";
+    try {
+      const { ok, body } = await this.call("POST", { action: "fix", projectId: this.deps.projectId, animationId: this.state.animationId, version, fixes, sameOn: { from: span.from, to: span.to, follow: true, dry: true, ...(start ? { start } : {}) } });
+      if (!ok || !isObject(body) || !Array.isArray(body.places)) return errorWords(body, "I couldn't look for it just now. Place the box yourself, or try again.");
+      const places = (body.places as unknown[]).filter((p): p is number[] => Array.isArray(p) && p.length >= 3 && p.every((v) => typeof v === "number" && Number.isFinite(v)));
+      const previews = isObject(body.previews) ? (body.previews as Record<number, { x: number; y: number; w: number; h: number; bits: string }>) : undefined;
+      return { places, lost: typeof body.lost === "number" ? body.lost : 0, ...(previews ? { previews } : {}) };
+    } catch { return "I couldn't connect. Place the box yourself, or try again."; }
+  }
+  /** (Nov 28) after a followed fix: on how many of the chosen pictures the thing could not be seen (those stay as they were) */
+  lastFixLost = 0;
+  /** ... and on how many a covered-up thing was not found (his own patch was put there instead) */
+  lastFixMissed = 0;
+  async keepFix(version: number, fixes: readonly unknown[], quiet: boolean, sameOn?: { from: number; to: number; moves?: number[][]; skip?: number[]; follow?: boolean; ownFrom?: number; ownClean?: boolean }): Promise<string | null> {
+    if (!this.canFix() || this.state.snapshot!.current !== version) return "The animation changed meanwhile. Please do it again.";
+    if (!quiet) this.set({ busy: "placing", activity: "Putting your fix on the frames", byFix: true });
+    try {
+      const { ok, status, body } = await this.call("POST", { action: "fix", projectId: this.deps.projectId, animationId: this.state.animationId, version, fixes, ...(quiet ? { quiet: true } : {}), ...(sameOn ? { sameOn } : {}) });
+      const snapshot = ok ? readV1Snapshot(body) : null;
+      if (!snapshot) { console.warn("[fix] not kept:", status, isObject(body) ? body.error ?? body : body);   // (the real reason, for whoever has the console open)
+        if (!quiet) this.idle(); return errorWords(body, "That didn't work, so nothing changed. Please try again."); }
+      this.lastFixLost = isObject(body) && typeof body.lost === "number" ? body.lost : 0;
+      this.lastFixMissed = isObject(body) && typeof body.missed === "number" ? body.missed : 0;
+      this.adopt(snapshot);
+      this.settled.add(snapshot.current);
+      // (the canvas already shows it: his own strokes. The pictures kept here of that version are from before these strokes: let go)
+      // (Nov 28: and the canvas now holds THIS version - noted like a placement, so the next save says so. Without it the note of
+      // the saved project named the version before his fix, and an Undo followed by leaving at once opened with the fix still drawn.)
+      if (quiet) { this.pictures.delete(snapshot.current); this.placedHere = { n: snapshot.current, at: this.clock() }; this.set({ placedVersion: snapshot.current }); }
+      else await this.putOnCanvas(snapshot.current, "fps", body);   // (silent, like Undo / Redo)
+      return null;
+    } catch {
+      if (!quiet) this.idle();
+      return "I couldn't connect, so nothing changed. Please try again.";
+    }
   }
 
   // The silent retry (never a button): places the waiting version as soon as the canvas is free. Busy with something else
@@ -961,15 +1060,18 @@ export class V1AnimatorController {
     }
   }
 
-  async step(action: "undo" | "redo") {
+  /** (Dec 2, found by testing in Chrome) onCanvas = the app's own Undo / Redo already put the canvas back: only the version goes along.
+   *  Putting the pictures on the canvas again made a NEW undo step each time, so pressing the arrow went round and round for ever. */
+  async step(action: "undo" | "redo", onCanvas = false) {
     const { canUndo, canRedo } = undoRedoState(this.state.snapshot);
-    if (this.state.busy || !this.state.animationId || (action === "undo" ? !canUndo : !canRedo)) return;
+    if (this.state.busy || !this.state.animationId || (action === "undo" ? !canUndo : !canRedo)) { console.debug("[undo] not now", { busy: this.state.busy, canUndo, canRedo, current: this.state.snapshot?.current }); return; }
     this.set({ busy: "switching" });
     try {
-      const { ok, body } = await this.call("POST", { action, projectId: this.deps.projectId, animationId: this.state.animationId });
+      const { ok, body } = await this.call("POST", { action, projectId: this.deps.projectId, animationId: this.state.animationId, ...(onCanvas ? { layers: false } : {}) });
       const snapshot = ok ? readV1Snapshot(body) : null;
       if (!snapshot) { this.idle(); this.push({ kind: "ai", tone: "error", text: errorWords(body, action === "undo" ? "Undo didn't work, so the canvas didn't change." : "Redo didn't work, so the canvas didn't change.") }); return; }
       this.adopt(snapshot);
+      if (onCanvas) { this.settled.add(snapshot.current); this.placedHere = { n: snapshot.current, at: this.clock() }; this.idle(); this.set({ placedVersion: snapshot.current, pendingPlace: null }); return; }
       await this.putOnCanvas(snapshot.current, action, body);
     } catch {
       this.idle();

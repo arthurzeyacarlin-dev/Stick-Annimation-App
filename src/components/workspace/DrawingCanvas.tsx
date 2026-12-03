@@ -1802,6 +1802,37 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const backgroundCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const onionCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  // (Nov 29, Arthur: "for the pencil, eraser... a circle showing the size of that pencil point... How big are you drawing?") THE SIZE
+  // CIRCLE: with the Pencil (every brush) and the Eraser the pointer is a circle exactly as wide as the line it makes, at the zoom he
+  // is at, with a small blue dot in the middle. Tools with no size keep the little plus. Look only: nothing about drawing changes.
+  const sizeRingTool = activeTool === "Brush" || activeTool === "Eraser";
+  const sizeRingSize = activeTool === "Eraser" ? eraserSize : brushSize;
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !sizeRingTool || isTimelinePlaying || typeof document === "undefined") return;
+    const ring = document.createElement("div");
+    ring.setAttribute("data-size-ring", "");
+    ring.setAttribute("aria-hidden", "true");
+    Object.assign(ring.style, { position: "fixed", left: "0px", top: "0px", width: "8px", height: "8px", transform: "translate(-50%, -50%)", borderRadius: "50%", boxSizing: "border-box", border: "1px solid rgba(255, 255, 255, .95)", boxShadow: "0 0 0 1px rgba(0, 0, 0, .55), inset 0 0 0 1px rgba(0, 0, 0, .35)", pointerEvents: "none", zIndex: "40", display: "none" });
+    const dot = document.createElement("div");
+    Object.assign(dot.style, { position: "absolute", left: "50%", top: "50%", width: "3px", height: "3px", margin: "-1.5px 0 0 -1.5px", borderRadius: "50%", background: "#0066ff", boxShadow: "0 0 0 1px #fff" });
+    ring.appendChild(dot);
+    document.body.appendChild(ring);
+    const show = (event: PointerEvent) => {
+      if (event.pointerType === "touch") { ring.style.display = "none"; return; }   // (a finger covers it: nothing to show)
+      const viewport = getAuthoringSurfaceViewport(canvas), rect = canvas.getBoundingClientRect();
+      const perUnit = viewport && viewport.worldWidth > 0 ? rect.width / viewport.worldWidth : 1;
+      const across = Math.max(5, sizeRingSize * perUnit);
+      ring.style.width = `${across}px`; ring.style.height = `${across}px`;
+      ring.style.left = `${event.clientX}px`; ring.style.top = `${event.clientY}px`;
+      ring.style.display = "block";
+    };
+    const hide = () => { ring.style.display = "none"; };
+    canvas.addEventListener("pointermove", show);
+    canvas.addEventListener("pointerdown", show);
+    canvas.addEventListener("pointerleave", hide);
+    return () => { canvas.removeEventListener("pointermove", show); canvas.removeEventListener("pointerdown", show); canvas.removeEventListener("pointerleave", hide); ring.remove(); };
+  }, [sizeRingTool, sizeRingSize, isTimelinePlaying]);
   const textCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const foregroundCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lassoOverlayRef = useRef<HTMLCanvasElement | null>(null);
@@ -8001,7 +8032,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
       queueNeighbor(currentX, currentY - 1);
     }
 
-    if (leakedToWorldEdge) return; // nothing was drawn yet: the canvas still shows the untouched picture
+    if (leakedToWorldEdge) {
+      // (Nov 29) the stuck watcher hears it: a Fill that did nothing because the outline has a gap (stuckWatch.ts). Changes nothing.
+      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("diamond:fill-leaked"));
+      return; // nothing was drawn yet: the canvas still shows the untouched picture
+    }
 
     // SPEC-0020 Phase 4 (Arthur: "no little white gaps"): paint the fill UNDER the soft, see-through edge of
     // the outline (2 pixels deep). The outline keeps its look; the light ring between fill and outline is gone.
@@ -11113,7 +11148,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         {assetImportBusy ? "Checking Images" : "Import Images"}
       </button>}
       {importedAssets.length === 0 ? (
-        <PanelHero icon="assets" title="Assets" text="Bring in your own pictures and use them in any frame.">
+        <PanelHero icon="assets" title="Assets" text="Bring in your own pictures and drag them onto any frame. With Multi-Frame on, one drop goes on every frame you choose. On an AI animation it moves with the drawing by itself.">
           <button type="button" className="drawing-hero-button" data-hover="bright" onClick={() => assetInputRef.current?.click()} disabled={assetImportBusy}>
             {assetImportBusy ? "Checking Images" : "Import Images"}
           </button>
@@ -11121,6 +11156,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         </PanelHero>
       ) : (
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, alignContent: "start" }}>
+          <small data-assets-hint="" style={{ gridColumn: "1 / -1", color: "var(--da-muted, #b4b4bd)", fontSize: 12, lineHeight: 1.45, padding: "0 2px 2px" }}>Drag a picture onto a frame, then press <b style={{ color: "var(--da-text, #f5f5f6)" }}>Commit Placement</b>. With <b style={{ color: "var(--da-link, #4d94ff)" }}>Multi-Frame</b> on, it goes on every frame you choose. On an AI animation it moves with the drawing by itself.</small>
           {importedAssets.map((asset) => (
             <div
               key={asset.id}
@@ -11217,9 +11253,11 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     <div style={{ display: "flex", flexDirection: "column", gap: 8, minHeight: 0, height: "100%" }}>
       {librarySymbols.length > 0 && <PanelTitle title="Library" meta={`${librarySymbols.length} ${librarySymbols.length === 1 ? "symbol" : "symbols"}`} />}
       {librarySymbols.length === 0 ? (
-        <PanelHero icon="library" title="Library" text="Your reusable symbols live here. Select a drawing with Select or Lasso, then choose Convert to Symbol in Properties." />
+        <PanelHero icon="library" title="Library" text="Things you use again. Lasso a drawing, then press Convert to Symbol in Properties. Drag it onto any frame: with Multi-Frame on, it goes on every frame you choose. On an AI animation it moves with the drawing by itself." />
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+          {/* (Arthur, Nov 28: "the library ... all of them need to be used for something") what it is FOR, always said */}
+          <small data-library-hint="" style={{ color: "var(--da-muted, #b4b4bd)", fontSize: 12, lineHeight: 1.45, padding: "0 2px 4px" }}>Drag one onto a frame, then press <b style={{ color: "var(--da-text, #f5f5f6)" }}>Commit Placement</b>. With <b style={{ color: "var(--da-link, #4d94ff)" }}>Multi-Frame</b> on, it goes on every frame you choose. On an AI animation it moves with the drawing by itself.</small>
           {librarySymbols.map((item) => (
             <div
               key={item.id}
@@ -11634,7 +11672,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                   activeTool === "Fill" || isTimelinePlaying
                     ? "auto"
                     : "none",
-                cursor:
+                cursor: sizeRingTool && !isTimelinePlaying ? "none" :
                   activeTool === "Brush" ||
                   activeTool === "Eraser" ||
                   activeTool === "Fill" ||

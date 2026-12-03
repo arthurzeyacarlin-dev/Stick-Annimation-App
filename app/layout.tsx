@@ -16,6 +16,7 @@ import { ChunkReloadGuard } from "@/src/components/chrome/ChunkReloadGuard";
 import { PageLoadingMark } from "@/src/components/chrome/PageLoadingMark";
 import { ChoicePills } from "@/src/components/chrome/ChoicePills";
 import { LearnMode } from "@/src/components/learn/LearnMode";
+import { QuickTip } from "@/src/components/learn/QuickTip";
 import { IconNames } from "@/src/components/chrome/IconNames";
 import { DEVICE_MODE_SCRIPT } from "@/src/components/phone/deviceMode";
 import { PhoneTabBar } from "@/src/components/phone/PhoneTabBar";
@@ -90,6 +91,7 @@ export default async function RootLayout({
             {/* The guided tour (it was left out by the redesign; Arthur 2026-10-26 put it back). */}
             <IconNames />
             {inApp && <LearnMode />}
+            {inApp && <QuickTip />}
             {inApp && <PhoneTabBar />}
             {/* SPEC-0027: the help bubble (AI Help first, then "Talk to a person") on every signed-in page. */}
             {inApp && <HelpBubble />}

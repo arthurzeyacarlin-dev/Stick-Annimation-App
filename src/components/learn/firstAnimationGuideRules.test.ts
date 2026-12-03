@@ -12,23 +12,24 @@ test("shows once: only when the account hasn't seen it, within the first 3 anima
   assert.equal(shouldShowGuide({ landedCount: 1, seen: true, tourRunning: false }), false, "seen on any device = never again");
   assert.equal(shouldShowGuide({ landedCount: 1, seen: false, tourRunning: true }), false);
   assert.equal(shouldShowGuide({ landedCount: 0, seen: false, tourRunning: false }), false);
-  assert.equal(isGuideSeen({ schema: "first-animation-guide/v1", seenAt: "2026-11-26T15:00:00Z" }), true);
+  assert.equal(isGuideSeen({ schema: "first-animation-guide/v2", seenAt: "2026-11-27T15:00:00Z" }), true);
+  assert.equal(isGuideSeen({ schema: "first-animation-guide/v1", seenAt: "2026-11-26T15:00:00Z" }), false, "seen only the old guide (Eraser on the AI layer) = sees the Fix frames one once");
   assert.equal(isGuideSeen(null), false);
   assert.equal(isGuideSeen({ seen: true }), false);
 });
 
-test("the 3 steps say what dad asked, point at the real controls, and never name a credit number", () => {
-  assert.deepEqual(GUIDE_STEPS.map((s) => [s.title, s.targets.join("+")]), [["Watch it", "play"], ["Change it or make it longer", "ai"], ["Small fixes are free", "timeline+eraser"]]);
+test("the 4 steps say what dad asked, point at the real controls, and never name a credit number", () => {
+  assert.deepEqual(GUIDE_STEPS.map((s) => [s.title, s.targets.join("+")]), [["Watch it", "play"], ["Change it or make it longer", "ai"], ["Change it by hand, on many frames at once", "fix"], ["You and the AI work on the same animation", ""]]);
   const all = GUIDE_STEPS.flatMap((s) => [s.text.computer, s.text.phone]);
   for (const text of all) assert.doesNotMatch(text, /\d+\s*credit|\$\d|cents?\b/i, "no fixed price (the prices are being changed)");
   assert.match(GUIDE_STEPS[1].text.computer, /No need to select frames/);
   assert.match(GUIDE_STEPS[1].text.computer, /price before anything is animated/);
   assert.match(GUIDE_STEPS[1].text.computer, /then he bows/);
-  // dad, 15:01: a small fix by hand is free (the real tool names), the AI is for bigger changes
-  assert.match(GUIDE_STEPS[2].text.computer, /Eraser or Pencil: it's free/);
-  assert.match(GUIDE_STEPS[2].text.computer, /Click that frame on the timeline/);
-  assert.match(GUIDE_STEPS[2].text.phone, /Tap that frame on the timeline/);
-  assert.match(GUIDE_STEPS[2].text.computer, /bigger changes/);
+  // (Nov 28, the human manual editor) a drawn-wrong thing = the Fix button on the picture; the app then guides step by step; the AI keeps it
+  // (Nov 28: the tool is Multi-Frame, and the guide says it out loud: you and the AI work on the same animation)
+  for (const x of [GUIDE_STEPS[2].text.computer, GUIDE_STEPS[2].text.phone]) { assert.match(x, /paint over a thing to give it a new colour, rub a thing out to take it away, or draw something new/); assert.match(x, /understands what you mean/); assert.match(x, /Turn on Multi-Frame/); assert.match(x, /Free\.$/); }
+  for (const x of [GUIDE_STEPS[3].text.computer, GUIDE_STEPS[3].text.phone]) { assert.match(x, /^You never have to choose\./); assert.match(x, /always carries on from the frames you changed/); }
+  assert.match(GUIDE_STEPS[3].text.computer, /Tell the AI/);
   // phones say "tap", computers say "press" / "click"
   for (const s of GUIDE_STEPS) assert.doesNotMatch(s.text.phone, /\b(click|press)\b/i);
   assert.match(GUIDE_STEPS[0].text.computer, /Press play/);

@@ -8,10 +8,10 @@ import { DiamondAssistantScreen } from "@/src/components/assistant/DiamondAssist
 import { CloseButton } from "@/src/components/ui/CloseButton";
 import { bitmapCenterOffset, samePixelSpace, STAGE_PIXEL_SPACE } from "@/src/lib/animation/unifiedStageGeometry";
 import { buildScene as buildAnimatorScene, type Scene as AnimatorScene } from "@/src/lib/animator/engine";
-import { enginePrebuiltEffectLayers, enginePrebuiltFigureLayers, enginePrebuiltFrames, rasterizeEnginePictures } from "@/src/lib/ai/engineBlocks/engineBlockScene";
+import { enginePrebuiltEffectLayers, enginePrebuiltFigureLayers, enginePrebuiltFrames, makeEnginePictureAhead, rasterizeEnginePictures } from "@/src/lib/ai/engineBlocks/engineBlockScene";
 import { knownRasterCropDigest, rasterCropBitmap, rasterCropOf, readRasterCrop, rememberRasterCropDigest, stablePaintedBounds, type RasterCrop } from "@/src/lib/animation/rasterCropV1";
 import { arePixelsLost, framePixels, isFramePicturePacked, isPixelDataSettled, knownSamePixels, packPixelData, rememberSamePixels } from "@/src/lib/animation/framePictureStore";
-import { captureRasterReferencePatch, compactOrigin, copyRasterReferenceSize, getRasterReferenceSize, mergeRasterReferencePatch, paintedBounds, rasterBoxInSpace, rasterInSpace, resolveRasterReferenceSize } from "@/src/lib/animation/compactRasterBitmap";
+import { captureRasterReferencePatch, compactOrigin, copyRasterReferenceSize, getRasterReferenceSize, mergeRasterReferencePatch, paintedBounds, rasterBoxInSpace, rasterInSpace, resolveRasterReferenceSize, setRasterReferenceSize } from "@/src/lib/animation/compactRasterBitmap";
 import {
   authoringSurfaceWorldTransform,
   getAuthoringSurfaceViewport,
@@ -46,6 +46,7 @@ import { DrawingTimelineRow } from "./DrawingTimelineRow";
 import type { TimelineFrame, TimelineFrameCellType, TimelineFrameKind, TimelineLayer } from "./DrawingTimelineRow";
 import { DrawingTopBar } from "./DrawingTopBar";
 import { AiAnimatorDock, AiTopBarSlot, LANDED_EVENT, useAiLayout } from "./ai/aiDock";
+import { BACKGROUND_LAYER_NAME, aiLayerForBackground, cutCopy, placeMask, stillBackground, subscribeAiLayerForBackground } from "@/src/lib/background/h3Background";
 import { aiProjectName, isUnnamedProject } from "./ai/aiProjectName";
 import {
   advancePlaybackAccumulator,
@@ -129,6 +130,7 @@ import {
   type ManualEditorCommandId,
 } from "@/src/lib/animation/editorCommands/manualCapabilityRegistry";
 import { validateRasterGestureCommand, type RasterGestureCommandV2 } from "@/src/lib/animation/editorCommands/rasterGesture";
+import { noteEditorAction } from "@/src/lib/learn/stuckWatch";
 import {
   attachBitmapPaintCoverage,
   copyBitmapPaintCoverage,
@@ -674,6 +676,49 @@ const rememberBitmapCanvas = (bitmap: ImageData, canvas: HTMLCanvasElement) => {
   }
 };
 const bitmapStoredPreviewUrlCache = new WeakMap<ImageData, string | null>();
+// ---- (Nov 29 16:05, Arthur: "H3 makes backgrounds... it needs to be on its separate layer... the AI animator stays 100% unchanged")
+// While the project has a "Background" layer made from the AI's frames (h3Background.ts), each picture of the AI's layer is DRAWN with
+// the pixels that are that still place left see-through, so the Background layer shows there. The pictures themselves are never
+// changed - not a byte (they stay packed and shared, and they are what the AI Animator reads): only how they are drawn.
+const cutPictures = new WeakSet<ImageData>();            // the AI pictures drawn this way right now
+const cutOn = { value: false };                          // (the project has such a Background layer)
+const stillOf = new WeakMap<ImageData, { still: Uint8ClampedArray; at: { width: number; height: number; left: number; top: number } }>();   // each AI picture -> the still place of its camera shot, and where the picture sits on it
+const cutMasks = new WeakMap<ImageData, Uint8Array>();
+const cutMaskOf = (bitmap: ImageData): Uint8Array | null => {
+  const known = cutMasks.get(bitmap); if (known) return known;
+  const one = stillOf.get(bitmap), usable = getUsableBitmap(bitmap); if (!one || !usable) return null;
+  try { const bits = placeMask(usable, one.still, one.at); cutMasks.set(bitmap, bits); return bits; } catch { return null; }
+};
+// (Dec 3) pictures packed the moment they were put on the canvas: their fingerprint for saving is made afterwards (packPicturesOffCanvas)
+const digestLater = new WeakSet<ImageData>();
+// how a picture looks in a few points (48 x 27), for finding camera cuts: taken once - reading all 208 pictures again after every edit froze the page 4 s
+const LOOK_X = 48, LOOK_Y = 27, cameraLooks = new WeakMap<ImageData, Uint8Array>();
+const cameraLookOf = (bitmap: ImageData, pixels?: Uint8ClampedArray): Uint8Array | null => {
+  const known = cameraLooks.get(bitmap); if (known) return known;
+  const d = pixels ?? getUsableBitmap(bitmap)?.data; if (!d) return null;
+  const look = new Uint8Array(LOOK_X * LOOK_Y);
+  for (let gy = 0; gy < LOOK_Y; gy += 1) for (let gx = 0; gx < LOOK_X; gx += 1) {
+    const x = Math.floor(((gx + 0.5) / LOOK_X) * bitmap.width), y = Math.floor(((gy + 0.5) / LOOK_Y) * bitmap.height), i = (y * bitmap.width + x) * 4, a = d[i + 3] / 255;
+    look[gy * LOOK_X + gx] = Math.round(((d[i] + d[i + 1] + d[i + 2]) / 3) * a + 255 * (1 - a));
+  }
+  if (getRasterReferenceSize(bitmap)) cameraLooks.set(bitmap, look);   // (only a picture that is never changed in place)
+  return look;
+};
+const packNewPicture = (bitmap: ImageData) => {
+  if (!getRasterReferenceSize(bitmap)) return;
+  inkCache.set(bitmap, stablePaintedBounds(bitmap.data, bitmap.width, bitmap.height) !== null);
+  cameraLookOf(bitmap, bitmap.data);
+  digestLater.add(bitmap);
+  packPixelData(bitmap.data);
+};
+// (the AI frame he is ON is drawn by the canvas itself from its own pixels: a white page right under it keeps it looking exactly as
+// it always did - the Background layer is seen on every other frame, while playing, and when another layer is picked)
+let whitePageCache: ImageData | null = null;
+const whitePageFor = (width: number, height: number): ImageData | null => {
+  if (whitePageCache && whitePageCache.width === width && whitePageCache.height === height) return whitePageCache;
+  try { const page = new ImageData(width, height); page.data.fill(255); whitePageCache = page; return page; } catch { return null; }
+};
+const isAiLayerName = (name: string) => name.startsWith("AI:");
 
 const invalidateBitmapRenderCaches = (bitmap: ImageData | null) => {
   if (!bitmap) {
@@ -811,6 +856,7 @@ const isBitmapEmpty = (bitmap: ImageData | null) => {
   if (!bitmap) {
     return true;
   }
+  if (isFramePicturePacked(bitmap) && inkCache.get(bitmap)) return false;   // (a packed picture never changes: it is known to have ink)
 
   const data = framePixels(bitmap).data;
   for (let index = 3; index < data.length; index += 4) {
@@ -992,7 +1038,9 @@ const adoptSnapshot = (
   snapshot?: TimelineFrameSnapshot | WorkspaceTimelineFrame | null,
   options?: { isolateBitmap?: boolean },
 ): TimelineFrameSnapshot => {
-  const materializedBitmap = materializeSnapshotBitmap(snapshot, null);
+  // (Dec 3) a packed picture stays the packed picture: taking its unpacked stand-in here put every frame of a big clip back raw (1.7 GB)
+  const packedBitmap = !options?.isolateBitmap && !hasSnapshotDirtyPatch(snapshot) && snapshot?.bitmap && isFramePicturePacked(snapshot.bitmap) ? snapshot.bitmap : null;
+  const materializedBitmap = packedBitmap ?? materializeSnapshotBitmap(snapshot, null);
   const bitmap = options?.isolateBitmap ? cloneBitmap(materializedBitmap) : materializedBitmap;
 
   if (isBitmapEmpty(bitmap)) {
@@ -2043,7 +2091,9 @@ const createBitmapCanvas = (bitmap: ImageData) => {
   if (!ctx) return null;
 
   try {
-    ctx.putImageData(usableBitmap, 0, 0);
+    // (the AI's picture over its Background layer: the still place see-through - see cutPictures)
+    const bits = cutPictures.has(bitmap) ? cutMaskOf(bitmap) : null;
+    ctx.putImageData(bits ? new ImageData(cutCopy(usableBitmap, bits) as Uint8ClampedArray<ArrayBuffer>, usableBitmap.width, usableBitmap.height) : usableBitmap, 0, 0);
   } catch {
     return null;
   }
@@ -2355,12 +2405,13 @@ const packPicturesOffCanvasNow = async (getSources: () => OffCanvasPictureSource
     let moreLeft = false;
     // false = this slice's time is up
     const pack = (data: Uint8ClampedArray, picture: ImageData | null = null) => {
-      if (atPlayhead.has(data.buffer) || isPixelDataSettled(data)) return true;
+      if (atPlayhead.has(data.buffer) || (isPixelDataSettled(data) && !(picture && digestLater.has(picture)))) return true;
       if (performance.now() - sliceStart >= PACK_SLICE_MS) { moreLeft = true; return false; }
       // (what a save asks of a picture - its painted box and the fingerprint of that box - is found now, while the pixels are
       // at hand: the save then reads no packed picture. Measured when each had to be unpacked for it: 777 ms in one block for
       // the boxes and 1,335 ms in one block for the fingerprints, 258 pictures.)
       if (picture) {
+        digestLater.delete(picture);
         const bounds = stablePaintedBounds(data, picture.width, picture.height);
         if (bounds) rememberCropDigestSoon({ source: data, sourceWidth: picture.width, ...bounds });
       }
@@ -4047,6 +4098,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
   const historyEntriesRef = useRef<DrawingWorkspaceHistoryEntry[]>([]);
   const currentHistoryIndexRef = useRef(-1);
   const isApplyingHistoryRef = useRef(false);
+
   const localDrawingHistoryRef = useRef<Map<string, LocalDrawingHistoryStack>>(new Map());
   const copiedTimelineFrameRef = useRef<CopiedTimelineFrame | null>(null);
   const drawingSelectionCopiedRef = useRef<"pixels" | "duplicate" | null>(null);
@@ -4390,6 +4442,8 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
       currentHistoryIndexRef.current = currentHistoryIndex + 1;
       trimGlobalHistoryEntriesToLimit();
       syncHistoryAvailability();
+      // (Nov 27) a drawing change was just kept: the AI panel may look at it (V1FixBar.tsx). Says nothing else; changes nothing here.
+      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("diamond:drawing-committed"));
       return currentHistoryIndexRef.current;
     },
     [initializeHistoryTimeline, syncHistoryAvailability, trimGlobalHistoryEntriesToLimit],
@@ -5302,6 +5356,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
         .map(otherLayerResolution)
         .reverse()
         .filter((resolution): resolution is PausedLayerResolution => resolution !== null);
+      if (activeBitmap && cutOn.value && (activeLayerForRender.id === aiLayerForBackground() || isAiLayerName(activeLayerForRender.name))) { const page = whitePageFor(activeBitmap.width, activeBitmap.height); if (page) belowLayers.push({ bitmap: page, textObjects: [], symbolInstances: undefined }); }
       renderPausedLayersToTargetCanvas(getBackgroundCanvas(), belowLayers);
       renderPausedLayersToTargetCanvas(getForegroundCanvas(), aboveLayers);
       const alreadyPresented = debugCaller === "useEffect:paused-render-sync" && drawingCanvasRef.current?.takePresentedRasterCommit(activeBitmap);
@@ -7561,6 +7616,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
     if (!drawingCanvasRef.current?.hasPendingAuthoringChanges()) {
       return false;
     }
+    noteEditorAction(reason, currentFrameIndexRef.current, activeLayerIdRef.current);   // (Nov 29) the stuck watcher hears what he did (stuckWatch.ts); it changes nothing here
 
     // Nov 12 (Arthur: "That stroke didn't stick... I can draw whatever I want"): what you see is what gets kept.
     // The exact stroke check only picks the fast path (save just the stroke's tiles). When it disagrees with the
@@ -8363,6 +8419,8 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
       // Document refs are already updated. Waiting for the next paint here
       // silently drops quick repeated Undo clicks.
       isApplyingHistoryRef.current = false;
+      // (Nov 28) the drawing changed (a stroke taken back): the AI panel looks at the frame again (V1FixBar.tsx). Changes nothing here.
+      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("diamond:drawing-committed", { detail: { history: "undo" } }));
     }
   }, [
     applyLocalDrawingHistoryTraversal,
@@ -8409,6 +8467,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
       // Let every intentional Redo click advance one step, even if React has
       // not painted the previous step yet.
       isApplyingHistoryRef.current = false;
+      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("diamond:drawing-committed", { detail: { history: "redo" } }));   // (as in Undo above)
     }
   }, [
     applyLocalDrawingHistoryTraversal,
@@ -9745,7 +9804,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
       // figures' layer, picture for picture. Only a block that has them; every other scene is exactly as before.
       // (wired V1) story-path figures: each figure's own drawn pictures on its own layer ("AI: <title> <figure>")
       const engineFigs = enginePrebuiltFigureLayers(scene);
-      const engineFigRasters = engineFigs ? engineFigs.layers.map((layer) => ({ name: layer.name, pictures: rasterizeEnginePictures(layer.pictures, engineFigs.stage, engineFigs.shift, canvasWidth, canvasHeight, map, engineFigs.inkBox || engineFigs.fitExtra?.whole ? { inkBox: engineFigs.inkBox ?? [0, 0, engineFigs.stage[0], engineFigs.stage[1]], pageLeftPx: (layout.stageDisplayRect.left - layout.worldDisplayRect.left) * pixelsPerCssPixel, pageWidthPx: pageWidth * pixelsPerCssPixel, pageTopPx: (layout.stageDisplayRect.top - layout.worldDisplayRect.top) * pixelsPerCssPixel, pageHeightPx: pageHeight * pixelsPerCssPixel, ...(engineFigs.fitExtra ?? {}) } : null) })) : [];
+      const engineFigRasters = engineFigs ? engineFigs.layers.map((layer) => ({ name: layer.name, pictures: rasterizeEnginePictures(layer.pictures, engineFigs.stage, engineFigs.shift, canvasWidth, canvasHeight, map, engineFigs.inkBox || engineFigs.fitExtra?.whole ? { inkBox: engineFigs.inkBox ?? [0, 0, engineFigs.stage[0], engineFigs.stage[1]], pageLeftPx: (layout.stageDisplayRect.left - layout.worldDisplayRect.left) * pixelsPerCssPixel, pageWidthPx: pageWidth * pixelsPerCssPixel, pageTopPx: (layout.stageDisplayRect.top - layout.worldDisplayRect.top) * pixelsPerCssPixel, pageHeightPx: pageHeight * pixelsPerCssPixel, ...(engineFigs.fitExtra ?? {}) } : null, packNewPicture) })) : [];
       const engineFx = enginePrebuiltEffectLayers(scene);
       const engineFxRasters = engineFx ? (["under", "over"] as const).flatMap((side) => engineFx[side].some(Boolean)
         ? [{ side, pictures: rasterizeEnginePictures(engineFx[side], engineFx.stage, engineFx.shift, canvasWidth, canvasHeight, map) }] : []) : [];
@@ -9980,6 +10039,69 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
     goToFrame: (frameIndex) => switchToFrame(frameIndex),
     // (dad + Arthur, Nov 26) the AI chat's "Take me there": that frame, the Eraser, Onion skin on (the person then fixes it by hand)
     openForHandFix: (frameIndex) => { switchToFrame(frameIndex); activateDrawingTool("Eraser"); setIsOnionEnabled(true); },
+    // (Arthur, Nov 28: Multi-Frame on the person's OWN drawings) a frame's drawing exactly as it is kept. Reads only.
+    // (flush = the strokes just made are kept first, so they count. NEVER while a stroke is being drawn: keeping the frame cancels a
+    // stroke that is under way - so the caller only asks for it once the pointer is up.)
+    ownFrame: (frameIndex, flush = false) => {
+      if (isTimelinePlayingRef.current || isApplyingGeneratedFramesRef.current) return null;
+      const layerId = activeLayerIdRef.current;
+      if (flush && frameIndex === currentFrameIndexRef.current) saveCurrentFrameSnapshot(currentFrameIndexRef.current, layerId, { debugCaller: "multiFrameRead" });
+      const layout = drawingCanvasRef.current?.getPlaybackSurfaceLayout() ?? null, map = enginePageMap();
+      const frames = getLayerById(layersRef.current, layerId)?.timelineFrames ?? [];
+      const start = resolveStateStartIndex(frames, frameIndex), cell = start >= 0 ? frames[start] : null;
+      if (!layout?.drawingCanvasWidth || !layout.drawingCanvasHeight || !map || !cell || cell.cellType === "empty") return null;
+      const bitmap = cell.bitmap ? rasterInSpace(getUsableBitmap(cell.bitmap), STAGE_PIXEL_SPACE) : null;
+      return { key: `${layerId}:${cell.stateId}`, bitmap, canvas: { width: layout.drawingCanvasWidth, height: layout.drawingCanvasHeight }, map, frames: frames.length, moving: cell.cellType === "tween" || Boolean(cell.motionTween) || Boolean(resolveTweenSpan(frames, start)) };
+    },
+    // ... and the write: each drawing once, through the same function a stroke is kept with (updateFrameSnapshot), one Undo step.
+    writeOwnFrames: (targets, skipKey, make) => {
+      if (isTimelinePlayingRef.current || isApplyingGeneratedFramesRef.current || isApplyingHistoryRef.current || !targets.length) return 0;
+      const layerId = activeLayerIdRef.current;
+      saveCurrentFrameSnapshot(currentFrameIndexRef.current, layerId, { debugCaller: "multiFrameWrite" });
+      const done = new Set<number>();
+      let changed = 0;
+      for (const frameIndex of targets) {
+        const frames = getLayerById(layersRef.current, layerId)?.timelineFrames ?? [];
+        const start = resolveStateStartIndex(frames, frameIndex), cell = start >= 0 ? frames[start] : null;
+        if (!cell || done.has(start) || !canPersistFrameSnapshot(frames, frameIndex)) continue;
+        done.add(start);
+        if (`${layerId}:${cell.stateId}` === skipKey || cell.cellType === "tween" || cell.motionTween || resolveTweenSpan(frames, start)) continue;
+        const current = cell.bitmap ? rasterInSpace(getUsableBitmap(cell.bitmap), STAGE_PIXEL_SPACE) : null;
+        const next = make(frameIndex, current);
+        if (!next) continue;
+        setRasterReferenceSize(next, STAGE_PIXEL_SPACE);
+        if (!changed) recordUndoSnapshot();
+        updateFrameSnapshot(frameIndex, { bitmap: next, previewUrl: null }, layerId, { assumeBitmapChanged: true, deferHistory: true });
+        changed += 1;
+      }
+      if (changed) {
+        drawingCanvasRef.current?.clearTransientEditingState();
+        commitCurrentHistoryState({ assumeChanged: true });
+        setSaveState("unsaved");
+        const layersNow = layersRef.current, frameNow = currentFrameIndexRef.current, activeNow = activeLayerIdRef.current;
+        window.requestAnimationFrame(() => { renderWorkspaceCanvases(layersNow, frameNow, { activeLayerId: activeNow, debugCaller: "multi-frame:write" }); });
+      }
+      return changed;
+    },
+    undoOnce: () => { handleUndo(); },
+    // (Arthur, Nov 28 19:04: "make the multi-frame tool work if I'm starting from scratch... make the animation longer myself")
+    // n empty frames at the END of the layer he is on: the timeline's own "insert blank keyframe" (addTimelineFrame), n times. He
+    // stays on the frame he is on. Nothing new happens to a project that the timeline could not already do.
+    addOwnFrames: (n, afterFrames = 0) => {
+      if (isTimelinePlayingRef.current || isApplyingGeneratedFramesRef.current || isApplyingHistoryRef.current) return 0;
+      const layerId = activeLayerIdRef.current, back = currentFrameIndexRef.current, count = () => getLayerById(layersRef.current, layerId)?.timelineFrames.length ?? 0;
+      let added = 0;
+      // (afterFrames: the layer is first made that long - empty frames - so the new ones come AFTER an AI animation of that length)
+      const pad = Math.max(0, Math.min(2000, Math.round(afterFrames)) - count());
+      for (let k = 0, want = pad + Math.max(0, Math.min(96, Math.round(n))); k < want; k += 1) {
+        const before = count(); if (!before) break;
+        addTimelineFrame(layerId, "keyframe", before - 1, { blank: true });
+        if (count() <= before) break;
+        added += 1;
+      }
+      if (added) switchToFrame(back);
+      return added;
+    },
     // (the same clamp as the timeline's fps box)
     setFps: (nextFps) => setTimelineFps(Math.max(1, Math.min(60, Math.round(nextFps)))),
     // (V1 AI Animator, Nov 2: a finished animation never interrupts the user — playing is paused for the placement, then resumed)
@@ -10000,7 +10122,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
       if (!layout?.drawingCanvasWidth || !layout.drawingCanvasHeight || !map) return null;
       const frameIndex = currentFrameIndexRef.current;
       const bitmaps: ImageData[] = [];
-      for (const layer of v1UserLayers(layersRef.current, skip)) {
+      for (const layer of v1UserLayers(layersRef.current.filter((one) => one.name !== BACKGROUND_LAYER_NAME), skip)) {
         const frames = layer.timelineFrames;
         let owner = frameIndex;
         while (owner > 0 && frames[owner] && frames[owner].cellType === "hold" && frames[owner - 1]?.cellType !== "empty" && frames[owner - 1]?.stateId === frames[owner].stateId) owner -= 1;
@@ -10016,7 +10138,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
       saveCurrentFrameSnapshot(currentFrameIndexRef.current, activeLayerIdRef.current, { debugCaller: "engineUserSheet" });
       const layout = drawingCanvasRef.current?.getPlaybackSurfaceLayout() ?? null, map = enginePageMap();
       if (!layout?.drawingCanvasWidth || !layout.drawingCanvasHeight || !map) return null;
-      const users = v1UserLayers(layersRef.current, skip);
+      const users = v1UserLayers(layersRef.current.filter((one) => one.name !== BACKGROUND_LAYER_NAME), skip);
       const ownerOf = (frames: (typeof users)[number]["timelineFrames"], i: number) => {
         let owner = i;
         while (owner > 0 && frames[owner] && frames[owner].cellType === "hold" && frames[owner - 1]?.cellType !== "empty" && frames[owner - 1]?.stateId === frames[owner].stateId) owner -= 1;
@@ -10028,6 +10150,13 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
       if (!picked) return null;
       const frames = picked.map((index) => ({ index, bitmaps: users.map((l) => { const o = ownerOf(l.timelineFrames, index); return o < 0 ? null : rasterInSpace(getUsableBitmap(l.timelineFrames[o].bitmap), STAGE_PIXEL_SPACE); }).filter((b): b is ImageData => Boolean(b)) }));
       return { frames, canvas: { width: layout.drawingCanvasWidth, height: layout.drawingCanvasHeight }, map };
+    },
+    // (the same spot on the canvas as placeAnimatorScene gives the AI's pictures; if it ever were another one, the placing says so)
+    makePicture: (picture, stage) => {
+      const layout = drawingCanvasRef.current?.getPlaybackSurfaceLayout() ?? null, canvasWidth = layout?.drawingCanvasWidth ?? 0, canvasHeight = layout?.drawingCanvasHeight ?? 0, map = enginePageMap();
+      if (!layout || !map || canvasWidth <= 0 || canvasHeight <= 0 || layout.worldDisplayRect.width <= 0 || layout.stageDisplayRect.width <= 0 || layout.stageDisplayRect.height <= 0) return null;
+      const px = canvasWidth / layout.worldDisplayRect.width;
+      return makeEnginePictureAhead(picture, stage, canvasWidth, canvasHeight, map, { whole: true, inkBox: [0, 0, stage[0], stage[1]], pageLeftPx: (layout.stageDisplayRect.left - layout.worldDisplayRect.left) * px, pageWidthPx: layout.stageDisplayRect.width * px, pageTopPx: (layout.stageDisplayRect.top - layout.worldDisplayRect.top) * px, pageHeightPx: layout.stageDisplayRect.height * px }, packNewPicture);
     },
     // (The engine LOOKS at the drawing: a frame's picture on the active layer as page-space ink. A held cell gives the
     // picture it holds; the frame being drawn on is saved first so a fresh stroke counts. Reads only — changes nothing.)
@@ -10056,7 +10185,158 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
       } : undefined;
       try { return bitmapToInk(bitmap, layout.drawingCanvasWidth, layout.drawingCanvasHeight, map, overlay); } catch { return null; }
     },
-  }), [clearAiCanvas, enginePageMap, handlePauseTimeline, handlePlayTimeline, placeAnimatorScene, saveCurrentFrameSnapshot, switchToFrame, symbolImageCache, timelineFps]);
+  }), [addTimelineFrame, clearAiCanvas, commitCurrentHistoryState, enginePageMap, handlePauseTimeline, handlePlayTimeline, handleUndo, placeAnimatorScene, recordUndoSnapshot, renderWorkspaceCanvases, saveCurrentFrameSnapshot, switchToFrame, symbolImageCache, timelineFps, updateFrameSnapshot]);
+
+  // ---- (Nov 29 16:05, Arthur) H3'S BACKGROUND ON ITS OWN LAYER. When the AI's animation is painted on a place (not the white page),
+  // the still place goes on a layer at the very back, "Background" - one picture per camera shot, held across that shot - and the
+  // AI's frames are DRAWN see-through wherever they are that place (cutPictures, above). Nothing the AI Animator makes or reads
+  // changes: its pictures stay byte for byte, and it is never shown the Background layer (engineUserFrame / engineUserSheet).
+  const isAiLayerNow = (layer: WorkspaceLayer) => layer.id === aiLayerForBackground() || isAiLayerName(layer.name);
+  const aiLayerOf = (all: WorkspaceLayer[]) => all.filter(isAiLayerNow).sort((p, q) => q.timelineFrames.length - p.timelineFrames.length)[0] ?? null;
+  const [aiLayerKnown, setAiLayerKnown] = useState(aiLayerForBackground());
+  useEffect(() => subscribeAiLayerForBackground(() => setAiLayerKnown(aiLayerForBackground())), []);
+  /** the camera shots of the AI's animation: [first, last] frame of each (one shot = the whole animation when there are no cuts) */
+  const cameraShots = useCallback((ai: WorkspaceLayer): [number, number][] => {
+    const total = Math.max(1, ai.timelineFrames.length);
+    const looks: (Uint8Array | null)[] = [];
+    for (let f = 0; f < ai.timelineFrames.length; f += 1) {
+      const owner = ai.timelineFrames[resolveStateStartIndex(ai.timelineFrames, f)];
+      let bm: ImageData | null = owner?.cellType === "keyframe" && !owner.motionTween && !owner.hasTweenEndpoint ? owner.bitmap : null;
+      if (!bm) { try { bm = resolveTimelineBitmap(ai.timelineFrames, f); } catch { bm = null; } }
+      looks.push(bm ? cameraLookOf(bm) : null);
+    }
+    const apart = (p: Uint8Array | null, q: Uint8Array | null) => { if (!p || !q || p === q) return 0; let n = 0; for (let k = 0; k < p.length; k += 1) if (Math.abs(p[k] - q[k]) > 48) n += 1; return n / p.length; };
+    const cuts: number[] = []; let last = 0;
+    for (let f = 1; f < looks.length; f += 1) {
+      if (f - last < 12) continue;   // (a shot is at least half a second: a flash is not a cut)
+      if (apart(looks[f - 1], looks[f]) > 0.2 && apart(looks[f - 1], looks[Math.min(looks.length - 1, f + 2)]) > 0.2) { cuts.push(f); last = f; }
+    }
+    const shots: [number, number][] = []; let start = 0;
+    for (const c of cuts) { shots.push([start, c - 1]); start = c; }
+    shots.push([start, total - 1]);
+    return shots;
+  }, []);
+  // (the still place of each shot of the AI frames now on the canvas, kept until those frames change)
+  const stillsRef = useRef<{ frames: unknown; shots: [number, number][]; stills: (Uint8ClampedArray | null)[]; size: [number, number]; origin: [number, number]; space: { width: number; height: number } } | null>(null);
+  /** the Background layer built again: each shot's still place held across that shot (no Undo step of its own) */
+  const layoutBackground = useCallback((pictures: (ImageData | null)[], shots: [number, number][], total: number): boolean => {
+    if (isTimelinePlayingRef.current || isApplyingGeneratedFramesRef.current || isApplyingHistoryRef.current) return false;
+    const old = layersRef.current.find((layer) => layer.name === BACKGROUND_LAYER_NAME) ?? null;
+    const timelineFrames: WorkspaceTimelineFrame[] = [];
+    shots.forEach(([a, b], k) => {
+      const bitmap = pictures[k];
+      if (!bitmap) { for (let f = a; f <= b; f += 1) { const id = nextTimelineFrameIdRef.current; nextTimelineFrameIdRef.current += 1; timelineFrames.push(createEmptyTimelineFrame(id)); } return; }
+      const keyId = nextTimelineFrameIdRef.current; nextTimelineFrameIdRef.current += 1;
+      timelineFrames.push(createTimelineFrame(keyId, "keyframe", "keyframe", keyId, { bitmap, previewUrl: null }));
+      for (let f = a + 1; f <= b; f += 1) { const id = nextTimelineFrameIdRef.current; nextTimelineFrameIdRef.current += 1; timelineFrames.push(createSpanContinuationFrame(id, keyId, "frame")); }
+    });
+    while (timelineFrames.length < total) { const id = nextTimelineFrameIdRef.current; nextTimelineFrameIdRef.current += 1; timelineFrames.push(createEmptyTimelineFrame(id)); }
+    let layerId = old?.id ?? "";
+    if (!old) { layerId = `layer-${nextLayerNumberRef.current}`; nextLayerNumberRef.current += 1; }
+    // (the LAST layer is the one drawn first: the very back)
+    const nextLayers = normalizeLayerOrder([...layersRef.current.filter((layer) => layer !== old), { id: layerId, name: BACKGROUND_LAYER_NAME, orderIndex: 0, timelineFrames }]);
+    layersRef.current = nextLayers;
+    setLayers(nextLayers);
+    if (activeLayerIdRef.current === layerId) timelineFramesRef.current = timelineFrames;
+    // (Dec 3, found in Chrome: the Undo arrow walked on the spot. This WAS a step of its own, made again after every Undo. Now the step he is on simply has
+    // the new Background layer in it: nothing to take back, nothing lost)
+    try {
+      const at = currentHistoryIndexRef.current, entry = at >= 0 ? historyEntriesRef.current[at] ?? null : null;
+      if (!entry) commitCurrentHistoryState({ assumeChanged: true });
+      else { historyEntriesRef.current = historyEntriesRef.current.map((e, k) => (k === at ? createHistoryEntryFromWorkspace(entry.owner) : e)); updateHistoryWorkspaceStamp(); syncHistoryAvailability(); }
+    } catch (error) { console.warn("[background] history update failed", error); }
+    return true;
+  }, [commitCurrentHistoryState, createHistoryEntryFromWorkspace, syncHistoryAvailability, updateHistoryWorkspaceStamp]);
+  // (the AI's frames on the canvas changed - a new animation, a new version, opened: the still place of each shot is found again,
+  // and the Background layer is made or brought up to date. His own drawing on the Background layer is kept while the place is the
+  // same place.)
+  useEffect(() => {
+    const ai = aiLayerOf(layers);
+    if (!ai || ai.timelineFrames === stillsRef.current?.frames) return;
+    const frames = ai.timelineFrames;
+    const t = window.setTimeout(() => {
+      if (isTimelinePlayingRef.current) { stillsRef.current = null; return; }   // (looked at again when it stops: see below)
+      try {
+      const layout = drawingCanvasRef.current?.getPlaybackSurfaceLayout() ?? null, space = { width: Math.round(layout?.drawingCanvasWidth ?? 0), height: Math.round(layout?.drawingCanvasHeight ?? 0) };
+      if (space.width <= 0 || space.height <= 0) return;
+      // (the AI's pictures are kept cropped, centred in a much bigger drawing world: the place is worked out only on the area the
+      // pictures cover - the page - never on the whole world)
+      const shots = cameraShots(ai), stills: (Uint8ClampedArray | null)[] = [];
+      let l0 = Infinity, t0 = Infinity, r1 = -Infinity, b1 = -Infinity;
+      for (const frame of frames) { const bm = frame.bitmap; if (!bm) continue; const box = rasterBoxInSpace(bm, space); if (Math.abs(box.width - bm.width) > 0.5) continue; l0 = Math.min(l0, box.left); t0 = Math.min(t0, box.top); r1 = Math.max(r1, box.left + box.width); b1 = Math.max(b1, box.top + box.height); }
+      if (!(r1 > l0 && b1 > t0)) return;
+      const gw = Math.ceil(2 * Math.max(space.width / 2 - l0, r1 - space.width / 2)), gh = Math.ceil(2 * Math.max(space.height / 2 - t0, b1 - space.height / 2));
+      if (gw * gh > 4_000_000) { console.debug("[background] the pictures cover too big an area:", gw, gh); return; }   // (never more than a big page)
+      const gridBox = rasterBoxInSpace({ width: gw, height: gh }, space), gx = Math.round(gridBox.left), gy = Math.round(gridBox.top);
+      const size: [number, number] = [gw, gh], origin: [number, number] = [gx, gy];
+      for (const [a, b] of shots) {
+        const picks: { width: number; height: number; data: Uint8ClampedArray }[] = [], seenOnes = new Set<ImageData>();
+        for (let k = 0; k < 7; k += 1) {
+          const f = Math.min(b, a + Math.floor(((k + 0.5) * (b - a + 1)) / 7));
+          let bm: ImageData | null = null; try { bm = resolveTimelineBitmap(frames, f); } catch { bm = null; }
+          if (!bm || seenOnes.has(bm)) continue; seenOnes.add(bm);
+          // (each picture on the page's grid at its own offset; one kept at another scale is left out)
+          const usable = getUsableBitmap(bm); if (!usable) continue;
+          const box = rasterBoxInSpace(bm, space); if (Math.abs(box.width - bm.width) > 0.5 || Math.abs(box.height - bm.height) > 0.5) continue;
+          const full = new Uint8ClampedArray(gw * gh * 4), L = Math.round(box.left) - gx, T = Math.round(box.top) - gy;
+          for (let y = 0; y < usable.height; y += 1) { const sy = y + T; if (sy < 0 || sy >= gh) continue; const x0 = Math.max(0, -L), x1 = Math.min(usable.width, gw - L); if (x1 > x0) full.set(usable.data.subarray((y * usable.width + x0) * 4, (y * usable.width + x1) * 4), (sy * gw + L + x0) * 4); }
+          picks.push({ width: gw, height: gh, data: full });
+        }
+        let still: Uint8ClampedArray | null = null; try { still = picks.length >= 3 ? stillBackground(picks) : null; } catch (error) { console.warn("[background] still failed", error); still = null; }
+        stills.push(still);
+      }
+      stillsRef.current = { frames, shots, stills, size, origin, space };
+      const total = Math.max(1, ...layersRef.current.filter((layer) => layer.name !== BACKGROUND_LAYER_NAME).map((layer) => layer.timelineFrames.length));
+      const old = layersRef.current.find((layer) => layer.name === BACKGROUND_LAYER_NAME) ?? null;
+      if (!stills.some(Boolean)) { setCutTick((n) => n + 1); return; }   // (the white page: no Background layer is made)
+      // (the same place as the Background layer already shows - he may have drawn on it: kept, only its length follows)
+      const firstOld = old?.timelineFrames.find((frame) => frame.cellType === "keyframe" && frame.bitmap)?.bitmap ?? null, first = stills.find(Boolean)!;
+      let same = false;
+      // (Dec 3) a saved project keeps the layer's picture cropped to what is painted: it is compared where it lies, not only when it has the very same size
+      if (firstOld) { const u = getUsableBitmap(firstOld), box = u ? rasterBoxInSpace(firstOld, space) : null; if (u && box && Math.abs(box.width - u.width) <= 0.5 && Math.abs(box.height - u.height) <= 0.5 && u.width * u.height > 0.2 * gw * gh) { const L = Math.round(box.left) - gx, T = Math.round(box.top) - gy; let off = 0, n = 0; for (let y = 3; y < u.height; y += 9) for (let x = 3; x < u.width; x += 11) { const X = x + L, Y = y + T; if (X < 0 || Y < 0 || X >= gw || Y >= gh) continue; const i = 4 * (y * u.width + x), j = 4 * (Y * gw + X); n += 1; if (Math.abs(u.data[i] - first[j]) + Math.abs(u.data[i + 1] - first[j + 1]) + Math.abs(u.data[i + 2] - first[j + 2]) > 60) off += 1; } same = n > 200 && off < 0.15 * n; } }
+      if (same && old && old.timelineFrames.length === total) { setCutTick((n) => n + 1); return; }
+      const pictures = stills.map((still) => (still ? new ImageData(new Uint8ClampedArray(still), size[0], size[1]) : null));
+      if (same && old) { const kept = old.timelineFrames.filter((frame) => frame.cellType === "keyframe" && frame.bitmap).map((frame) => frame.bitmap as ImageData); pictures.forEach((_, k) => { if (kept[k]) pictures[k] = kept[k]; }); }
+      layoutBackground(pictures, shots, total);
+      setCutTick((n) => n + 1);
+      } catch (error) { console.warn("[background] failed", error); }
+    }, 400);
+    return () => window.clearTimeout(t);
+  }, [aiLayerKnown, cameraShots, layers, layoutBackground]);
+  // (which AI pictures are drawn see-through, kept up to date; each one's mask is found a picture at a time in quiet moments)
+  const [cutTick, setCutTick] = useState(0);
+  useEffect(() => {
+    const ai = aiLayerOf(layers), st = stillsRef.current;
+    const bg = layers.find((layer) => layer.name === BACKGROUND_LAYER_NAME);
+    const on = Boolean(ai && bg && st && ai.timelineFrames === st.frames && st.stills.some(Boolean) && bg.timelineFrames.some((frame) => frame.cellType === "keyframe" && frame.bitmap));
+    const todo: ImageData[] = []; let changed = false;
+    for (const layer of layers) {
+      if (!isAiLayerNow(layer)) continue;
+      layer.timelineFrames.forEach((frame, f) => {
+        const bitmap = frame.bitmap; if (!bitmap) return;
+        const shot = on && st ? st.shots.findIndex(([a, b]) => f >= a && f <= b) : -1, still = shot >= 0 && st ? st.stills[shot] : null;
+        let at: { width: number; height: number; left: number; top: number } | null = null;
+        if (still && st) { const box = rasterBoxInSpace(bitmap, st.space); if (Math.abs(box.width - bitmap.width) <= 0.5 && Math.abs(box.height - bitmap.height) <= 0.5) at = { width: st.size[0], height: st.size[1], left: Math.round(box.left) - st.origin[0], top: Math.round(box.top) - st.origin[1] }; }
+        const want = Boolean(on && layer === ai && still && at);
+        if (want && still && at && stillOf.get(bitmap)?.still !== still) { stillOf.set(bitmap, { still, at }); cutMasks.delete(bitmap); }
+        if (cutPictures.has(bitmap) !== want) { if (want) cutPictures.add(bitmap); else cutPictures.delete(bitmap); invalidateBitmapRenderCaches(bitmap); changed = true; }
+        if (want && !cutMasks.has(bitmap) && !todo.includes(bitmap)) todo.push(bitmap);
+      });
+    }
+    if (cutOn.value !== on) { cutOn.value = on; changed = true; }
+    const redraw = () => { if (!isTimelinePlayingRef.current) renderWorkspaceCanvases(layersRef.current, currentFrameIndexRef.current, { activeLayerId: activeLayerIdRef.current, debugCaller: "background-layer" }); };
+    if (changed) window.requestAnimationFrame(redraw);
+    if (!todo.length) return;
+    let stop = false, timer = 0;
+    const step = () => {
+      if (stop) return;
+      if (isTimelinePlayingRef.current) { timer = window.setTimeout(step, 500); return; }
+      const bitmap = todo.shift(); if (bitmap) cutMaskOf(bitmap);
+      if (todo.length) timer = window.setTimeout(step, 30);
+    };
+    timer = window.setTimeout(step, 200);
+    return () => { stop = true; window.clearTimeout(timer); };
+  }, [aiLayerKnown, cutTick, layers, renderWorkspaceCanvases]);
 
   const handleSaveAs = useCallback(() => {
     requireManualEditorCommand("project.save-as/v2", "DrawingWorkspace.handleSaveAs");

@@ -9,6 +9,7 @@ import { workspaceColors } from "../../workspaceTheme";
 import { creditsText } from "@/src/lib/account/credits";
 import { animatePrice, changeCostLine, FREE_FIX_LINE, pictureReadyNote, stepOneWords } from "./v1GatePrice";
 import { handFixWords, type V1HandFix } from "@/src/lib/ai/v1Animator/v1HandFix";
+import { openFixFrames } from "@/src/lib/ai/v1Animator/v1FixEvent";
 import { V1_PANEL_WORDS, gentleBarPct, progressWords, undoRedoState, v1ReplyBlocks, v1WorkWord, type V1ReplySeg, type V1ChatLine, type V1GatePicture, type V1FrameDelta, type V1PanelState, type V1Progress, type V1ResultBlockMark } from "./v1AnimatorController.ts";
 
 // (Nov 17, Part 2) the changing words while he thinks (the server sends the book's list; these until it does). Never an "almost done" word:
@@ -35,7 +36,7 @@ type Props = {
   onAnimate?: (lineId: number) => void; // (Nov 11) the gate card's Animate
   onChangePlan?: () => void;
   onShowPicture?: (lineId: number) => void;
-  onTakeMeThere?: (frameIndex: number, seconds: number) => void; // (dad + Arthur, Nov 26) the hand fix: open that frame with the Eraser // (dad + Arthur, Nov 26) the card's optional "Show the first picture" button
+  // (dad + Arthur, Nov 26) the hand fix: open that frame with the Eraser // (dad + Arthur, Nov 26) the card's optional "Show the first picture" button
   onAnswer?: (answers: string[]) => void; // (Nov 11) a question card choice // (Nov 11) the gate card's Change it: the cursor goes to the message box
 };
 
@@ -102,6 +103,7 @@ export const v1ThreadStyles = `
   .v1-reply strong { font-weight: 600; color: ${workspaceColors.textPrimary}; }
   .v1-versions { flex-direction: column; align-items: stretch; gap: 10px; padding: 10px; margin-top: 2px; }
   .v1-versions .v1-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-top: 0; }
+  .v1-versions .v1-actions.v1-fix-row { grid-template-columns: 1fr; }
   .v1-versions .v1-delta { padding: 0 2px 9px; border-bottom: 1px solid ${workspaceColors.divider}; }
   .v1-gate { margin-top: 2px; }
   /* (Nov 17, Arthur: "the gate card sometimes doesn't show") a long reply typing out above it pushed the card below the panel's edge: while it waits it stays pinned at the bottom of the chat, right above the message box */
@@ -298,6 +300,10 @@ function ResultLine({ line, isLatest, state, readOnly, onUndo, onRedo }: { line:
             <button type="button" title="Show the version before" disabled={readOnly || busy || !canUndo} onClick={onUndo}><UndoIcon />Undo</button>
             <button type="button" title="Show the version after" disabled={readOnly || busy || !canRedo} onClick={onRedo}><RedoIcon />Redo</button>
           </div>
+          {/* (Arthur + dad, Nov 27) something DRAWN wrong is fixed for free with the Fix tool (the AI keeps the fix) */}
+          <div className="v1-actions v1-fix-row" role="group" aria-label="Fix a mistake">
+            <button type="button" data-v1-fix-frames="" title="Multi-Frame: change one frame yourself with any tool and it does the same change on every frame. The AI always knows what you changed. Free." disabled={readOnly || busy || !onCanvas} onClick={() => openFixFrames()}>Change it by hand with Multi-Frame · free</button>
+          </div>
         </div>
       ) : line.delta ? <FrameDelta delta={line.delta} words={line.summary} /> : line.summary ? <span className="v1-note">{line.summary}</span> : null}
     </section>
@@ -423,7 +429,7 @@ const STEP_LINE = /^([\s\S]*) \((\d+(?:\.\d+)?) s\)$/;
 // (Dad + Arthur, Nov 26 16:07) TWO WAYS to change an animation that exists: fix it yourself on the timeline (free), with exactly where and
 // how, and a button that takes you there - or the AI makes it again, saying exactly what is made and what it costs. The recommended way
 // is marked: only the look changes -> fix it yourself; the moves change -> make it again.
-function HandFixBlock({ fix, price, readOnly, onTakeMeThere }: { fix: V1HandFix; price: number | null; readOnly: boolean; onTakeMeThere?: (frameIndex: number, seconds: number) => void }) {
+function HandFixBlock({ fix, price, readOnly }: { fix: V1HandFix; price: number | null; readOnly: boolean }) {
   const words = handFixWords(fix);
   const mark = <em className="v1-handfix-pick">Recommended</em>;
   return (
@@ -433,7 +439,7 @@ function HandFixBlock({ fix, price, readOnly, onTakeMeThere }: { fix: V1HandFix;
         <strong>Fix it yourself, free {fix.recommend === "hand" && mark}</strong>
         <span>{words.where}</span>
         <ol>{words.how.map((line, i) => <li key={i}>{line}</li>)}</ol>
-        <div className="v1-actions"><button type="button" data-v1-take-me-there="" disabled={readOnly} onClick={() => onTakeMeThere?.(Math.max(0, (fix.fromFrame ?? 1) - 1), fix.fromS)}>Take me there</button></div>
+        <div className="v1-actions"><button type="button" data-v1-take-me-there="" disabled={readOnly} onClick={() => openFixFrames(fix.fromFrame !== null && fix.toFrame !== null ? { fromFrame: fix.fromFrame, toFrame: fix.toFrame } : {})}>Take me there</button></div>
       </div>
       {fix.remake && price !== null && words.remake && <div className="v1-handfix-way" data-v1-remake="">
         <strong>{fix.remake.whole ? "Remake the whole animation" : `Make ${fix.remake.firstStep === fix.remake.lastStep ? `step ${fix.remake.firstStep}` : `steps ${fix.remake.firstStep}–${fix.remake.lastStep}`} again`}: {creditsText(price)} {fix.recommend === "remake" && mark}</strong>
@@ -442,7 +448,7 @@ function HandFixBlock({ fix, price, readOnly, onTakeMeThere }: { fix: V1HandFix;
     </div>
   );
 }
-function GateCard({ credits, lines, exact, notDrawn, colour, picture, freeChangesLeft, edit, handFix, busy, readOnly, onAnimate, onChange, onPicture, onTakeMeThere }: { credits: number; lines: string[]; exact?: string[]; notDrawn: string[]; colour: string | null; picture?: V1GatePicture; freeChangesLeft?: number; edit?: boolean; handFix?: V1HandFix; busy: boolean; readOnly: boolean; onAnimate: () => void; onChange: () => void; onPicture?: () => void; onTakeMeThere?: (frameIndex: number, seconds: number) => void }) {
+function GateCard({ credits, lines, exact, notDrawn, colour, picture, freeChangesLeft, edit, handFix, busy, readOnly, onAnimate, onChange, onPicture }: { credits: number; lines: string[]; exact?: string[]; notDrawn: string[]; colour: string | null; picture?: V1GatePicture; freeChangesLeft?: number; edit?: boolean; handFix?: V1HandFix; busy: boolean; readOnly: boolean; onAnimate: () => void; onChange: () => void; onPicture?: () => void; }) {
   // (dad, Nov 26 15:57) step 1 = the text plan (approve it to see the first picture); step 2 = the picture + Animate. A plan with nothing to
   // picture goes straight to Animate.
   const stepOne = picture ? stepOneWords(picture) : null;
@@ -456,7 +462,7 @@ function GateCard({ credits, lines, exact, notDrawn, colour, picture, freeChange
   return (
     <div className="v1-card v1-versions v1-gate" data-v1-gate="" data-workspace-theme-exempt="">
       <div className="v1-gate-head"><span>{stepOne ? "Your plan" : "Ready to animate"}</span><span className="v1-gate-cost">{creditsText(price)}</span></div>
-      {handFix && <HandFixBlock fix={handFix} price={price} readOnly={readOnly} onTakeMeThere={onTakeMeThere} />}
+      {handFix && <HandFixBlock fix={handFix} price={price} readOnly={readOnly} />}
       {picture && <GatePictureBox picture={picture} />}
       {steps.length > 0 && <ol className="v1-gate-steps">{steps.map((s, i) => <li key={i}><span className="v1-step-n" aria-hidden="true">{i + 1}</span><span>{s.text}</span><span className="v1-step-s">{s.secs} s</span></li>)}</ol>}
       {notes.map((n, i) => <p key={i} className="v1-gate-note">{n}</p>)}
@@ -522,7 +528,7 @@ function CopyButton({ text, end }: { text: string; end?: boolean }) {
   );
 }
 
-export function V1AnimatorThread({ state, readOnly, onRevealed, onUndo, onRedo, onCancel, onAnimate, onChangePlan, onShowPicture, onTakeMeThere, onAnswer }: Props) {
+export function V1AnimatorThread({ state, readOnly, onRevealed, onUndo, onRedo, onCancel, onAnimate, onChangePlan, onShowPicture, onAnswer }: Props) {
   const latestResult = state.lines.reduce<number | null>((last, line) => line.kind === "result" ? line.id : last, null);
   // ("finishing" = the bar at 100% for a moment before the result appears; nothing to cancel any more)
   const animating = state.busy === "running" || state.busy === "cancelling" || state.busy === "finishing";
@@ -539,8 +545,8 @@ export function V1AnimatorThread({ state, readOnly, onRevealed, onUndo, onRedo, 
         if (line.kind === "work") return <WorkLine key={line.id} line={line} />;
         if (line.kind === "note") return <div className="ai-animator-message v1-note" role="status" key={line.id}>{line.text}</div>;
         if (line.kind === "question") return line.answered ? null : <QuestionCard key={line.id} questions={line.questions} busy={Boolean(state.busy)} readOnly={readOnly} onDone={(a) => onAnswer?.(a)} onOwn={() => onChangePlan?.()} />;
-        if (line.kind === "handfix") return <div className="v1-card v1-versions v1-gate" key={line.id} data-workspace-theme-exempt=""><HandFixBlock fix={line.fix} price={null} readOnly={readOnly} onTakeMeThere={onTakeMeThere} /></div>;
-        if (line.kind === "gate") return line.state === "waiting" ? <GateCard key={line.id} credits={line.credits} lines={line.lines} exact={line.exact} notDrawn={line.notDrawn} colour={line.colour} picture={line.picture} freeChangesLeft={line.freeChangesLeft} edit={line.edit} handFix={line.handFix} onTakeMeThere={onTakeMeThere} onPicture={() => onShowPicture?.(line.id)} busy={Boolean(state.busy)} readOnly={readOnly} onAnimate={() => onAnimate?.(line.id)} onChange={() => onChangePlan?.()} /> : null;
+        if (line.kind === "handfix") return <div className="v1-card v1-versions v1-gate" key={line.id} data-workspace-theme-exempt=""><HandFixBlock fix={line.fix} price={null} readOnly={readOnly} /></div>;
+        if (line.kind === "gate") return line.state === "waiting" ? <GateCard key={line.id} credits={line.credits} lines={line.lines} exact={line.exact} notDrawn={line.notDrawn} colour={line.colour} picture={line.picture} freeChangesLeft={line.freeChangesLeft} edit={line.edit} handFix={line.handFix} onPicture={() => onShowPicture?.(line.id)} busy={Boolean(state.busy)} readOnly={readOnly} onAnimate={() => onAnimate?.(line.id)} onChange={() => onChangePlan?.()} /> : null;
         return <ResultLine key={line.id} line={line} isLatest={line.id === latestResult} state={state} readOnly={readOnly} onUndo={onUndo} onRedo={onRedo} />;
       })}
       {/* (Nov 2, Arthur: never interrupt the user — a version waiting for a busy canvas is placed by itself, no button) */}
@@ -550,7 +556,7 @@ export function V1AnimatorThread({ state, readOnly, onRevealed, onUndo, onRedo, 
       {/* (Nov 17) the word above the bar = the engine's real stage (Planning the moves, Animating, Drawing ..., Putting it on the canvas) */}
       {animating && <AnimatingCard progress={state.progress} cancelling={state.busy === "cancelling"} readOnly={readOnly || state.busy === "finishing"} onCancel={onCancel} word={state.stage ?? v1WorkWord(state.snapshot)} />}
       {/* (Arthur, 2026-10-08: the AI Animator and the Help Assistant show activity exactly alike — the same component.) */}
-      {state.activity && !animating && !(state.busy === "thinking" && state.thinking) && <div className="v1-activity" aria-label="AI Animator status"><AssistantActivity label={state.activity} /></div>}
+      {state.activity && !state.byFix && !animating && !(state.busy === "thinking" && state.thinking) && <div className="v1-activity" aria-label="AI Animator status"><AssistantActivity label={state.activity} /></div>}
     </>
   );
 }

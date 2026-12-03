@@ -1,5 +1,6 @@
 import type { FrameCharacter, Scene, SceneFrames } from "@/src/lib/animator/engine";
 import { compactRaster, compactRasterFromCrop } from "../../animation/compactRasterBitmap.ts";
+import { letPixelsGo } from "../../animation/framePictureStore.ts";
 import type { EngineBlockResult } from "./engineBlocksContract";
 import { v1AlphaBox, v1PageRect, type V1GroundLine, type V1GroundRule, type V1Thing } from "../v1Animator/v1PageFit.ts";
 
@@ -123,7 +124,18 @@ function firstPictureBox(pictures: readonly (CanvasImageSource | null)[], stage:
   ctx.drawImage(first, 0, 0, stage[0], stage[1]);
   return v1AlphaBox(ctx.getImageData(0, 0, stage[0], stage[1]).data, stage[0], stage[1]);
 }
-export function rasterizeEnginePictures(pictures: readonly (CanvasImageSource | null)[], stage: [number, number], shift: { x: number; y: number }, canvasWidth: number, canvasHeight: number, map: StageToPixels, fit: EnginePageFit | null = null): RasterPicture[] {
+// (Dec 3, memory) A BIG clip (208 coloured pictures: 600 MB of text, 1.8 GB decoded) is not put on the canvas in one go any more: while
+// it comes in, each picture is made here as it will be on the canvas, packed, and everything else of it is let go. A small stand-in
+// goes on in its place; when the clip is placed, its picture is simply taken from here. `where` = the spot on the canvas it was made for.
+const madeAhead = new WeakMap<object, { where: string; bitmap: ImageData }>();
+export const PAGE_CHANGED = "engine_picture_page_changed";   // (the page got another shape meanwhile: the clip is asked for again)
+export function makeEnginePictureAhead(picture: CanvasImageSource, stage: [number, number], canvasWidth: number, canvasHeight: number, map: StageToPixels, fit: EnginePageFit, onPicture: (bitmap: ImageData) => void): CanvasImageSource | null {
+  const where: string[] = [], made = rasterizeEnginePictures([picture], stage, { x: 0, y: 0 }, canvasWidth, canvasHeight, map, fit, onPicture, where)[0];
+  if (!made?.bitmap || !fit.whole || !where[0]) return null;
+  const stand = {}; madeAhead.set(stand, { where: where[0], bitmap: made.bitmap });
+  return stand as CanvasImageSource;
+}
+export function rasterizeEnginePictures(pictures: readonly (CanvasImageSource | null)[], stage: [number, number], shift: { x: number; y: number }, canvasWidth: number, canvasHeight: number, map: StageToPixels, fit: EnginePageFit | null = null, onPicture: ((bitmap: ImageData) => void) | null = null, tellWhere: string[] | null = null): RasterPicture[] {
   const reference = { width: canvasWidth, height: canvasHeight };
   const empty = () => compactRasterFromCrop({ width: 0, height: 0, data: new Uint8ClampedArray(0), x: Math.floor(canvasWidth / 2), y: Math.floor(canvasHeight / 2), reference });
   let x0 = map.offsetX + shift.x * map.scale, y0 = map.offsetY + shift.y * map.scale, w = stage[0] * map.scale, h = stage[1] * map.scale;
@@ -141,19 +153,27 @@ export function rasterizeEnginePictures(pictures: readonly (CanvasImageSource | 
     x0 = r.x0; y0 = r.y0; w = r.w; h = r.h;
   }
   const bx0 = Math.max(0, Math.floor(x0)), by0 = Math.max(0, Math.floor(y0)), bx1 = Math.min(canvasWidth, Math.ceil(x0 + w)), by1 = Math.min(canvasHeight, Math.ceil(y0 + h));
+  const where = [canvasWidth, canvasHeight, x0, y0, w, h].map((v) => v.toFixed(3)).join(","); tellWhere?.push(where);
   return pictures.map((picture, index) => {
     if (!picture) return index > 0 && !pictures[index - 1] ? { bitmap: null, hold: true } : { bitmap: empty(), hold: false };
     if (index > 0 && picture === pictures[index - 1]) return { bitmap: null, hold: true };
+    const ahead = madeAhead.get(picture);
+    if (ahead) { if (ahead.where !== where) throw new Error(PAGE_CHANGED); return { bitmap: ahead.bitmap, hold: false }; }
     if (!(bx1 > bx0 && by1 > by0)) return { bitmap: empty(), hold: false };
     const canvas = document.createElement("canvas");
     canvas.width = bx1 - bx0; canvas.height = by1 - by0;
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("engine_effects_canvas_unavailable");
     ctx.drawImage(picture, x0 - bx0, y0 - by0, w, h);
-    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    const width = canvas.width, height = canvas.height, data = ctx.getImageData(0, 0, width, height).data;
+    canvas.width = 0; canvas.height = 0;   // (Dec 3: its memory goes back at once - 208 of them were held until the last picture was done)
     // (Nov 2) shrink each engine picture to the box around the figure (lossless): a full-page box per picture made the
     // first playback unpack ~18 MB per frame (~3 GB for an AI animation), so the first play stuttered and the second was smooth.
-    return { bitmap: compactRaster(compactRasterFromCrop({ width: canvas.width, height: canvas.height, data, x: bx0, y: by0, reference })), hold: false };
+    const whole = compactRasterFromCrop({ width, height, data, x: bx0, y: by0, reference }), bitmap = compactRaster(whole);
+    letPixelsGo(data);
+    if (bitmap !== whole) letPixelsGo(whole.data);
+    onPicture?.(bitmap);
+    return { bitmap, hold: false };
   });
 }
 

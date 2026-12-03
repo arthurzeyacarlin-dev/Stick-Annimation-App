@@ -4,12 +4,11 @@ import { copyBitmapPaintCoverage } from "./unifiedRasterPaintCoverageV1.ts";
 // (Nov 14, light memory) A frame picture is a raw bitmap of 4-7 MB. Every version of a long AI animation that is no
 // longer on the canvas was still kept whole by the undo steps, by the project as it was opened and by the last save
 // (measured: 965 pictures = 4.6 GB for an animation of 258). A picture that is NOT on the canvas is kept PACKED here:
-// runs of equal pixels are written once (lossless; real frames get 5-6 times smaller, packing 4-9 ms, unpacking
-// 2-3 ms). The picture object itself stays where it is - only its pixel memory is let go - so everything that just
+// lossless (see packPixelWords; packing and unpacking take 1-15 ms each). The picture object itself stays where it is - only its pixel memory is let go - so everything that just
 // holds or compares pictures is untouched. Whoever needs the pixels asks this file and gets the exact same bytes.
 // ONLY for pictures that are never changed in place (compact frame pictures: an edit replaces them).
 
-type PackedPixels = { words: Uint32Array; byteLength: number };
+type PackedPixels = { bands: Uint8Array[]; byteLength: number };
 type PixelPicture = { width: number; height: number; data: Uint8ClampedArray };
 
 // Several picture objects can share one pixel buffer (the project as opened and the editor's frame), so the packed
@@ -18,72 +17,118 @@ type PixelPicture = { width: number; height: number; data: Uint8ClampedArray };
 // open, and the packed pixels of its pictures must not be forgotten with the old copy of the file.)
 type Tables = {
   packedOf: WeakMap<ArrayBufferLike, PackedPixels>; sameAs: WeakMap<ArrayBufferLike, ArrayBufferLike>;
-  leftRaw: WeakSet<ArrayBufferLike>; sharedPacked: Map<string, WeakRef<Uint32Array>>;
+  leftRaw: WeakSet<ArrayBufferLike>; sharedPacked: Map<string, WeakRef<Uint8Array>>; pruneAt: number;
   counts: { packedCount: number; packedBytes: number; freedBytes: number; sharedCount: number };
 };
-const tables = ((globalThis as { __diamondFramePictureTables?: Tables }).__diamondFramePictureTables ??= {
-  packedOf: new WeakMap(), sameAs: new WeakMap(), leftRaw: new WeakSet(), sharedPacked: new Map(),
+const tables = ((globalThis as { __diamondFramePictureBands?: Tables }).__diamondFramePictureBands ??= {
+  packedOf: new WeakMap(), sameAs: new WeakMap(), leftRaw: new WeakSet(), sharedPacked: new Map(), pruneAt: 20000,
   counts: { packedCount: 0, packedBytes: 0, freedBytes: 0, sharedCount: 0 },
 });
 const packedOf = tables.packedOf;
 // Pictures known to hold the same pixels (a copy and what it was copied from): comparing them reads nothing.
 const sameAs = tables.sameAs;
-// The same picture is often kept more than once (a version put on the canvas again, the frames an edit did not change):
-// equal packed pixels are held ONCE. Found by a quick fingerprint, then checked word for word.
+// The same picture is often kept more than once (a version put on the canvas again), and a hand edit changes only a small
+// part of every picture. A picture is packed in BANDS, and equal bands are held ONCE: an edit costs only the bands it
+// touched. Found by a quick fingerprint, then checked byte for byte.
+const BAND_PIXELS = 1 << 16;
 const sharedPacked = tables.sharedPacked;
-const fingerprint = (words: Uint32Array, byteLength: number) => {
-  let a = 0x811c9dc5, b = words.length;
-  for (let index = 0; index < words.length; index += 1) { a = Math.imul(a ^ words[index], 0x01000193); b = (b + (a >>> 7) + words[index]) | 0; }
-  return `${byteLength}:${words.length}:${a >>> 0}:${b >>> 0}`;
+const fingerprint = (bytes: Uint8Array, pixels: number) => {
+  let a = 0x811c9dc5, b = bytes.length;
+  for (let index = 0; index < bytes.length; index += 1) { a = Math.imul(a ^ bytes[index], 0x01000193); b = (b + (a >>> 7) + bytes[index]) | 0; }
+  return `${pixels}:${bytes.length}:${a >>> 0}:${b >>> 0}`;
 };
-const sameWords = (left: Uint32Array, right: Uint32Array) => {
+const sameBytes = (left: Uint8Array, right: Uint8Array) => {
+  if (left === right) return true;
   if (left.length !== right.length) return false;
   for (let index = 0; index < left.length; index += 1) if (left[index] !== right[index]) return false;
   return true;
 };
-const shareWords = (words: Uint32Array, byteLength: number): { words: Uint32Array; shared: boolean } => {
-  const key = fingerprint(words, byteLength);
+const shareBand = (bytes: Uint8Array, pixels: number): { bytes: Uint8Array; shared: boolean } => {
+  const key = fingerprint(bytes, pixels);
   const held = sharedPacked.get(key)?.deref();
-  if (held && sameWords(held, words)) return { words: held, shared: true };
-  sharedPacked.set(key, new WeakRef(words));
-  if (sharedPacked.size > 20000) for (const [k, ref] of sharedPacked) if (!ref.deref()) sharedPacked.delete(k);
-  return { words, shared: false };
+  if (held && sameBytes(held, bytes)) return { bytes: held, shared: true };
+  sharedPacked.set(key, new WeakRef(bytes));
+  if (sharedPacked.size > tables.pruneAt) {
+    for (const [k, ref] of sharedPacked) if (!ref.deref()) sharedPacked.delete(k);
+    tables.pruneAt = Math.max(20000, sharedPacked.size * 2);
+  }
+  return { bytes, shared: false };
 };
 
 // Buffers that were looked at and left as they are (they would hardly get smaller): not tried again.
 const leftRaw = tables.leftRaw;
 const counts = tables.counts;
 
-const LITERAL = 0x80000000;
+// (Dec 3) HOW PIXELS ARE PACKED. Until now only runs of one colour were written shorter. That is fine for a figure on white
+// paper, but a coloured scene hardly got smaller and stayed raw: 1.7 GB for 208 pictures, and as much again with every edit.
+// Now each pixel is written as the shortest of: the pixel before it again (a run) / one of the last colours / a small step
+// from the pixel before it (1 or 2 bytes) / the colour itself. The same idea as the QOI picture format. Measured: white paper
+// to 2-6 %, coloured scenes to 19-26 %. The first byte says which:
+//   0..63 a recent colour | 64..127 tiny step | 128..191 step, 1 more byte | 192..251 run of 1..60 | 253 longer run, 2 more
+//   bytes | 254 colour, same alpha, 3 more | 255 colour with alpha, 4 more
+const slotOf = (pixel: number) => Math.imul(pixel, 0x9e3779b1) >>> 26;
+const FIRST = 0xff000000;
 
-export const packPixelWords = (words: Uint32Array): Uint32Array => {
-  const total = words.length;
-  const out = new Uint32Array(total + (total >>> 6) + 16);
-  let o = 0, i = 0;
+export const packPixelWords = (words: Uint32Array): Uint8Array => {
+  const total = words.length, out = new Uint8Array(total * 5), recentColours = new Uint32Array(64);
+  let o = 0, i = 0, last = FIRST;
   while (i < total) {
-    const value = words[i];
-    let j = i + 1;
-    while (j < total && words[j] === value) j += 1;
-    if (j - i >= 2) { out[o++] = j - i; out[o++] = value; i = j; continue; }
-    let k = i + 1;
-    while (k < total && !(k + 1 < total && words[k] === words[k + 1])) k += 1;
-    out[o++] = (LITERAL | (k - i)) >>> 0;
-    out.set(words.subarray(i, k), o);
-    o += k - i;
-    i = k;
+    const pixel = words[i];
+    if (pixel === last) {
+      let run = 1;
+      while (run < 65535 && i + run < total && words[i + run] === last) run += 1;
+      if (run <= 60) out[o++] = 191 + run;
+      else { out[o++] = 253; out[o++] = run & 255; out[o++] = run >> 8; }
+      i += run;
+      continue;
+    }
+    const slot = slotOf(pixel);
+    i += 1;
+    if (recentColours[slot] === pixel) { out[o++] = slot; last = pixel; continue; }
+    recentColours[slot] = pixel;
+    if (pixel >>> 24 === last >>> 24) {
+      const r = ((pixel & 255) - (last & 255)) << 24 >> 24, g = ((pixel >>> 8 & 255) - (last >>> 8 & 255)) << 24 >> 24, b = ((pixel >>> 16 & 255) - (last >>> 16 & 255)) << 24 >> 24;
+      last = pixel;
+      if (r >= -2 && r <= 1 && g >= -2 && g <= 1 && b >= -2 && b <= 1) { out[o++] = 64 | (r + 2) << 4 | (g + 2) << 2 | (b + 2); continue; }
+      const rg = r - g, bg = b - g;
+      if (g >= -32 && g <= 31 && rg >= -8 && rg <= 7 && bg >= -8 && bg <= 7) { out[o++] = 128 | (g + 32); out[o++] = (rg + 8) << 4 | (bg + 8); continue; }
+      out[o++] = 254; out[o++] = pixel; out[o++] = pixel >>> 8; out[o++] = pixel >>> 16;
+      continue;
+    }
+    last = pixel;
+    out[o++] = 255; out[o++] = pixel; out[o++] = pixel >>> 8; out[o++] = pixel >>> 16; out[o++] = pixel >>> 24;
   }
   return out.slice(0, o);
 };
 
-export const unpackPixelWords = (packed: Uint32Array, total: number): Uint32Array => {
-  const out = new Uint32Array(total);
-  let o = 0, i = 0;
-  while (i < packed.length) {
-    const control = packed[i++];
-    if (control >= LITERAL) { const length = control - LITERAL; out.set(packed.subarray(i, i + length), o); i += length; o += length; }
-    else { out.fill(packed[i++], o, o + control); o += control; }
+export const unpackPixelWords = (packed: Uint8Array, total: number, into?: Uint32Array): Uint32Array => {
+  const out = into ?? new Uint32Array(total), recentColours = new Uint32Array(64);
+  let o = 0, i = 0, pixel = FIRST;
+  while (o < packed.length) {
+    const code = packed[o++];
+    if (code >= 192 && code < 254) {
+      let run = code - 191;
+      if (code === 253) { run = packed[o] | packed[o + 1] << 8; o += 2; }
+      out.fill(pixel, i, i + run);
+      i += run;
+      continue;
+    }
+    if (code < 64) pixel = recentColours[code];
+    else {
+      if (code < 128) pixel = (pixel & FIRST | ((pixel & 255) + (code >> 4 & 3) - 2 & 255) | ((pixel >>> 8 & 255) + (code >> 2 & 3) - 2 & 255) << 8 | ((pixel >>> 16 & 255) + (code & 3) - 2 & 255) << 16) >>> 0;
+      else if (code < 192) {
+        const g = (code & 63) - 32, more = packed[o++];
+        pixel = (pixel & FIRST | ((pixel & 255) + g + (more >> 4) - 8 & 255) | ((pixel >>> 8 & 255) + g & 255) << 8 | ((pixel >>> 16 & 255) + g + (more & 15) - 8 & 255) << 16) >>> 0;
+      } else {
+        const alpha = code === 255 ? packed[o + 3] << 24 : pixel & FIRST;
+        pixel = (alpha | packed[o] | packed[o + 1] << 8 | packed[o + 2] << 16) >>> 0;
+        o += code === 255 ? 4 : 3;
+      }
+      recentColours[slotOf(pixel)] = pixel;
+    }
+    out[i++] = pixel;
   }
-  if (o !== total) throw new Error("frame_picture_unpack_failed");
+  if (i !== total) throw new Error("frame_picture_unpack_failed");
   return out;
 };
 
@@ -96,29 +141,52 @@ export const isPixelDataSettled = (data: { buffer: ArrayBufferLike }): boolean =
 export const isFramePicturePacked = (picture: { data: { buffer?: ArrayBufferLike } } | null | undefined): boolean =>
   Boolean(picture && picture.data.buffer && packedOf.has(picture.data.buffer));
 
+// (Dec 3) The memory of a buffer is given back AT ONCE. Moving it whole to a buffer nobody holds frees it only at the browser's next
+// clean-up: while 208 coloured pictures were put on the canvas in one go that piled up to 7-9 GB. Moving 0 bytes frees all of it now.
+type Movable = ArrayBuffer & { transfer?: (newLength?: number) => ArrayBuffer };
+const canLetGo = (buffer: ArrayBuffer) => typeof (buffer as Movable).transfer === "function";
+const letBufferGo = (buffer: ArrayBuffer) => { (buffer as Movable).transfer?.(0); };
+/** A working copy nobody needs any more. NEVER a picture that is kept anywhere: its pixels are gone after this. */
+export const letPixelsGo = (data: Uint8ClampedArray): void => {
+  const buffer = data.buffer;
+  if (buffer instanceof ArrayBuffer && buffer.byteLength > 65536 && !packedOf.has(buffer)) letBufferGo(buffer);
+};
+
 // Packs the pixels and lets their memory go. Returns the bytes freed (0 = left as it was: too small to matter, a
 // picture whose array is only a part of its buffer, or a browser that cannot let a buffer go).
 export const packPixelData = (data: Uint8ClampedArray): number => {
   const buffer = data.buffer;
   if (packedOf.has(buffer) || leftRaw.has(buffer)) return 0;
-  const transfer = (buffer as ArrayBuffer & { transfer?: () => ArrayBuffer }).transfer;
-  if (!(buffer instanceof ArrayBuffer) || typeof transfer !== "function" ||
+  if (!(buffer instanceof ArrayBuffer) || !canLetGo(buffer) ||
     data.byteOffset !== 0 || data.byteLength !== buffer.byteLength || buffer.byteLength < 65536 || buffer.byteLength % 4 !== 0) { leftRaw.add(buffer); return 0; }
   const byteLength = buffer.byteLength;
-  const packed = packPixelWords(new Uint32Array(buffer, 0, byteLength >>> 2));
-  if (packed.byteLength * 2 > byteLength) { leftRaw.add(buffer); return 0; }   // (hardly smaller: not worth an unpack later)
-  const { words, shared } = shareWords(packed, byteLength);
-  packedOf.set(buffer, { words, byteLength });
-  transfer.call(buffer);   // (the pixels move to a buffer nobody holds: their memory is freed; `buffer` stays as the key)
-  counts.packedCount += 1; counts.freedBytes += byteLength;
-  if (shared) counts.sharedCount += 1; else counts.packedBytes += words.byteLength;
-  return byteLength - (shared ? 0 : words.byteLength);
+  const words = new Uint32Array(buffer, 0, byteLength >>> 2), made: Uint8Array[] = [];
+  let packedLength = 0;
+  for (let at = 0; at < words.length; at += BAND_PIXELS) {
+    const band = packPixelWords(words.subarray(at, at + BAND_PIXELS));
+    packedLength += band.length;
+    if (packedLength * 2 > byteLength) { leftRaw.add(buffer); return 0; }   // (hardly smaller: not worth an unpack later)
+    made.push(band);
+  }
+  let added = 0;
+  const bands = made.map((band, k) => {
+    const { bytes, shared } = shareBand(band, Math.min(BAND_PIXELS, words.length - k * BAND_PIXELS));
+    if (!shared) added += bytes.length;
+    return bytes;
+  });
+  packedOf.set(buffer, { bands, byteLength });
+  letBufferGo(buffer);   // (`buffer` stays as the key)
+  counts.packedCount += 1; counts.freedBytes += byteLength; counts.packedBytes += added;
+  if (!added) counts.sharedCount += 1;
+  return byteLength - added;
 };
 
 const unpackedBytes = (buffer: ArrayBufferLike): Uint8ClampedArray | null => {
   const packed = packedOf.get(buffer);
   if (!packed) return null;
-  return new Uint8ClampedArray(unpackPixelWords(packed.words, packed.byteLength >>> 2).buffer);
+  const words = new Uint32Array(packed.byteLength >>> 2);
+  packed.bands.forEach((band, k) => { const part = words.subarray(k * BAND_PIXELS, (k + 1) * BAND_PIXELS); unpackPixelWords(band, part.length, part); });
+  return new Uint8ClampedArray(words.buffer);
 };
 
 // A few unpacked pictures are kept for a moment (the same picture is often asked for twice in a row).
@@ -179,7 +247,7 @@ export const knownSamePixels = (left: PixelPicture, right: PixelPicture): boolea
   if (a === b || rootOf(a) === rootOf(b)) return true;
   const pa = packedOf.get(a), pb = packedOf.get(b);
   if (!pa || !pb) return null;
-  return pa.words === pb.words || (pa.byteLength === pb.byteLength && sameWords(pa.words, pb.words));
+  return pa.byteLength === pb.byteLength && pa.bands.every((band, k) => sameBytes(band, pb.bands[k]));
 };
 
 export const framePictureStoreStats = () => ({ ...counts });

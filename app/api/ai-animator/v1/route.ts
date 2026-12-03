@@ -8,11 +8,14 @@ import { isV1LiveKey, readV1Live, withV1Live } from "@/src/lib/ai/v1Animator/v1T
 import { isV1Effort } from "@/src/lib/ai/v1Animator/v1LunaBook";
 import { watchFalBalance } from "@/src/lib/account/falBalanceWatch";
 
+// (Nov 27 night) copy-by-look jobs, by owner + animation (kept on globalThis: one map however the dev server loads this file)
+
 // AI ANIMATOR VERSION 1 (switch DIAMOND_V1_ANIMATOR=1, default OFF -> 404). The same account + project-owner checks as
 // /api/ai-animator/engine. The runner (Luna turn, engine jobs, versions, undo / redo / cancel) is v1AnimatorCore.ts.
 //   POST { action: "turn", projectId, animationId?, message, recentConversation? } -> { turn, animation, started }
 //   POST { action: "undo" | "redo" | "cancel", projectId, animationId, layers? }  -> { animation, result, resultVersion, resultError }
 //   POST { action: "layer", projectId, animationId, layerId, count }               -> { animation } (the canvas layer it was put on)
+//   POST { action: "fix", projectId, animationId, version, fixes }                 -> { animation, result, ... } (Fix frames: a free fix kept as a new version)
 //   GET  ?projectId&animationId[&layers=0][&from=K]                                -> { animation, result, resultVersion, resultError, resultTotal }
 //        (Nov 15) the pictures come in PIECES: `result` holds the pictures from picture K on (as many as fit one piece), `resultTotal` = how many there are
 //   GET  ?projectId (no animationId)                                                 -> { animation (the latest, or null), lines, canvas (the book's picture limits or null) }
@@ -118,6 +121,54 @@ export async function POST(request: Request) {
     // undo / redo change the version on the canvas: its pictures come back with the answer (unless { layers: false }: the panel kept them)
     return NextResponse.json({ animation: out.animation, ...withResult(who.ownerId, projectId!, animationId, body.action !== "cancel" && body.action !== "continueStory" && body.action !== "dropStory" && body.layers !== false) });
   }
+  if (body.action === "fix") {   // (Arthur + dad, Nov 27) Fix frames: the person's own free fix of the pictures, kept as a new version (no engine, no AI, no credits)
+    if (!animationId) return NextResponse.json({ error: "The animation identity is required." }, { status: 400 });
+    // (Nov 28, the human manual editor) sameOn = his ONE fix put in the same place on the pictures from..to (his own picture is already fixed)
+    let fixes: unknown = body.fixes;
+    // moves = where he showed it goes on some of them: [picture, dx, dy] - between two of those it goes in a straight line, before the
+    // first and after the last it stays where that one is (his own picture is 0, 0)
+    const on = body.sameOn as { from?: unknown; to?: unknown; moves?: unknown; follow?: unknown; ownFrom?: unknown; ownClean?: unknown; dry?: unknown; start?: unknown; skip?: unknown; shown?: unknown } | undefined;
+    // (Nov 28) follow = nothing was placed by hand: the server looks where the thing is on every picture by itself (pixels only, no AI)
+    let follow: { from: number; to: number; ownFrom?: number; ownClean?: boolean; dry?: boolean; start?: { picture: number; dx: number; dy: number } } | undefined;
+    if (on && Array.isArray(fixes) && fixes.length === 1 && typeof fixes[0] === "object" && fixes[0] !== null && Number.isInteger(on.from) && Number.isInteger(on.to) && (on.from as number) >= 0 && (on.to as number) >= (on.from as number) && (on.to as number) - (on.from as number) < 5000) {
+      if (on.follow === true && !(Array.isArray(on.moves) && on.moves.length)) {
+        if ("rub" in (fixes[0] as object)) { const { rub: _rub, ...rest } = fixes[0] as Record<string, unknown>; void _rub; fixes = [rest]; }
+        follow = { from: on.from as number, to: on.to as number, ...(Number.isInteger(on.ownFrom) ? { ownFrom: on.ownFrom as number } : {}), ...(on.ownClean === true ? { ownClean: true } : {}), ...(on.dry === true ? { dry: true } : {}) };
+        // (he put the box right on one picture: the looking starts there)
+        const st = on.start as { picture?: unknown; dx?: unknown; dy?: unknown } | undefined;
+        if (follow.dry && st && Number.isInteger(st.picture) && Number.isFinite(st.dx) && Number.isFinite(st.dy) && Math.abs(st.dx as number) < 20000 && Math.abs(st.dy as number) < 20000) follow.start = { picture: st.picture as number, dx: Math.round(st.dx as number), dy: Math.round(st.dy as number) };
+      }
+      else {
+      const one = fixes[0] as Record<string, unknown>, all: unknown[] = [];
+      // (Nov 28: a thing that spins or comes closer) a place may also say how far it is turned (degrees) and how big (times): [.., rot, scale]
+      const own = Number(one.picture), pts: [number, number, number, number, number][] = [[own, 0, 0, 0, 1]];
+      if (Array.isArray(on.moves)) for (const m of on.moves.slice(0, 2000)) if (Array.isArray(m) && (m.length === 3 || m.length === 5) && m.every((v) => Number.isFinite(v)) && Math.round(m[0]) !== own) pts.push([Math.round(m[0]), Number(m[1]), Number(m[2]), m.length === 5 ? Number(m[3]) : 0, m.length === 5 ? Number(m[4]) : 1]);
+      pts.sort((a, b) => a[0] - b[0]);
+      const shape = (v: readonly number[]) => ({ dx: Math.round(v[1]), dy: Math.round(v[2]), rot: Math.round(v[3] * 10) / 10, scale: Math.round(v[4] * 1000) / 1000 });
+      const at = (p: number) => {
+        if (p <= pts[0][0]) return shape(pts[0]);
+        for (let k = 1; k < pts.length; k += 1) if (p <= pts[k][0]) { const a = pts[k - 1], b = pts[k], t = (p - a[0]) / Math.max(1, b[0] - a[0]); return shape(a.map((v, i) => v + (b[i] - v) * t)); }
+        return shape(pts[pts.length - 1]);
+      };
+      // (Nov 28 19:15) skip = the pictures where the thing could not be seen and he did not show it: they stay as they are
+      const skip = new Set<number>(Array.isArray(on.skip) ? on.skip.slice(0, 5000).filter((v): v is number => Number.isInteger(v)) : []);
+      // (Nov 28 night) shown = the pictures where HE put the box (or that lie between two he put it on): only there may his own
+      // rub-out stand in when the thing cannot be made out (`rub`); everywhere else it is taken off the fix
+      const shown = new Set<number>(Array.isArray(on.shown) ? on.shown.slice(0, 5000).filter((v): v is number => Number.isInteger(v)) : []);
+      const { rub, ...plain } = one as Record<string, unknown> & { rub?: unknown };
+      for (let p = on.from as number; p <= (on.to as number); p += 1) if (p !== one.picture && !skip.has(p)) all.push({ ...(rub !== undefined && shown.has(p) ? one : plain), picture: p, move: at(p) });
+      // (ownClean: his own picture is done by the server too - what he painted there was only the message, it is not kept)
+      if (on.ownClean === true) all.push({ ...plain });
+      fixes = all;
+      }
+    }
+    const out = await v1Animator().fix(who.ownerId, projectId!, animationId, Number(body.version), fixes, body.quiet === true, follow);
+    if (!out.ok) return NextResponse.json({ error: out.error }, { status: out.status });
+    // (Nov 28) only where the thing is on each picture was asked for: nothing changed, no pictures come back
+    if (follow?.dry) return NextResponse.json({ animation: out.animation, places: out.places ?? [], lost: out.lost ?? 0, ...((out as { previews?: unknown }).previews ? { previews: (out as { previews?: unknown }).previews } : {}) });
+    // (Nov 28) quiet = his own strokes are already on the canvas: only the new version comes back, no pictures (fast, nothing re-placed)
+    return NextResponse.json({ animation: out.animation, ...(out.lost ? { lost: out.lost } : {}), ...(out.missed ? { missed: out.missed } : {}), ...(body.quiet === true ? {} : withResult(who.ownerId, projectId!, animationId, true)) });
+  }
   if (body.action === "layer") {
     const layerId = text(body.layerId, 256), count = Number(body.count);
     if (!animationId || !layerId) return NextResponse.json({ error: "The animation and layer identities are required." }, { status: 400 });
@@ -152,6 +203,11 @@ export async function GET(request: Request) {
   }
   const animation = animationId ? v1Animator().get(who.ownerId, projectId!, animationId) : null;
   if (!animation) return NextResponse.json({ error: v1Animator().say("animation_missing") }, { status: 404 });
+  // (Dec 3) &picture=K&of=N = only picture K of version N (K < 0: only how many), for the hand editor
+  if (url.searchParams.has("picture")) {
+    const at = Number(url.searchParams.get("picture")), of = Number(url.searchParams.get("of"));
+    return NextResponse.json({ one: Number.isInteger(at) && Number.isInteger(of) ? v1Animator().onePicture?.(who.ownerId, projectId!, animationId, of, at) ?? null : null });
+  }
   const from = Number(url.searchParams.get("from") ?? 0);
   return NextResponse.json({ animation, ...withResult(who.ownerId, projectId!, animationId, url.searchParams.get("layers") !== "0", Number.isInteger(from) && from > 0 ? from : 0) });
 }

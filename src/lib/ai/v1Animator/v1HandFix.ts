@@ -43,11 +43,12 @@ export function handFixWords(fix: V1HandFix) {
   const steps = fix.firstStep === fix.lastStep ? `step ${fix.firstStep}` : `steps ${fix.firstStep}–${fix.lastStep}`;
   const frames = fix.fromFrame !== null && fix.toFrame !== null ? `, frames about ${fix.fromFrame}–${fix.toFrame}` : "";
   const where = `${steps.charAt(0).toUpperCase()}${steps.slice(1)}: about ${fix.fromS}–${fix.toS} s${frames}.`;
-  const last = fix.toFrame !== null ? `frame ${fix.toFrame}` : `${fix.toS} s`;
+  // (Arthur + dad, Nov 28: the human manual editor) the normal Eraser / Pencil on the AI's frames; every fix is kept by the AI by itself
+  // (V1FixBar.tsx), so the next AI change goes on from the fixed frames
   const how = [
-    `Press Take me there: it opens ${fix.fromFrame !== null ? `frame ${fix.fromFrame}` : `${fix.fromS} s`} with the Eraser and Onion skin on, so you see the frames around it.`,
-    "Erase what's wrong with the Eraser, or draw what's missing with the Brush.",
-    `Go frame by frame on the timeline up to ${last}.`,
+    `Press Take me there: it goes to ${fix.fromFrame !== null ? `frame ${fix.fromFrame}` : `${fix.fromS} s`} and picks the Eraser.`,
+    `Erase what's wrong, or pick the Pencil and draw what's missing. Then press Next frame and do it again${fix.toFrame !== null ? `, up to frame ${fix.toFrame}` : ""}.`,
+    "It's free, and the AI keeps every fix: your next change or “make it longer” starts from your fixed frames.",
   ];
   const remake = fix.remake
     ? fix.remake.whole ? `Remake the whole animation with this change: this makes the whole ${fix.remake.seconds}-second animation again.`

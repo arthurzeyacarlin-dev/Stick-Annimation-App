@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { guidance, setGuidanceLevel } from "@/src/lib/learn/guidance";   // (Nov 29: stopping the tour = fewer tips, the stuck moments still teach)
 import { usePathname, useRouter } from "next/navigation";
 import { useAccountSession } from "@/src/components/account/AccountSessionProvider";
 import { DiamondLogo } from "@/src/components/chrome/DiamondLogo";
@@ -10,7 +11,7 @@ import { queueAnimateStart } from "@/src/components/workspace/ai/aiStart";
 // 2026-10-26). Each step outlines ONE thing with a blue glow and a card that explains it. Nothing can be clicked while
 // learning. It appears once; Settings → Guided tour starts it again.
 type Where = "home" | "credits" | "editor";
-type Step = { where: Where; title: string; text: string; find: () => HTMLElement | null };
+type Step = { must?: boolean; /* (Arthur, Nov 28) something he HAS to know: blue glowing card, and Next waits 5 seconds */ where: Where; title: string; text: string; find: () => HTMLElement | null };
 
 const visible = (element: Element | null | undefined): HTMLElement | null => {
   if (!element) return null;
@@ -34,12 +35,12 @@ const byAiTab = () => firstVisible(document.querySelectorAll(".ai-top-field"))
 // (Nov 23, Arthur: "any person ... will still get guided"; the old tour was 12 steps, 7 of them on Home before anything was
 // made, and the AI was step 10) seven short steps: how to animate first, then the editor's four main places.
 const STEPS: Step[] = [
-  { where: "home", title: "Type it, it gets animated", text: "Type what you want to see, in plain words: “a robot does a funny dance”. The AI animates it for real and opens it in a new project.", find: byTour("animate-home") },
+  { where: "home", title: "Type it, it gets animated", must: true, text: "Type what you want to see, in plain words: “a robot does a funny dance”. The AI animates it for real and opens it in a new project.", find: byTour("animate-home") },
   { where: "home", title: "Your projects", text: "Every animation you make is saved here. Open any of them to watch, change or export it.", find: byTour("open-project") },
   { where: "home", title: "Your AI credits", text: "Animating with AI uses credits. This shows how many you have left and what you used.", find: byTour("ai-dashboard") },
   // UX Step 1 (Arthur, Nov 11): the same tour walks on into the editor, so a stranger knows what to do first.
-  { where: "editor", title: "Animate anything", text: "Type here (or press ⌘K) and say what should happen. You see the plan and its exact price before anything is made.", find: byAiTab },
-  { where: "editor", title: "Or draw it yourself", text: "This is your canvas. Pick a tool on the left (Pencil, Eraser, Fill, Text…) and draw on any frame, also on what the AI made.", find: byTour("canvas") },
+  { where: "editor", must: true, title: "Animate anything", text: "Type here (or press ⌘K) and say what should happen. You see the plan and its exact price before anything is made.", find: byAiTab },
+  { where: "editor", must: true, title: "Then change it yourself", text: "This is your canvas. When the AI has made your animation, pick a tool on the left (Pencil, Eraser, Fill…) and change any frame. With Multi-Frame, the blue button at the top, one change goes on every frame.", find: byTour("canvas") },
   { where: "editor", title: "The timeline", text: "Every frame of your animation, one after another. Click a frame to see it or draw on it.", find: byTour("timeline") },
   { where: "editor", title: "Play and Export", text: "Press Play to watch it. When it looks right, Export (top right) turns it into a video or a GIF you can share.", find: byTour("play") },
 ];
@@ -104,6 +105,15 @@ export function LearnMode() {
   // While learning: keep the outline on the target, take the user to the right screen.
   const active = !!saved?.active;
   const stepIndex = saved?.step ?? 0;
+  // (Arthur, Nov 28: "things the user has to read, not just skip through... a 5-second time limit") a must-read step: Next and Stop
+  // wait five seconds, counted down on the button
+  const mustRead = Boolean(saved?.active && STEPS[stepIndex]?.must);
+  const [wait, setWait] = useState(0);
+  useEffect(() => {
+    const start = window.setTimeout(() => setWait(mustRead ? 5 : 0), 0);
+    const timer = mustRead ? window.setInterval(() => setWait((left) => (left > 0 ? left - 1 : 0)), 1000) : 0;
+    return () => { window.clearTimeout(start); if (timer) window.clearInterval(timer); };
+  }, [mustRead, stepIndex]);
   useEffect(() => {
     if (!active) return;
     const step = STEPS[stepIndex];
@@ -143,10 +153,10 @@ export function LearnMode() {
 
   useEffect(() => {
     if (!active) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setConfirmStop((value) => !value); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && wait === 0) setConfirmStop((value) => !value); };   // (not while a must-read step is counting down)
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [active]);
+  }, [active, wait]);
 
   if (!userId || !saved) return null;
 
@@ -183,13 +193,11 @@ export function LearnMode() {
     const left = Math.max(4, rect.left - pad), top = Math.max(4, rect.top - pad);
     return { left, top, width: Math.min(innerWidth - 4, rect.left + rect.width + pad) - left, height: Math.min(innerHeight - 4, rect.top + rect.height + pad) - top };
   })() : null;
-  // the side with more room wins (the Stop / Next bar takes the bottom 76 px); a target with no room on either side gets the card inside.
-  const roomBelow = ring ? innerHeight - 76 - (ring.top + ring.height) : 0, roomAbove = ring ? ring.top : 0;
-  const place = !ring ? "below" : roomBelow >= CARD && roomBelow >= roomAbove ? "below" : roomAbove >= CARD ? "above" : roomBelow >= CARD ? "below" : "inside";
-  const below = place === "below";
-  const cardTop = !ring ? undefined : place === "below" ? ring.top + ring.height + 14 : place === "inside" ? Math.max(12, Math.min(ring.top + ring.height - CARD + 8, innerHeight - 76 - CARD)) : undefined;
-  const cardBottom = ring && place === "above" ? Math.max(innerHeight - ring.top + 14, 84) : undefined;   // (84: clear of the Stop / Next bar)
-  const cardLeft = rect ? Math.min(Math.max(12, rect.left + rect.width / 2 - 170), innerWidth - 352) : 0;
+  // (Arthur, Nov 28: "that box, I want it to just stay anchored") the card no longer jumps to each control: it stays at the bottom
+  // middle, right above the Stop / Next bar - and only goes to the top middle for a control that sits where the card would be.
+  const cardWide = Math.min(340, innerWidth - 24), anchorLeft = Math.max(12, (innerWidth - cardWide) / 2);
+  const overCard = (y0: number, y1: number) => Boolean(ring && ring.top < y1 && ring.top + ring.height > y0 && ring.left < anchorLeft + cardWide && ring.left + ring.width > anchorLeft);
+  const anchorTop = overCard(innerHeight - 84 - CARD - 8, innerHeight) && !overCard(0, 60 + CARD + 8);
   const finish = () => { setFinishing(false); save({ seen: true, active: false, step: 0 }); };
   const filled = finishing ? STEPS.length : stepIndex;
   const goNext = () => {
@@ -206,15 +214,14 @@ export function LearnMode() {
         <div aria-hidden="true" className="da-learn-ring" style={{ left: ring.left, top: ring.top, width: ring.width, height: ring.height }} />
       )}
       {rect && (
-        <div role="status" className="da-learn-card" style={{ left: Math.max(12, cardLeft), top: cardTop, bottom: cardBottom }}>
-          {place !== "inside" && <span aria-hidden="true" className="da-learn-tip" data-below={below ? "true" : undefined} style={{ left: Math.min(Math.max(rect.left + rect.width / 2 - Math.max(12, cardLeft), 20), 320) - 7 }} />}
+        <div role="status" className="da-learn-card" data-must={step.must ? "" : undefined} style={anchorTop ? { left: anchorLeft, top: 60 } : { left: anchorLeft, bottom: 84 }}>
           <span className="da-learn-count">Step {stepIndex + 1} of {STEPS.length}</span>
           <strong>{step.title}</strong>
           <span className="da-learn-text">{step.text}</span>
         </div>
       )}
       {lost && (
-        <div role="status" className="da-learn-card da-learn-lost">
+        <div role="status" className="da-learn-card da-learn-lost" data-must={step.must ? "" : undefined}>
           <strong>{step.title}</strong>
           <span className="da-learn-text">{step.where === "editor" ? "Opening a new project so we can show you this. One moment…" : `${step.text} (It isn't on this screen right now. Press Next to keep going.)`}</span>
         </div>
@@ -226,8 +233,8 @@ export function LearnMode() {
           ))}
         </div>
         <span className="da-learn-num">{Math.min(stepIndex + 1, STEPS.length)}/{STEPS.length}</span>
-        <button type="button" className="da-learn-quiet da-learn-small" onClick={() => setConfirmStop(true)}>Stop</button>
-        <button type="button" className="da-learn-primary da-learn-small" onClick={goNext} disabled={finishing}>{last ? "Finish" : "Next"}</button>
+        <button type="button" className="da-learn-quiet da-learn-small" disabled={wait > 0} onClick={() => setConfirmStop(true)}>Stop</button>
+        <button type="button" className="da-learn-primary da-learn-small" onClick={goNext} disabled={finishing || wait > 0}>{last ? "Finish" : "Next"}{wait > 0 ? ` (${wait})` : ""}</button>
       </div>
       {confirmStop && (
         <div role="dialog" aria-modal="true" className="da-learn-scrim" style={{ zIndex: 9010 }}>
@@ -235,7 +242,7 @@ export function LearnMode() {
             <h3>Stop guided tour?</h3>
             <p>You can start it again any time in Settings.</p>
             <div className="da-learn-actions">
-              <button type="button" className="da-learn-quiet" onClick={() => { setConfirmStop(false); finish(); }}>Stop</button>
+              <button type="button" className="da-learn-quiet" onClick={() => { setConfirmStop(false); finish(); if (guidance().level === "full") void setGuidanceLevel("less"); }}>Stop</button>
               <button type="button" className="da-learn-primary" onClick={() => setConfirmStop(false)}>Keep going</button>
             </div>
           </div>
@@ -247,6 +254,8 @@ export function LearnMode() {
 
 /** The tour's look; the after-first-animation guide (FirstAnimationGuide.tsx) uses the same, so it feels like one app. */
 export const LEARN_CSS = `
+.da-learn-card[data-must] { border-color: var(--da-accent, #0066ff) !important; box-shadow: 0 0 0 2px var(--da-accent, #0066ff), 0 0 26px rgba(0, 102, 255, .5), 0 12px 32px rgba(0, 0, 0, .5) !important; }
+.da-learn-primary:disabled, .da-learn-quiet:disabled { opacity: .55; cursor: default; }
 .da-learn-scrim { position: fixed; inset: 0; z-index: 9000; display: grid; place-items: center; padding: 16px; background: var(--da-scrim); }
 .da-learn-welcome { position: relative; overflow: hidden; isolation: isolate; width: min(440px, 100%); padding: 34px 28px 28px; border-radius: 12px; border: 1px solid #3a3a41; text-align: center; color: #f5f5f6;
   background: var(--da-panel); box-shadow: var(--da-shadow-pop); }
@@ -275,7 +284,7 @@ export const LEARN_CSS = `
 .da-learn-text { display: block; color: #d2d2d7; font-size: 13.5px; line-height: 1.55; }
 .da-learn-tip { position: absolute; bottom: -8px; width: 14px; height: 14px; transform: rotate(45deg); background: #111113; border-right: 1px solid var(--da-border); border-bottom: 1px solid var(--da-border); }
 .da-learn-tip[data-below] { bottom: auto; top: -8px; border: 0; border-left: 1px solid var(--da-border); border-top: 1px solid var(--da-border); }
-.da-learn-lost { left: 50%; top: 90px; transform: translateX(-50%); width: 380px; }
+.da-learn-lost { left: 50%; bottom: 84px; transform: translateX(-50%); width: 380px; }   /* (Nov 28: anchored like every step's card, right above the Stop / Next bar) */
 .da-learn-bar { position: fixed; z-index: 9004; left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; width: min(420px, calc(100vw - 24px)); padding: 8px 8px 8px 14px;
   border-radius: 12px; border: 1px solid var(--da-border); background: var(--da-panel); color: #f5f5f6; box-shadow: var(--da-shadow-pop); }
 .da-learn-track { display: flex; gap: 3px; flex: 1 1 auto; }

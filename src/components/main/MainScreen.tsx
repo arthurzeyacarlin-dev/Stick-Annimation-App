@@ -54,7 +54,8 @@ function useGreeting(userId: string | null) {
 
 export function MainScreen(props: Props) {
   const { firstName, recent, mainRef, newProjectButtonRef, recentButtonRef, openProjectButtonRef } = props;
-  const greeting = useGreeting(useAccountSession()?.id ?? null);
+  const accountId = useAccountSession()?.id ?? null;
+  const greeting = useGreeting(accountId);
   // The first visit gets brand-new words everywhere (Arthur): nothing about "jumping back" or "where you left off".
   const firstVisit = greeting !== "Welcome back";
   // (Nov 23, Arthur: "Home asks a question with no answer box") the answer box: type it here, and a new project opens with the
@@ -101,7 +102,7 @@ export function MainScreen(props: Props) {
     props.onNewProject();
   };
   // a blank project still opens the animate window for someone who has never made an animation (Esc closes it)
-  const newProject = () => { if (V1_ANIMATOR_UI_ENABLED && landedCount() === 0) queueAnimateStart(""); props.onNewProject(); };
+  const newProject = () => { if (V1_ANIMATOR_UI_ENABLED && landedCount(accountId) === 0) queueAnimateStart(""); props.onNewProject(); };
   return (
     <div className={styles.screen}>
 
@@ -132,6 +133,8 @@ export function MainScreen(props: Props) {
               </form>
             )}
             {V1_ANIMATOR_UI_ENABLED && <p className={styles.promptNote}>A move, a stunt or a whole story. You see the plan and its exact price before anything is made.</p>}
+            {/* (Nov 29, Arthur: "I still don't know the flow. Just by reading.") the flow, in one line, where every user starts */}
+            {V1_ANIMATOR_UI_ENABLED && <p className={styles.promptNote} data-home-flow=""><b>How it goes:</b> tell the AI what happens → it animates it → change it (ask the AI, or by hand with Multi-Frame: change one frame and it does the same on every frame) → make it longer → export. Or skip the AI and draw it all yourself.</p>}
           </section>
 
           <div className={styles.work}>

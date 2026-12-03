@@ -1,4 +1,4 @@
-import { engineBlockScene } from "../../../../lib/ai/engineBlocks/engineBlockScene.ts";
+import { engineBlockScene, resampleIndex } from "../../../../lib/ai/engineBlocks/engineBlockScene.ts";
 import type { EngineBlockResult } from "../../../../lib/ai/engineBlocks/engineBlocksContract";
 import type { EngineDrawingBridge } from "../engineDrawingBridge";
 import type { V1PlaceTarget, V1Placer, V1VersionPictures } from "./v1AnimatorController.ts";
@@ -85,15 +85,19 @@ export function v1EvenRateIndices(copyOfPrev: readonly boolean[]): number[] {
 
 // which pictures are (nearly) the same as the one before: each is drawn small once and its see-through outline compared
 // (a browser without a canvas - or any error - = no picture counts as a copy, so nothing changes)
+const smallOf = new WeakMap<object, Float32Array>();   // (Dec 3: a stand-in of a big clip's picture -> that small outline, taken when it was made)
+function smallOutlines(): ((im: CanvasImageSource | null) => Float32Array | null) | null {
+  const W = 64, H = 36;
+  const canvas: { getContext(id: "2d", o?: unknown): CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null } | null =
+    typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(W, H) : typeof document !== "undefined" ? Object.assign(document.createElement("canvas"), { width: W, height: H }) : null;
+  const ctx = canvas?.getContext("2d", { willReadFrequently: true }) as CanvasRenderingContext2D | null;
+  if (!ctx) return null;
+  return (im) => { if (!im) return null; const known = smallOf.get(im); if (known) return known; ctx.clearRect(0, 0, W, H); ctx.drawImage(im, 0, 0, W, H); const d = ctx.getImageData(0, 0, W, H).data; const a = new Float32Array(W * H); for (let k = 0; k < W * H; k++) a[k] = d[k * 4 + 3] / 255; return a; };
+}
 function copyFlags(images: readonly (CanvasImageSource | null)[]): boolean[] {
   const none = images.map(() => false);
   try {
-    const W = 64, H = 36;
-    const canvas: { getContext(id: "2d", o?: unknown): CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null } | null =
-      typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(W, H) : typeof document !== "undefined" ? Object.assign(document.createElement("canvas"), { width: W, height: H }) : null;
-    const ctx = canvas?.getContext("2d", { willReadFrequently: true }) as CanvasRenderingContext2D | null;
-    if (!ctx) return none;
-    const alphaOf = (im: CanvasImageSource | null) => { if (!im) return null; ctx.clearRect(0, 0, W, H); ctx.drawImage(im, 0, 0, W, H); const d = ctx.getImageData(0, 0, W, H).data; const a = new Float32Array(W * H); for (let k = 0; k < W * H; k++) a[k] = d[k * 4 + 3] / 255; return a; };
+    const alphaOf = smallOutlines(); if (!alphaOf) return none;
     const diffs: number[] = [0];
     let prev = alphaOf(images[0] ?? null);
     for (let i = 1; i < images.length; i++) {
@@ -114,16 +118,32 @@ type Wait = (ms: number) => Promise<void>;
 const realWait: Wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const PAUSE_SETTLE_MS = 50, PAUSE_MAX_MS = 3000;
 
-export function createV1CanvasPlacer(bridge: EngineDrawingBridge & { setFps?: (fps: number) => void } & PlaybackControls & V1ClearBridge, decode: Decode, wait: Wait = realWait): V1Placer & { forget: () => void; clearCanvas: (scope: V1ClearScope, layer: { layerId: string; count: number } | null) => boolean; layerId: () => string | null } {
+export function createV1CanvasPlacer(bridge: EngineDrawingBridge & { setFps?: (fps: number) => void } & PlaybackControls & V1ClearBridge, decode: Decode, wait: Wait = realWait): V1Placer & { forget: () => void; clearCanvas: (scope: V1ClearScope, layer: { layerId: string; count: number } | null) => boolean; layerId: () => string | null; shown: () => { animationId: string; version: number; pictures: number[] } | null } {
   let placed: Placed | null = null;
-  const decoded = new Map<string, (CanvasImageSource | null)[]>(); // "animation:version" -> pictures (Undo/Redo = instant)
+  const decoded = new Map<string, (CanvasImageSource | null)[]>(); // "animation:version" -> pictures, until they are on the canvas
   const evenRate = new Map<string, number[]>(); // (Nov 21) "animation:version" -> the picture to show for every picture (one even rate)
+  // (Dec 3, memory) some pictures of a BIG clip while the rest still comes in: each is made and packed as it will be on the canvas, and its
+  // text and decoded picture are let go. What goes on is a short name for it. (A canvas that is not ready gives the text back unchanged.)
+  const stands = new Map<string, CanvasImageSource>(); let standNo = 0;
+  const ahead = async (urls: readonly (string | null)[], stage: [number, number], first: boolean): Promise<(string | null)[]> => {
+    if (first) stands.clear();
+    const outline = smallOutlines(), out: (string | null)[] = [];
+    for (const url of urls) {   // (one at a time: the page stays alive while a picture loads)
+      const [image] = await decode([url]), stand = image ? bridge.makePicture?.(image, stage) ?? null : null;
+      if (!image || !stand) { out.push(url); continue; }
+      const small = outline?.(image); if (small) smallOf.set(stand, small);
+      const name = `made:${(standNo += 1)}`; stands.set(name, stand); out.push(name);
+    }
+    return out;
+  };
   const placer = async (target: V1PlaceTarget, made: V1VersionPictures) => {
     const key = `${target.animationId}:${target.version}`;
     let decodedImages = decoded.get(key);
     // (Nov 14, his desk story: versions of 172, 479, 560 and 792 pictures were all kept here, and the page ran out of memory while
     // placing the fourth) only the version being placed is kept; an older one is decoded again when Undo / Redo asks for it
-    if (!decodedImages) { decoded.clear(); evenRate.clear(); decodedImages = await decode(made.pictures); decoded.set(key, decodedImages); }
+    if (!decodedImages) { decoded.clear(); evenRate.clear(); 
+      const here = await decode(made.pictures.map((url) => (url && stands.has(url) ? null : url)));
+      decodedImages = made.pictures.map((url, i) => (url && stands.get(url)) || here[i]); decoded.set(key, decodedImages); }
     if (!decodedImages.some(Boolean)) return false;
     // (Nov 21) one even rate on screen - only when the project shows more than 12 pictures a second (at 12 every second picture is shown anyway)
     const shownFps = v1PlacementFps(bridge.info()?.fps ?? null, made.fps, target.fps);
@@ -137,9 +157,15 @@ export function createV1CanvasPlacer(bridge: EngineDrawingBridge & { setFps?: (f
     const wasPlaying = bridge.isPlaying?.() === true && bridge.pausePlayback?.() === true;
     if (wasPlaying) for (let waited = 0; bridge.isPlaying?.() && waited < PAUSE_MAX_MS; waited += PAUSE_SETTLE_MS) await wait(PAUSE_SETTLE_MS);
     if (wasPlaying) await wait(PAUSE_SETTLE_MS); // (the paused frame is restored first, so it never lands on top of the placement)
-    try { return placeNow(target, pictures, images); } finally { if (wasPlaying) void wait(PAUSE_SETTLE_MS).then(() => bridge.resumePlayback?.()); } // (after the placed frame is drawn)
+    // (Dec 3) the decoded pictures are let go once they are on the canvas: the app's own Undo / Redo needs none of them, and a coloured
+    // clip of 208 held 600 MB of text and up to 1.8 GB of decoded pictures. (Not placed = kept for the next try.)
+    try { const done = placeNow(target, pictures, images, indices); if (done) { decoded.clear(); stands.clear(); } return done; }
+    catch (error) { decoded.clear(); stands.clear(); throw error; }   // (the page got another shape: these pictures are for the old one)
+    finally { if (wasPlaying) void wait(PAUSE_SETTLE_MS).then(() => bridge.resumePlayback?.()); } // (after the placed frame is drawn)
   };
-  const placeNow = (target: V1PlaceTarget, pictures: V1VersionPictures, images: (CanvasImageSource | null)[]) => {
+  // (Nov 27, edit by example) which of the animator's pictures each timeline frame shows, for the version on the canvas (read only)
+  let shown: { animationId: string; version: number; pictures: number[] } | null = null;
+  const placeNow = (target: V1PlaceTarget, pictures: V1VersionPictures, images: (CanvasImageSource | null)[], indices: readonly number[]) => {
     const projectFps = bridge.info()?.fps ?? null;
     const fps = v1PlacementFps(projectFps, pictures.fps, target.fps);
     if (fps !== projectFps && bridge.setFps) bridge.setFps(fps);
@@ -155,9 +181,10 @@ export function createV1CanvasPlacer(bridge: EngineDrawingBridge & { setFps?: (f
     if (!ok) return false;
     const layerId = bridge.info()?.layerId ?? into?.layerId ?? null;
     placed = layerId ? { animationId: target.animationId, layerId, count } : null;
+    shown = { animationId: target.animationId, version: target.version, pictures: resampleIndex(pictures.pictures.length, pictures.fps, fps).map((j) => indices[j] ?? j) };
     return placed ? { layerId: placed.layerId, count } : true;
   };
-  const forget = () => { placed = null; decoded.clear(); evenRate.clear(); };
+  const forget = () => { placed = null; shown = null; decoded.clear(); evenRate.clear(); stands.clear(); };
   const clearCanvas = (scope: V1ClearScope, layer: { layerId: string; count: number } | null) => {
     if (!bridge.clearCanvas) return false;
     const layerIds = [...new Set([placed?.layerId, layer?.layerId].filter((id): id is string => Boolean(id)))];
@@ -165,5 +192,5 @@ export function createV1CanvasPlacer(bridge: EngineDrawingBridge & { setFps?: (f
     if (ok) forget();
     return ok;
   };
-  return Object.assign(placer, { forget, clearCanvas, layerId: () => placed?.layerId ?? null }); // (layerId: the AI layer, left out of the canvas picture)
+  return Object.assign(placer, { ahead, forget, clearCanvas, layerId: () => placed?.layerId ?? null, shown: () => shown }); // (layerId: the AI layer, left out of the canvas picture)
 }

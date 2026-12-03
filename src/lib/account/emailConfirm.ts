@@ -9,6 +9,7 @@ import { accountUsedTrial, readAccountPlanRecord, setTrialGate, startTrialAfterC
 import { sendAccountMail } from "./accountMail";
 import { inboxHash, isConfirmCodeShape, isDisposableEmail, normalizeInbox, parseInboxList } from "./inbox";
 import { OWNER_EMAILS } from "./owner";
+import { trialGateOffHere } from "./plans";
 import { ownerAlert } from "./ownerAlerts";
 
 // (Dad, Nov 26) CONFIRM THE EMAIL, ONE FREE TRIAL PER REAL INBOX.
@@ -89,6 +90,7 @@ async function inboxTrialTaken(inbox: string, ownerId: string): Promise<boolean>
 
 /** Right after a sign-up: the trial waits for the email; or, when this inbox already had a trial, no trial (sent to Plans). */
 export async function afterSignUp(user: AccountUser) {
+  if (trialGateOffHere()) { setTrialGate(user.id, null); return; }   // (a test copy on this computer: the trial starts at once, no email)
   setTrialGate(user.id, "confirm");   // first, so nothing can ever start the trial before the email is confirmed
   const inbox = normalizeInbox(user.email);
   const taken = inbox && !isExemptInbox(inbox) ? await inboxTrialTaken(inbox, user.id) : false;
@@ -98,6 +100,7 @@ export async function afterSignUp(user: AccountUser) {
 
 export type ConfirmState = "confirm" | "confirmed" | "no_trial";
 export function confirmState(ownerId: string): ConfirmState {
+  if (trialGateOffHere()) return "confirmed";   // (a test copy: nothing to confirm)
   const gate = readAccountPlanRecord(ownerId).trialGate ?? null;
   return gate === "confirm" || gate === "confirm_legacy" ? "confirm" : gate === "no_trial" ? "no_trial" : "confirmed";
 }

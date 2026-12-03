@@ -1,0 +1,1674 @@
+"use client";
+
+import type React from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { seenCopy } from "@/src/lib/multiFrame/seenOnPage";
+import { meansAdd, wholeHole } from "@/src/lib/multiFrame/meansAdd";
+import { attachRecipe, growRecipe, pieceRecipe, shapeRecipe, teachFromBox } from "@/src/lib/multiFrame/teachFromBox";
+import { createPortal } from "react-dom";
+import {
+  applyExample, cellsNear, exampleDiff, fixFrameCount, fixPictureOfFrame, fixPicturesOfFrames, markToErase, recolorOf, understand, type Understood,
+  type ExampleStep, type FixPatch, type FixRecolor, type FixPicture, type FixTiming, type PageInk, type V1FixOp,
+} from "@/src/lib/ai/v1Animator/v1FixFrames";
+import { FIX_COACH_KEY as COACH_KEY, FIX_FRAMES_EVENT, type FixFramesRequest } from "@/src/lib/ai/v1Animator/v1FixEvent";
+import { applyOwnStep, ownDiff, type OwnPic } from "@/src/lib/multiFrame/ownFrames";
+import { MultiFrameIcon } from "@/src/components/ui/ToolIcons";
+import type { EngineDrawingBridge } from "../engineDrawingBridge";
+import { setStuckAiLayer } from "@/src/lib/learn/stuckWatch";
+import { setAiLayerForBackground } from "@/src/lib/background/h3Background";
+import type { V1AnimatorController, V1VersionPictures } from "./v1AnimatorController.ts";
+
+// (Arthur + dad, Nov 28) THE HUMAN MANUAL EDITOR. There is no new tool and no other screen: the person fixes a frame of the AI
+// animation by hand with the normal Eraser and Pencil. This file does three things around that, and nothing else:
+//   1. EVERY FIX IS KEPT BY THE AI, by itself: a moment after a stroke, what changed on that frame (the frame now, next to the AI's own
+//      picture of it) is kept in the AI's OWN version of the animation (the proven fix() path, free: no AI, no credits). So the next AI
+//      edit or "make it longer" goes on from his fixed frames. Nothing is re-placed on the canvas: his strokes are already there.
+//   2. A small bar says so ("Frame 31 fixed. The AI keeps it.") and gives the two things that make it fast: Next frame, and
+//      "Same fix on more frames" (his exact fix, in the same place, on the frames he slides to - for something that stays still).
+//      Nothing here finds or follows anything: he says where, the app only repeats.
+//   3. It teaches it: the first time the Eraser or the Pencil is picked on an AI animation (and from "Fix something" / "Take me there")
+//      a card shows the three steps with the tools' own names.
+// What it reads from the drawing workspace: one event when a drawing change is kept, and the frame's picture (frameInk, read only).
+
+const COMMIT_EVENT = "diamond:drawing-committed";
+// (Arthur, Nov 28: "whether the animation was made by the AI or by you, the tool always works") Multi-Frame also works on the layers
+// he drew himself: the change is read from his drawing's own pixels and put straight onto the other frames' drawings (no AI in it).
+// (Nov 29 15:47, Arthur: "I don't want him to use my drawing, never in a million years. He makes his own drawing.") Copying his
+// drawing onto his own layers' other frames is exactly that: switched off. Multi-Frame learns changes on the AI's animation.
+const OWN_LAYERS = false;
+
+type Props = {
+  readOnly: boolean;
+  controller: () => V1AnimatorController | null;
+  bridge: () => EngineDrawingBridge;
+  aiLayerId: () => string | null;
+  shown: () => { animationId: string; version: number; pictures: number[] } | null;   // which picture each timeline frame shows (the placer's own list)
+};
+type Box = { left: number; top: number; width: number; height: number };
+type Bar = { frame: number; state: "saving" | "kept" | "failed"; why?: string };
+type Last = { frame: number; picture: number; timing: FixTiming; full: ExampleStep; stage: readonly [number, number]; count: number; placed: number[] | null;
+  /** the change was made on one of his OWN layers: that drawing's name, the canvas's pixel space, and where the page's corner is in it */
+  own?: { key: string; canvas: { width: number; height: number }; origin: [number, number] };
+  /** (Nov 28 21:17, "instead of using my drawing, it draws its own") what his paint MEANS: this thing gets a new colour / goes -
+   *  done on every frame's own pixels by the recipe in `cover`. His paint itself is only the message: it is never kept. */
+  smart?: Understood; sig?: string;
+  /** (Nov 29 15:47) the AI's own picture of that frame (before his change): his box is read on it */
+  raw?: FixPicture;
+  /** (not understood yet) what his change was - a new colour, or rubbed out - so his box can teach WHICH thing */
+  teach?: { kind: "recolour" | "remove"; to: [number, number, number] | null };
+  /** (Nov 29 15:47, "the box is supposed to be around the thing I want edited") HIS box on his frame, picture pixels x, y, w, h */
+  home?: [number, number, number, number];
+  /** the change as it was first looked at: the same change looked at again never overrides what his box taught */
+  msgSig?: string;
+  /** (Nov 28) he covered a thing up (a collar filled over): the recipe to take it off the other frames' own pixels, and what else he drew */
+  cover?: { recolor: FixRecolor; rest: FixPatch | null } | null;
+  /** (Dec 2, Oliver: "a simple way ... apply it to the frames that need it") SET IT MYSELF: nothing is guessed or followed. His own change
+   *  goes where he puts the box on a few frames, in a straight line between two of them; frames outside those are left alone. */
+  show?: true;
+  /** (the Remove button) what he scribbled over is to be taken off: it was NOT kept as a drawing */
+  remove?: boolean;
+  /** (the Recolour button) ... or gets the colour he dabbed on it */
+  tint?: boolean };   // his whole fix on the frame he fixed last
+
+const canvasArea = (): Box | null => {
+  const el = document.querySelector<HTMLElement>("[data-workspace-canvas-host]")?.parentElement; if (!el) return null;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 ? { left: r.left, top: r.top, width: r.width, height: r.height } : null;
+};
+const patchPng = (p: FixPatch): string | null => {
+  const c = document.createElement("canvas"); c.width = p.w; c.height = p.h;
+  const ctx = c.getContext("2d"); if (!ctx) return null;
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(p.data), p.w, p.h), 0, 0);
+  return c.toDataURL("image/png").replace(/^data:image\/png;base64,/, "");
+};
+const opOf = (picture: number, st: ExampleStep): V1FixOp | null => {
+  const op: V1FixOp = { picture };
+  if (st.erase.length) op.erase = st.erase.slice(0, 8).map(markToErase);
+  if (st.draw) { const png = patchPng(st.draw); if (png) op.draw = { x: st.draw.x, y: st.draw.y, png }; }
+  return op.erase || op.draw ? op : null;
+};
+// (Arthur, Nov 28: "there's barely any settings") the settings of Remove / Recolour, put on the recipe before it is sent:
+// reach = how much counts as the thing (0 exact: only its surest colours, 1 normal, 2 wide: colours right next to its own too),
+// shade = Recolour keeps its light and dark, ring = Remove cleans up this much around it (tight / normal / wide).
+type MarkOpt = { reach: 0 | 1 | 2; shade: boolean; ring: 0 | 1 | 2 };
+const tuneRecolor = (rc: FixRecolor, o: MarkOpt): FixRecolor => {
+  if (rc.mask) return rc;
+  let also = rc.also ?? [];
+  if (o.reach === 0) also = [];
+  if (o.reach === 2) { const all = new Set([...rc.from, ...also]); for (const c of [...all]) for (const n of cellsNear(c)) all.add(n); also = [...all].filter((c) => !rc.from.includes(c)).sort((p, q) => p - q).slice(0, 64); }
+  const { also: _was, shade: _shade, ...rest } = rc; void _was; void _shade;
+  return { ...rest, ...(also.length ? { also } : {}), ...(rc.to && o.shade ? { shade: true } : {}), ...(rc.to ? {} : { ring: [3, 6, 10][o.ring] }) };
+};
+// (Nov 28 19:10, "it draws the box for me") the frames HE put the box on keep how he turned and sized it; every other frame's turn
+// and size run evenly from one of his frames to the next (the app only ever finds WHERE the thing is, never how it is turned).
+const smoothPose = (moves: Moves, keys: ReadonlySet<number>, own: number): Moves => {
+  const ks = [own, ...[...keys].filter((k) => k !== own && moves[k])].sort((a, b) => a - b);
+  const of = (k: number): [number, number] => (k === own ? [0, 1] : [moves[k][2], moves[k][3]]);
+  const pose = (f: number): [number, number] => {
+    if (f <= ks[0]) return of(ks[0]);
+    for (let i = 1; i < ks.length; i += 1) if (f <= ks[i]) { const a = ks[i - 1], b = ks[i], t = (f - a) / Math.max(1, b - a), pa = of(a), pb = of(b); return [pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t]; }
+    return of(ks[ks.length - 1]);
+  };
+  const out: Moves = {};
+  for (const [f, m] of Object.entries(moves)) { const n = Number(f); if (keys.has(n)) out[n] = m; else { const q = pose(n); out[n] = [m[0], m[1], q[0], q[1]]; } }
+  return out;
+};
+/** The frames (from..to) where the app could not see the thing and he did not show it: runs of frames with no place, unless the
+ *  run is short (6 frames at most, between two known places) or lies between two frames HE placed. Those stay as they are.
+ *  (Nov 28 20:14, TRIED AND TAKEN OUT: filling a whole stretch from ONE placed frame, in a straight line. On his backflip one drag
+ *  in mid-air "covered" all 19 frames - and put the erase box on the HEAD on frame 20. A wrong erase is worse than a grey box.) */
+const unseenFrames = (moves: Moves, keys: ReadonlySet<number>, own: number, from: number, to: number, show = false, gone?: ReadonlySet<number>): number[] => {
+  const known = (f: number) => f === own || Boolean(moves[f]), his = (f: number) => f === own || keys.has(f), out: number[] = [];
+  for (let f = from; f <= to; f += 1) {
+    if (known(f)) continue;
+    let e = f; while (e + 1 <= to && !known(e + 1)) e += 1;
+    const left = f - 1 >= 0 && known(f - 1), right = known(e + 1);
+    if (!(left && right && (e - f + 1 <= 6 || (show ? his(f - 1) || his(e + 1) : his(f - 1) && his(e + 1))))) for (let k = f; k <= e; k += 1) out.push(k);
+    f = e;
+  }
+  // (another scene, like an X-ray picture between two cuts: never filled in by itself, only when he puts it there)
+  if (gone?.size) { for (const f of gone) if (f >= from && f <= to && !known(f) && !out.includes(f)) out.push(f); out.sort((a, b) => a - b); }
+  return out;
+};
+/** (Dec 3) a big thing rubbed out: hardly anything new is on the frame, and something is still drawn (a frame that was cleared has nothing left) */
+export function isBigRubOut(d: ReturnType<typeof exampleDiff>, now: PageInk | null): boolean {
+  if (!d.erased || !now) return false; let drew = 0, left = 0; if (d.added) for (let i = 3; i < d.added.data.length; i += 4) if (d.added.data[i]) drew += 1;
+  if (drew > 0.06 * d.changed) return false; for (let i = 0; i < now.data.length && left < 400; i += 4) if ((765 - now.data[i] - now.data[i + 1] - now.data[i + 2]) * now.data[i + 3] > 48 * 255) left += 1; return left >= 400;
+}
+const stepOf = (d: ReturnType<typeof exampleDiff>): ExampleStep => ({ erase: d.erased ? [d.erased] : [], draw: d.added });
+const wholeStep = (st: ExampleStep): ExampleStep => ({ ...st, erase: st.erase.map(wholeHole) });   // ("Add this hole": no scratches left in it)
+// where his fix is on the screen right now (the box around it). The AI's picture is laid on the page top edge to bottom edge, centred;
+// the page as it is seen on the screen (zoomed and moved with the canvas) is the stage guide's own box.
+const spotOf = (l: Last, off: readonly number[] = [0, 0]): Box | null => {
+  const page = document.querySelector<HTMLElement>("[data-workspace-stage-guide]")?.getBoundingClientRect();
+  if (!page || page.height <= 0) return null;
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  if (l.home) { const b = l.home; x0 = b[0]; y0 = b[1]; x1 = b[0] + b[2]; y1 = b[1] + b[3]; }
+  else if (l.smart && l.cover) { const b = l.cover.recolor.box; x0 = b[0]; y0 = b[1]; x1 = b[0] + b[2]; y1 = b[1] + b[3]; }
+  else for (const m of [...l.full.erase, ...(l.full.draw ? [l.full.draw] : [])]) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x + m.w); y1 = Math.max(y1, m.y + m.h); }
+  if (x1 <= x0) return null;
+  const [W, H] = l.stage, z = page.height / H, left = page.left + page.width / 2 - (W * z) / 2;
+  return { left: left + (x0 + off[0]) * z - 5, top: page.top + (y0 + off[1]) * z - 5, width: (x1 - x0) * z + 10, height: (y1 - y0) * z + 10 };
+};
+/** (Nov 30 council, step 4) what will change on a picture, drawn on the page over the frame: the thing's own pixels in the new colour,
+ *  or a white veil where it will be taken away. Made once per picture and colour. */
+const veilCache = new Map<string, string>();
+function previewImage(pv: { x: number; y: number; w: number; h: number; bits: string }, to: readonly number[] | null, stage: readonly number[]) {
+  const page = typeof document !== "undefined" ? document.querySelector<HTMLElement>("[data-workspace-stage-guide]")?.getBoundingClientRect() : null;
+  if (!page || page.height <= 0) return null;
+  const key = `${pv.x},${pv.y},${pv.w},${pv.h},${pv.bits.length},${pv.bits.slice(0, 40)},${pv.bits.slice(-40)},${to ? to.join(",") : "x"}`;
+  let url = veilCache.get(key);
+  if (!url) {
+    const cv = document.createElement("canvas"); cv.width = pv.w; cv.height = pv.h; const ctx = cv.getContext("2d"); if (!ctx) return null;
+    const img = ctx.createImageData(pv.w, pv.h), bin = atob(pv.bits);
+    for (let i = 0; i < pv.w * pv.h; i += 1) if (bin.charCodeAt(i >> 3) & (128 >> (i & 7))) { const o = i * 4; if (to) { img.data[o] = to[0]; img.data[o + 1] = to[1]; img.data[o + 2] = to[2]; img.data[o + 3] = 170; } else { img.data[o] = 255; img.data[o + 1] = 255; img.data[o + 2] = 255; img.data[o + 3] = 200; } }
+    ctx.putImageData(img, 0, 0); url = cv.toDataURL(); veilCache.set(key, url); if (veilCache.size > 60) veilCache.delete(veilCache.keys().next().value!);
+  }
+  const [W, H] = stage, z = page.height / H, left = page.left + page.width / 2 - (W * z) / 2;
+  return <img src={url} alt="" aria-hidden="true" data-v1-fix-preview="" style={{ position: "fixed", left: left + pv.x * z, top: page.top + pv.y * z, width: pv.w * 4 * z, height: pv.h * 4 * z, imageRendering: "pixelated", pointerEvents: "none", zIndex: 40 }} />;
+}
+/** frames it was NOT seen on that lie between frames it WAS seen on (a few frames each side): there it was lost, not gone */
+const missedInside = (unseen: readonly number[], own: number, sp: readonly number[]): number[] => {
+  const no = new Set(unseen), seen = (f: number) => f >= sp[0] && f <= sp[1] && !no.has(f), out: number[] = [];
+  for (const f of unseen) { let a = false, b = false; for (let k = 1; k <= 6 && !(a && b); k += 1) { if (seen(f - k) || f - k === own) a = true; if (seen(f + k) || f + k === own) b = true; } if (a && b) out.push(f); }
+  return out;
+};
+/** where "Show me where I lost it" goes. His own added drawing: the middle of every lost stretch (one drag there covers the most); another
+ *  scene is not lost. Anything else: the frames lost between frames it was seen on, as before. */
+const lostRuns = (unseen: readonly number[], l: Last, sp: readonly number[], gone: ReadonlySet<number>): number[] => {
+  if (!l.show) return missedInside(unseen, l.frame, sp);
+  const fs = unseen.filter((f) => !gone.has(f)), out: number[] = [];
+  for (let i = 0; i < fs.length; i += 1) { let e = i; while (e + 1 < fs.length && fs[e + 1] === fs[e] + 1) e += 1; out.push(fs[(i + e) >> 1]); i = e; }
+  return out;
+};
+/** how long the first search of a clip can take (measured in the app: 195 frames 15 s, 411 frames 31 s); every later one is quicker */
+const firstWait = (frames: number) => (frames < 40 ? "" : ` The first time on a clip can take about ${5 * Math.max(1, Math.round((frames * 0.077) / 5))} seconds.`);
+/** the frames it is on, in words: "frames 28-30", "frame 12, frames 40-44" */
+const framesWords = (sp: readonly number[], unseen: readonly number[], own: number): string => {
+  const no = new Set(unseen), runs: string[] = []; let s0 = -1;
+  for (let f = sp[0]; f <= sp[1] + 1; f += 1) { const on = f <= sp[1] && (!no.has(f) || f === own); if (on && s0 < 0) s0 = f; if (!on && s0 >= 0) { runs.push(s0 === f - 1 ? `frame ${s0 + 1}` : `frames ${s0 + 1}–${f}`); s0 = -1; } }
+  return runs.slice(0, 4).join(", ") + (runs.length > 4 ? ", …" : "");
+};
+/** where the thing is on his frame, in picture pixels: his box, else what was understood, else where he changed the frame */
+/** points of what he painted (picture pixels, x y x y), for the question "does it run along an arm or a leg?". Only paint, nothing rubbed out */
+const strokeOf = (st: ExampleStep): number[] => {
+  const d = st.draw, out: number[] = []; if (!d || st.erase.length) return out; const on: number[] = []; for (let k = 0; k < d.w * d.h; k += 1) if (d.data[4 * k + 3] >= 40) on.push(k);
+  const step = Math.max(1, on.length / 350); for (let j = 0; j < on.length; j += step) { const k = on[Math.floor(j)]; out.push(d.x + (k % d.w), d.y + Math.floor(k / d.w)); } return out;
+};
+const thingBox = (l: Last): [number, number, number, number] | null => {
+  if (l.home) return l.home;
+  if (l.smart && l.cover) { const b = l.cover.recolor.box; return [b[0], b[1], b[2], b[3]]; }
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  for (const m of [...l.full.erase, ...(l.full.draw ? [l.full.draw] : [])]) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x + m.w); y1 = Math.max(y1, m.y + m.h); }
+  return x1 > x0 ? [x0, y0, x1 - x0, y1 - y0] : null;
+};
+type Edge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+// (Nov 28, "what if it is moving?") where his fix goes on a frame: he drags the blue box onto the thing on a frame or two; between two
+// of his places it goes in a straight line, before the first and after the last it stays there (his own frame is where he made it)
+// (and, for a thing that spins or comes closer: how far it is TURNED there, in degrees, and how many times BIGGER)
+/** (Dec 2, found by using it: a hat moved 14 screen pixels counted as "the wrong thing" - its turn and the whole stretch were thrown away)
+ *  wrong thing = dragged further than the thing is big, never a little correction */
+const farOf = (l: Last): number => { const b = thingBox(l); return b ? Math.max(60, 1.2 * Math.max(b[2], b[3])) : 60; };
+/** (Dec 2) what he drew or rubbed, as one little picture: shown INSIDE the blue box on the other frames, so he sees what he is placing */
+const ghosts = new WeakMap<Last, { url: string; x: number; y: number; w: number; h: number } | null>();
+const ghostOf = (l: Last) => {
+  if (ghosts.has(l)) return ghosts.get(l)!;
+  const d = l.full.draw, all = [...l.full.erase, ...(d ? [d] : [])]; let out: { url: string; x: number; y: number; w: number; h: number } | null = null;
+  if (all.length) {
+    const x = Math.min(...all.map((m) => m.x)), y = Math.min(...all.map((m) => m.y)), w = Math.max(...all.map((m) => m.x + m.w)) - x, h = Math.max(...all.map((m) => m.y + m.h)) - y, cv = document.createElement("canvas"), ctx = cv.getContext("2d");
+    if (ctx && w > 0 && h > 0 && w * h < 8e6) {
+      cv.width = w; cv.height = h; const img = ctx.createImageData(w, h);
+      for (const m of l.full.erase) for (let b = 0; b < m.h; b += 1) for (let a = 0; a < m.w; a += 1) if (m.m[b * m.w + a]) { const o = 4 * ((b + m.y - y) * w + a + m.x - x); img.data[o] = img.data[o + 1] = img.data[o + 2] = 255; img.data[o + 3] = 245; }
+      if (d) for (let b = 0; b < d.h; b += 1) for (let a = 0; a < d.w; a += 1) { const q = 4 * (b * d.w + a); if (d.data[q + 3] > 8) { const o = 4 * ((b + d.y - y) * w + a + d.x - x); for (let e = 0; e < 4; e += 1) img.data[o + e] = d.data[q + e]; } }
+      ctx.putImageData(img, 0, 0); out = { url: cv.toDataURL(), x, y, w, h };
+    }
+  }
+  ghosts.set(l, out); return out;
+};
+type Place = [number, number, number, number];   // dx, dy (picture pixels), turned (degrees, clockwise), size (times)
+type Moves = Record<number, Place>;   // timeline frame -> where the change goes there, from where he made it
+/** (Dec 2) "Set it myself" with a head to ride on: the head's way on every frame, corrected evenly by what he dragged (nothing before his
+ *  first and after his last drag but that drag's own correction). Frames where the head isn't seen have no place of their own. */
+const rideMoves = (found: Moves, own: number, keys: ReadonlySet<number>, at: Moves, FAR = 40): Moves => {
+  // (he drags it far away from where the app had it: there the app had the WRONG thing. That whole stretch, up to where it jumped, is
+  // forgotten - a small correction is spread over the frames around it, a wrong thing never is)
+  const guide: Moves = { ...found }, JUMP = 45;
+  for (const k of keys) {
+    const m = at[k], g = found[k]; if (!m || !g || Math.hypot(m[0] - g[0], m[1] - g[1]) < FAR) continue;
+    for (const dir of [1, -1]) for (let f = k; found[f + dir] && f + dir !== own && Math.hypot(found[f + dir][0] - found[f][0], found[f + dir][1] - found[f][1]) < JUMP; f += dir) delete guide[f + dir];
+    delete guide[k];
+  }
+  const fix: [number, ...Place][] = [[own, 0, 0, 0, 1]];
+  for (const k of keys) { const m = at[k], g = guide[k]; if (m && g) fix.push([k, m[0] - g[0], m[1] - g[1], m[2] - g[2], m[3] / g[3]]); }
+  fix.sort((a, b) => a[0] - b[0]);
+  const out: Moves = {};
+  for (const [f, g] of Object.entries(guide)) {
+    const n = Number(f); let b = fix.findIndex((q) => q[0] >= n); if (b < 0) b = fix.length - 1;
+    const a = fix[b][0] >= n && b > 0 ? b - 1 : b, t = fix[b][0] === fix[a][0] ? 0 : (n - fix[a][0]) / (fix[b][0] - fix[a][0]), c = fix[a].map((v, i) => v + (fix[b][i] - v) * t);
+    out[n] = [g[0] + c[1], g[1] + c[2], g[2] + c[3], g[3] * c[4]];
+  }
+  for (const k of keys) if (at[k]) out[k] = at[k];
+  return out;
+};
+const placeAt = (frame: number, own: number, moves: Moves): Place => {
+  const pts: [number, ...Place][] = [[own, 0, 0, 0, 1]];
+  for (const [f, m] of Object.entries(moves)) if (Number(f) !== own) pts.push([Number(f), m[0], m[1], m[2], m[3]]);
+  pts.sort((a, b) => a[0] - b[0]);
+  const of = (v: readonly number[]): Place => [v[1], v[2], v[3], v[4]];
+  if (frame <= pts[0][0]) return of(pts[0]);
+  for (let k = 1; k < pts.length; k += 1) if (frame <= pts[k][0]) { const a = pts[k - 1], b = pts[k], t = (frame - a[0]) / Math.max(1, b[0] - a[0]); return of(a.map((v, i) => v + (b[i] - v) * t)); }
+  return of(pts[pts.length - 1]);
+};
+/** (Nov 28 19:10, his feet test) an ERASE put on other frames takes everything inside the box he sees there - a foot has another
+ *  shape on every frame, so the exact shape he rubbed out on one frame leaves bits on the others. Anything drawn stays as drawn. */
+const boxStep = (l: Last): ExampleStep => {
+  const step = l.full; if (!step.erase.length || step.draw) return step;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const m of step.erase) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x + m.w); y1 = Math.max(y1, m.y + m.h); }
+  x0 = Math.floor(x0) - 5; y0 = Math.floor(y0) - 5; x1 = Math.ceil(x1) + 5; y1 = Math.ceil(y1) + 5;
+  if (!l.own) { x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(Math.floor(l.stage[0]), x1); y1 = Math.min(Math.floor(l.stage[1]), y1); }   // (the AI's pictures end at the page)
+  return x1 > x0 && y1 > y0 ? { erase: [{ x: x0, y: y0, w: x1 - x0, h: y1 - y0, m: new Uint8Array((x1 - x0) * (y1 - y0)).fill(1) }], draw: null } : step;
+};
+/** (Nov 28 20:18) the panel took him to a frame the timeline is not showing (frame 70 of 93, a frame in mid-flip): the timeline is
+ *  scrolled so that frame is in view - by its own scroll box, nothing else on the page moves. */
+const revealFrame = (frame: number) => window.setTimeout(() => {
+  // (through the timeline's OWN scroll bar, so every layer's row and the ruler move together, exactly as when he drags it)
+  const bars = [...document.querySelectorAll<HTMLInputElement>(".timeline-bottom-scrollbar-slider")], bar = bars.find((e) => e.offsetWidth > 0) ?? bars[0];
+  const view = document.querySelector<HTMLElement>(".timeline-frame-main-scroll"), cell = document.querySelector<HTMLElement>("[data-frame-index]");
+  if (!bar || !view || !cell) return;
+  const width = cell.getBoundingClientRect().width || 13, at = frame * width, now = Number(bar.value) || 0, wide = view.clientWidth;
+  if (at >= now + width && at <= now + wide - 2 * width) return;   // (already in view)
+  const to = Math.max(Number(bar.min) || 0, Math.min(Number(bar.max) || 0, Math.round(at - wide / 2)));
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(bar, String(to));
+  bar.dispatchEvent(new Event("input", { bubbles: true })); bar.dispatchEvent(new Event("change", { bubbles: true }));
+}, 80);
+const ON_KEY = "diamond.multiframe.on.v1";
+const pageOnScreen = () => document.querySelector<HTMLElement>("[data-workspace-stage-guide]")?.getBoundingClientRect() ?? null;
+
+/** His paint is (nearly) ONE colour: 9 of 10 painted pixels are within a small step of the most common one. (A frame that is
+ *  another picture altogether differs in many colours.) */
+function oneColour(patch: { w: number; h: number; data: ArrayLike<number> }): boolean {
+  const bins = new Map<number, number>(); let all = 0, top = 0, key = 0;
+  for (let q = 0; q < patch.w * patch.h * 4; q += 4) { if (patch.data[q + 3] < 128) continue; all += 1; const k = (patch.data[q] >> 4 << 8) | (patch.data[q + 1] >> 4 << 4) | (patch.data[q + 2] >> 4), n = (bins.get(k) ?? 0) + 1; bins.set(k, n); if (n > top) { top = n; key = k; } }
+  if (all < 40) return false;
+  let near = 0; const r = key >> 8, g = (key >> 4) & 15, b = key & 15;
+  for (const [k, n] of bins) if (Math.abs((k >> 8) - r) <= 1 && Math.abs(((k >> 4) & 15) - g) <= 1 && Math.abs((k & 15) - b) <= 1) near += n;
+  return near >= 0.9 * all;
+}
+/** a change the app learned (it makes it itself on every frame) - the only kind that ever goes on other frames */
+const learnedChange = (l: Last) => !l.own && Boolean(l.smart || l.remove || l.show);
+const copyPic = (p: FixPicture): FixPicture => ({ width: p.width, height: p.height, data: new Uint8ClampedArray(p.data) });
+/** the colour he painted most (his paint is the message: "this colour") */
+function mainColour(patch: { w: number; h: number; data: ArrayLike<number> }): [number, number, number] | null {
+  const bins = new Map<number, [number, number, number, number]>(); let best: [number, number, number, number] | null = null;
+  for (let q = 0; q < patch.w * patch.h * 4; q += 4) {
+    if (patch.data[q + 3] < 128) continue;
+    const k = (patch.data[q] >> 4 << 8) | (patch.data[q + 1] >> 4 << 4) | (patch.data[q + 2] >> 4), b = bins.get(k) ?? [0, 0, 0, 0];
+    b[0] += patch.data[q]; b[1] += patch.data[q + 1]; b[2] += patch.data[q + 2]; b[3] += 1; bins.set(k, b);
+    if (!best || b[3] > best[3]) best = b;
+  }
+  return best && best[3] >= 8 ? [Math.round(best[0] / best[3]), Math.round(best[1] / best[3]), Math.round(best[2] / best[3])] : null;
+}
+export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Props) {
+  const [bar, setBar] = useState<Bar | null>(null);
+  const [range, setRange] = useState<[number, number] | null>(null);   // "Same fix on more frames": from / to (timeline frames)
+  const [busy, setBusy] = useState<string | null>(null);
+  const [done, setDone] = useState<{ text: string; undo: boolean; own?: boolean } | null>(null);
+  const [coach, setCoach] = useState(false);
+  const [area, setArea] = useState<Box | null>(null);
+  const [panelUp, setPanelUp] = useState(false);
+  const [ownLayer, setOwnLayer] = useState(false);
+  const tooBigSaid = useRef("");   // (the too-big change he was last told about: said once)
+  const [cardW, setCardW] = useState(0);                 // how wide the bar is drawn: it is kept whole inside the window, however narrow the canvas area is
+  const [spot, setSpot] = useState<Box | null>(null);   // (while he picks frames) where the fix will go, outlined on the picture
+  const [moves, setMoves] = useState<Moves>({});        // (while he picks frames) where he dragged the blue box, by frame
+  const [seen, setSeen] = useState(0);                  // (while he picks frames) the frame the picture shows: he slides through them to check the box
+  const movesRef = useRef(moves); movesRef.current = moves;
+  const [mode, setMode] = useState(false);              // Fix was pressed: the bar stays and says what to do next, until he closes it
+  const [can, setCan] = useState(false);                // an AI animation is on the canvas and nothing is being made: Fix can be offered
+  const [guideUp, setGuideUp] = useState(false);        // the first-animation guide or the "It's yours" card is up: one card at a time
+  const [noAi, setNoAi] = useState(false);              // Fix was asked for with no AI animation to fix
+  // the paths his Pencil took, by timeline frame (page units, so they hold whatever the zoom): what he drew over ink already there is his too
+  const strokes = useRef(new Map<number, { pts: number[]; old: boolean }[]>());
+  // the AI's pictures the fixes are measured against, and which of them each timeline frame shows (the placer's own list, when it has one)
+  // (from = the version these pictures ARE: his strokes since are kept in a newer version, but every change is read against these)
+  const kept = useRef<{ version: number; from: number; pictures: V1VersionPictures; frames: number[] | null } | null>(null);
+  const patches = useRef(new Map<number, ExampleStep[]>());    // fixes already kept since those pictures were read, by picture
+  const queue = useRef(new Map<number, { frame: number; step: ExampleStep }>());   // fixes not kept yet, by picture
+  const last = useRef<Last | null>(null);
+  const looking = useRef(false), again = useRef(false), keeping = useRef(false);
+  const dragging = useRef<{ kind: "move" | "turn" | "size" | "home" | Edge; x: number; y: number; from: Place; frame: number; cx: number; cy: number; a: number; d: number; turned: number; box?: [number, number, number, number] } | null>(null);   // the blue box being moved, turned or sized
+  const [pose, setPose] = useState<[number, number]>([0, 1]);   // how the blue box is turned and sized on the frame being shown
+  // (Arthur, Nov 28: "I tried to remove the dog's collar") REMOVE: he presses Remove, scribbles over a thing in any colour, and it is
+  // taken off every frame and blended in. While it is on, a change is not kept as a drawing: it only marks what goes.
+  const [removing, setRemoving] = useState(false);
+  const removingRef = useRef(false);
+  // (RECOLOUR: the same way - a dab of the new colour marks the thing, and the whole thing gets it on every frame, shading kept)
+  const [tinting, setTinting] = useState(false);
+  const [opt, setOpt] = useState<MarkOpt>({ reach: 1, shade: true, ring: 1 });
+  const optRef = useRef(opt);
+  useEffect(() => { optRef.current = opt; }, [opt]);
+  const tintRef = useRef(false);
+  const [span, setSpan] = useState<[number, number] | null>(null);   // (the Properties panel) the frames he chose for the change
+  const [panelHost, setPanelHost] = useState<HTMLElement | null>(null);   // where the Multi-Frame panel sits: the top of the Properties panel
+  const [wait, setWait] = useState(0);                   // the teaching card can't be skipped for a few seconds: he has to see it
+  // (Arthur, Nov 28 18:33: "I like how it was in the past: choose the direction it's moving, and I can move it where the drawing is")
+  // HOW the change goes onto the other frames is HIS choice, never guessed: it stays in place / he shows where it goes with the
+  // blue box (move, turn, size - the app does the frames in between) / the app follows the drawing for him (only when he asks).
+  const autoWay = false;   // (the old "follow it for me" pill: gone - the box is placed by itself now)
+  // (Arthur, Nov 28 19:04: "I had to click a lot of buttons before I seen what I wanted... maybe it draws the box for me?")
+  // LIVE: the moment a change is there, the blue box is on (no button), the app looks where the thing is on every frame and puts
+  // the box there, and every control shows at once. He only slides through and drags the box right where it is wrong: the frames
+  // around his correction are looked at again from it. stay = "it doesn't move" (same place on every frame, no box).
+  const stay = false;      // (the "it doesn't move" tick box: taken out Nov 28 21:17 - "only keep the buttons that are priorities")
+  const [finding, setFinding] = useState(false);
+  const wholeBox = false;        // (Nov 30 12:22: OFF - "everything in the box" cut a straight strip out of the legs on every frame)
+  const wholeBoxRef = useRef(true); wholeBoxRef.current = wholeBox;
+  const keysRef = useRef<Set<number>>(new Set());       // the frames HE put the box on
+  const foundFor = useRef<Last | null>(null);           // the change the app has already looked for
+  const liveRef = useRef(false);
+  const goneRef = useRef<ReadonlySet<number>>(new Set());   // (frames that are another scene: his change is not there)
+  const asked = useRef(0), turnedRef = useRef<Set<number>>(new Set());   // (the newest question about where it rides; the frames he turned or sized himself)
+  const guideRef = useRef<Moves>({});   // (Dec 2) the head's way, when his change rides on a head
+  const rideRef = useRef<(l: Last, again?: boolean) => void>(() => undefined);
+  const insteadRef = useRef<() => void>(() => undefined);   // (Dec 3) "that is his arm": the same as pressing Recolour
+  const kindRef = useRef<{ frame: number; kind: "add" | "learn"; box?: readonly number[] | null } | null>(null);   // (Dec 2) what he said this frame's change is, with the two buttons
+  const plainRef = useRef(false);                       // "no: use my drawing as it is" (for this change)
+  const [follow, setFollow] = useState(false);          // (choosing frames) the thing moves or spins: he goes frame by frame and places the blue box
+  const [pick, setPick] = useState(false);              // (choosing frames) he wants to pick the frames himself: the two sliders show
+  const [cardAt, setCardAt] = useState<[number, number]>([0, 0]);   // he dragged the card out of the way: that far from its place
+  const cardDrag = useRef<{ x: number; y: number; from: [number, number] } | null>(null);
+  const flying = useRef(new Set<number>());                     // the pictures whose fix is on its way to the AI right now
+  const keepTimer = useRef(0), doneTimer = useRef(0), barTimer = useRef(0);
+  const rangeRef = useRef(range); rangeRef.current = range;
+  const modeRef = useRef(mode); modeRef.current = mode;
+  const failedRef = useRef(false); failedRef.current = bar?.state === "failed";
+  // (Nov 28) the last Multi-Frame change put on an AI animation: the version it made, the version it was made from, and the frames it
+  // is on. For the app's own Undo / Redo (Ctrl+Z, the arrows at the top): they take those pictures off the canvas / put them back,
+  // and then the AI's version has to go along - or the canvas and the AI disagree, and every frame he opens looks "changed".
+  const applied = useRef<{ version: number; fixOf: number; frame: number; span: [number, number] ; skip?: number[] } | null>(null);
+  const checkPlaced = useRef<"" | "undo" | "redo">("");
+  // (Dec 2, found by testing in Chrome) every Multi-Frame change made since the page opened, by its version: the app's Undo / Redo can go back
+  // through more than the last one. Knowing only the last one, it took a second Undo for a Redo.
+  const appliedAll = useRef(new Map<number, { version: number; fixOf: number; frame: number; span: [number, number]; skip?: number[] }>());
+  const verRef = useRef<number | null>(null);                  // the AI version the bar's words are about
+  // (his OWN layers) the drawing of the frame he is on, as it was BEFORE he changed it: what he changes is read against it
+  const ownBefore = useRef<{ key: string; frame: number; layer: string; pic: OwnPic | null } | null>(null);
+  const homeBefore = useRef<{ key: string; frame: number; layer: string; pic: OwnPic | null } | null>(null);   // ... of the frame his change is on
+  const ownActive = useCallback(() => { if (!OWN_LAYERS) return false; const info = bridge().info(); if (!info) return false; const ai = aiLayerId(); return !ai || info.layerId !== ai; }, [aiLayerId, bridge]);
+  const ownRemember = useCallback(() => {
+    const b = bridge(), info = b.info(); if (readOnly || !info || !ownActive() || b.isPlaying?.() || (rangeRef.current && !liveRef.current) || downRef.current) return;
+    const was = ownBefore.current; if (was && was.frame === info.frameIndex && was.layer === info.layerId) return;   // (kept until he moves on: all he does on this frame is one change)
+    const f = b.ownFrame?.(info.frameIndex);
+    ownBefore.current = { key: f?.key ?? "", frame: info.frameIndex, layer: info.layerId, pic: f?.bitmap ? { width: f.bitmap.width, height: f.bitmap.height, data: new Uint8ClampedArray(f.bitmap.data) } : null };
+  }, [bridge, ownActive, readOnly]);
+  const downRef = useRef(false);   // a pointer is down on the canvas: a stroke may be under way
+  useEffect(() => {
+    // (before any stroke, button or key changes the frame: its drawing is remembered as it is - read as it is kept, nothing is touched)
+    const before = (event: Event) => { ownRemember(); if (event.type === "pointerdown" && event.target instanceof Element && event.target.closest("[data-workspace-canvas-host]")) downRef.current = true; };
+    const up = () => { downRef.current = false; };
+    window.addEventListener("pointerdown", before, true); window.addEventListener("keydown", before, true);
+    window.addEventListener("pointerup", up, true); window.addEventListener("pointercancel", up, true);
+    return () => { window.removeEventListener("pointerdown", before, true); window.removeEventListener("keydown", before, true); window.removeEventListener("pointerup", up, true); window.removeEventListener("pointercancel", up, true); };
+  }, [ownRemember]);  const lookRef = useRef<() => void>(() => undefined);
+  const say = useCallback((text: string, undo = false, own = false) => {
+    window.clearTimeout(doneTimer.current); setDone({ text, undo, own });
+    // (Nov 28: "Done ... Undo" in the Properties panel STAYS until his next change - he presses play to check first, and the Undo was gone)
+    if (!(undo && typeof window !== "undefined" && window.innerWidth >= 900)) doneTimer.current = window.setTimeout(() => setDone(null), undo ? 15000 : 7000);
+  }, []);
+  const showBar = useCallback((b: Bar) => {
+    setBar(b); window.clearTimeout(barTimer.current);
+    if (b.state !== "failed") barTimer.current = window.setTimeout(() => { if (!rangeRef.current && !modeRef.current) setBar(null); }, 30000);   // (it goes away by itself when he has moved on - unless he pressed Fix: then it stays)
+  }, []);
+  useEffect(() => () => { window.clearTimeout(doneTimer.current); window.clearTimeout(barTimer.current); window.clearTimeout(keepTimer.current); }, []);
+  // the cards sit over the canvas area (they follow the window and the panels)
+  const showing = Boolean(bar || busy || done || coach || mode || can || noAi);
+  useEffect(() => {
+    // (is there an AI animation to fix, and is another card up? looked at a few times a second: nothing is asked of any server)
+    const watch = () => {
+      const c = controller(), b = bridge(), layerOk = Boolean(c?.current.animationId);
+      const aiNow = aiLayerId(), onNow = b.info()?.layerId, ownNow = OWN_LAYERS && Boolean(onNow && (!aiNow || onNow !== aiNow));
+      setCan(!readOnly && !b.isPlaying?.() && ((layerOk && Boolean(c?.canFix())) || ownNow));
+      if (ownNow) ownRemember();
+      // (the AI's Undo / Redo, or a new AI edit, put ANOTHER version on the canvas: the bar no longer speaks of a change made before it)
+      const version = c?.current.snapshot?.current ?? null;
+      if (version !== verRef.current && !keeping.current && !queue.current.size && !flying.current.size) {
+        if (verRef.current !== null && !(rangeRef.current && !liveRef.current) && !last.current?.own) { setBar((x) => (x && x.state === "kept" ? null : x)); last.current = null; }
+        verRef.current = version;
+        // (the "Done ... Undo" line spoke of a version that is not on the canvas any more)
+        const ap = applied.current;
+        if (ap && version !== ap.version) { setDone((d) => (d && d.undo && !d.own ? null : d)); if (version !== ap.fixOf) applied.current = null; }
+      }
+      setGuideUp(Boolean(document.querySelector("[data-first-animation-guide], .ai-landed")));
+      // (on a phone a panel - Properties, Library, Assets, AI - fills the place under the timeline: the bar waits until he is back on Tools)
+      // (he is on one of his OWN layers: the bar says so, instead of telling him to fix a frame that would not be kept)
+      setOwnLayer(Boolean(onNow && (!aiNow || onNow !== aiNow)));
+      setAiLayerForBackground(aiNow);   // (Nov 29: H3's background on its own layer - the editor draws the AI's layer see-through there)
+      const toolsTab = document.querySelector(".pe-draw-tab");
+      setPanelUp(window.innerWidth < 700 && Boolean(toolsTab) && toolsTab?.getAttribute("aria-selected") !== "true");
+    };
+    watch(); const t = window.setInterval(watch, 600);
+    return () => window.clearInterval(t);
+  }, [aiLayerId, bridge, controller, ownRemember, readOnly]);
+  useEffect(() => {
+    if (!showing) return;
+    const fit = () => {
+      setArea((was) => { const a = canvasArea(); return a && was && a.left === was.left && a.top === was.top && a.width === was.width && a.height === was.height ? was : a; });
+      const l = last.current, f = bridge().info()?.frameIndex ?? l?.frame ?? 0, at = rangeRef.current && l && !dragging.current && !(liveRef.current && bridge().isPlaying?.()) ? placeAt(f, l.frame, movesRef.current) : null, sp = at && l ? spotOf(l, at) : null;
+      if (dragging.current) return;
+      if (rangeRef.current && liveRef.current) setSeen((was) => (was === f ? was : f));
+      setSpot((was) => (sp && was && Math.abs(sp.left - was.left) + Math.abs(sp.top - was.top) + Math.abs(sp.width - was.width) < 1 ? was : sp));
+      if (at) setPose((was) => (Math.abs(was[0] - at[2]) < 0.05 && Math.abs(was[1] - at[3]) < 0.002 ? was : [at[2], at[3]]));
+    };
+    fit(); const t = window.setInterval(fit, 200); window.addEventListener("resize", fit);
+    return () => { window.clearInterval(t); window.removeEventListener("resize", fit); };
+  }, [bridge, showing]);
+
+  // the AI's pictures of the version on the canvas (read once; a version made by anything else than a fix kept here reads them again)
+  const pictures = useCallback(async () => {
+    const c = controller(); if (!c || !c.canFix()) return null;
+    const n = c.current.snapshot?.current ?? 0;
+    if (kept.current?.version === n) return kept.current;
+    const got = await c.fixPictures(); if (!got) return null;
+    const map = shown();
+    kept.current = { ...got, from: got.version, frames: map && map.version === got.version ? map.pictures : null };
+    // (his strokes are NOT forgotten here: the first stroke after opening is drawn before the pictures are read. An old stroke counts for
+    // nothing by itself - a path matters only where it has freshly drawn ink right on it)
+    patches.current.clear(); queue.current.clear();
+    return kept.current;
+  }, [controller, shown]);
+  // one picture, whole (decoded when needed; two are held)
+  const sheets = useRef<{ of: V1VersionPictures | null; list: { i: number; ctx: CanvasRenderingContext2D }[] }>({ of: null, list: [] });
+  const whole = useCallback(async (pics: V1VersionPictures, i: number): Promise<ImageData | null> => {
+    if (sheets.current.of !== pics) sheets.current = { of: pics, list: [] };
+    const [W, H] = pics.stage, list = sheets.current.list;
+    let slot = list.find((x) => x.i === i) ?? null;
+    if (!slot) {
+      const url = pics.load ? await pics.load(i) : pics.pictures[i]; if (!url) return null;
+      const img = new Image(); img.src = url;
+      try { await img.decode(); } catch { return null; }
+      slot = list.length < 2 ? null : Math.abs(list[0].i - i) >= Math.abs(list[1].i - i) ? list[0] : list[1];
+      if (!slot) { const cv = document.createElement("canvas"); cv.width = W; cv.height = H; const ctx = cv.getContext("2d", { willReadFrequently: true }); if (!ctx) return null; slot = { i, ctx }; list.push(slot); }
+      slot.i = i; slot.ctx.clearRect(0, 0, W, H); slot.ctx.drawImage(img, 0, 0, W, H);
+    }
+    return slot.ctx.getImageData(0, 0, W, H);
+  }, []);
+
+  // (Dec 2, tracking) Multi-Frame is on: the server reads the animation ahead, so the first mark finds its thing without waiting. Asked
+  // once for each version, nothing changes, free.
+  useEffect(() => {
+    if (!mode) return; let asked = 0;
+    const t = window.setInterval(() => { const c = controller(), n = c?.current.snapshot?.current ?? 0; if (!c || !n || n === asked || !c.canFix()) return; asked = n; void c.findPlaces(n, [{ readAhead: true }], { from: 0, to: 0 }); }, 1200);
+    return () => window.clearInterval(t);
+  }, [mode, controller]);
+
+  // ---- keep the waiting fixes in the AI's version (quiet: nothing on the canvas moves; one request at a time)
+  const keep = useCallback(async (): Promise<boolean> => {
+    if (keeping.current) return false;
+    const c = controller(); if (!c || !queue.current.size) return true;
+    const base = kept.current;
+    if (!base || !c.canFix() || base.version !== c.current.snapshot?.current) {   // (the AI is busy, or the animation changed: looked at again later)
+      window.clearTimeout(keepTimer.current); keepTimer.current = window.setTimeout(() => void keep(), 1500); return false;
+    }
+    keeping.current = true;
+    const sent = [...queue.current]; for (const [picture] of sent) { flying.current.add(picture); queue.current.delete(picture); }
+    const ops = sent.map(([picture, q]) => opOf(picture, q.step)).filter((op): op is V1FixOp => Boolean(op));
+    try {
+      const why = ops.length ? await c.keepFix(base.version, ops, true) : null;
+      if (why) { for (const [picture, q] of sent) if (!queue.current.has(picture)) queue.current.set(picture, q); setBar((b) => (b ? { ...b, state: "failed", why } : b)); return false; }
+      for (const [picture, q] of sent) { patches.current.set(picture, [...(patches.current.get(picture) ?? []), q.step]); for (const st of strokes.current.get(q.frame) ?? []) st.old = true; }
+      kept.current = { ...base, version: c.current.snapshot?.current ?? base.version };
+      verRef.current = kept.current.version;                   // (his own change made this version: the bar still speaks of it)
+      setBar((b) => (b && b.state === "saving" && !queue.current.size ? { ...b, state: "kept" } : b));
+      return true;
+    } catch { for (const [picture, q] of sent) if (!queue.current.has(picture)) queue.current.set(picture, q); setBar((b) => (b ? { ...b, state: "failed", why: "I couldn't connect." } : b)); return false; }
+    finally { keeping.current = false; flying.current.clear(); if (again.current) { again.current = false; lookRef.current(); } if (queue.current.size && !failedRef.current) { window.clearTimeout(keepTimer.current); keepTimer.current = window.setTimeout(() => void keep(), 600); } }
+  }, [controller]);
+
+  // ---- look at the frame he just changed. Every "no" says why in the console ([fix] ...), so a silent bar can be explained.
+  // ---- (his OWN layers) what he changed on this frame of his own drawing: read from the drawing's own pixels, nothing is sent anywhere
+  const lookOwn = useCallback(() => {
+    const b = bridge(), info = b.info(); if (!info || b.isPlaying?.() || (rangeRef.current && !liveRef.current)) return;
+    // (live: he slid to other frames and came back - the change on HIS frame is still measured from how that frame was before it)
+    const home = last.current?.own ? homeBefore.current : null;
+    const was = home && home.frame === info.frameIndex && home.layer === info.layerId ? home : ownBefore.current;
+    if (!was || was.frame !== info.frameIndex || was.layer !== info.layerId) { ownRemember(); return; }
+    const f = b.ownFrame?.(info.frameIndex, true);   // (the strokes just made are kept first; the pointer is up - look() made sure)   // (he only just got here: this is the "before")
+    if (!f || f.moving) return;
+    const origin: [number, number] = [Math.round(f.map.offsetX), Math.round(f.map.offsetY)];
+    const d = ownDiff(was.pic, f.bitmap ? { width: f.bitmap.width, height: f.bitmap.height, data: f.bitmap.data } : null, f.canvas, origin);
+    console.debug("[multi-frame] own drawing looked at", { frame: info.frameIndex, changed: d?.changed ?? 0 });
+    if (!d || d.changed < 12) { if (last.current?.own && last.current.frame === info.frameIndex) { last.current = null; setBar((x) => (x && x.state === "kept" ? null : x)); } return; }
+    last.current = { frame: info.frameIndex, picture: info.frameIndex, timing: { pictures: f.frames, madeFps: info.fps, shownFps: info.fps, speed: 1 }, full: d.step, stage: [1920 * f.map.scale, 1080 * f.map.scale], count: f.frames, placed: null, own: { key: f.key, canvas: f.canvas, origin } };
+    homeBefore.current = was;
+    setDone(null); setNoAi(false);
+    showBar({ frame: info.frameIndex, state: "kept" });
+  }, [bridge, ownRemember, showBar]);
+  const look = useCallback(async () => {
+    // (NEVER while a stroke is being drawn: reading the frame keeps it first, and that cancels a stroke under way. The stroke's own
+    // end looks again.)
+    if (downRef.current) return;
+    if (!readOnly && ownActive()) { lookOwn(); return; }
+    const why = (reason: string, more?: unknown) => { console.debug("[fix]", reason, more ?? ""); const w = window as Window & { __fixLog?: unknown[] }; (w.__fixLog = w.__fixLog ?? []).push([reason, more ?? null]); if (w.__fixLog.length > 40) w.__fixLog.shift(); };   // (also kept on the page: window.__fixLog)
+    if (looking.current) { again.current = true; return; }
+    const c = controller(), b = bridge(), info = b.info(), layer = aiLayerId();
+    if (readOnly || !c || !info || !c.current.animationId) return;
+    if (!layer || info.layerId !== layer) { why("the layer being drawn on is not the AI layer", { drawingOn: info.layerId, aiLayer: layer }); return; }
+    if (b.isPlaying?.() || (rangeRef.current && !liveRef.current)) return;
+    // (Dec 2, found by testing in Chrome) while he sets his change himself he slides over the other frames: his change stays the one on HIS frame
+    // (Dec 3: the app's Redo goes to another frame - whether it put a Multi-Frame change back is still looked at, else the AI's version stays behind)
+    if (!checkPlaced.current && last.current?.show && liveRef.current && info.frameIndex !== last.current.frame) return;
+    if (!c.canFix()) { why("the AI is busy, or the version on the canvas is not the current one: looked at again in a moment"); window.setTimeout(() => void look(), 1500); return; }
+    looking.current = true;
+    try {
+      const got = await pictures(); if (!got) { why("the frames could not be loaded"); return; }
+      const { pictures: pics, frames: placed } = got, total = pics.pictures.length;
+      const timing: FixTiming = { pictures: total, madeFps: pics.fps, shownFps: c.current.snapshot?.fps || info.fps || pics.fps, speed: c.current.snapshot?.speed || 1 };
+      const frame = info.frameIndex, count = placed ? placed.length : fixFrameCount(timing); if (frame >= count) { why("this frame is past the AI animation", { frame }); return; }
+      // (the app's own Undo / Redo just ran: are the frames of his last Multi-Frame change still as the AI has them? Looked at on
+      // one or two of them he is not on. Not = the app took them back / put them on again: the AI's version goes along.)
+      const cur = c.current.snapshot?.current ?? 0;
+      // (Nov 29) the app's Undo while he is on ANOTHER frame than the one he changed: is that change - which was only a message -
+      // still on its frame? If not, it is forgotten here too (the panel went on offering "Colour it on 354 frames").
+      if (checkPlaced.current) {
+        const was = last.current;
+        if (was?.smart && was.frame !== frame && liveRef.current) {
+          const pic = await whole(pics, was.picture);
+          if (pic) { for (const st of patches.current.get(was.picture) ?? []) applyExample(pic, st);
+            if (exampleDiff(pic as FixPicture, b.frameInk(was.frame) as PageInk | null).changed < 12) { last.current = null; setBar((x) => (x && x.state === "kept" ? null : x)); why("the understood change was undone on its own frame: forgotten"); } }
+        }
+      }
+      if (checkPlaced.current) {
+        const dir = checkPlaced.current; checkPlaced.current = "";
+        const ap = dir === "undo" ? appliedAll.current.get(cur) : [...appliedAll.current.values()].filter((a) => a.fixOf === cur).sort((a, b) => b.version - a.version)[0];
+        if (ap && !queue.current.size && !keeping.current) {
+          const near: number[] = [];
+          for (let d = 1; d <= ap.span[1] - ap.span[0] && near.length < 2; d += 1) for (const f of [ap.frame + d, ap.frame - d]) if (near.length < 2 && f >= ap.span[0] && f <= ap.span[1] && f !== frame && f < count && !ap.skip?.includes(f)) near.push(f);   // (never a frame that was left as it was)
+          let off = near.length > 0;
+          for (const f of near) {
+            const p = placed ? placed[f] : fixPictureOfFrame(f, timing), pic = await whole(pics, p);
+            if (!pic) { off = false; break; }
+            for (const st of patches.current.get(p) ?? []) applyExample(pic, st);
+            if (exampleDiff(pic as FixPicture, b.frameInk(f) as PageInk | null).changed < 12) { off = false; break; }
+          }
+          if (off) {
+            const back = dir === "undo";
+            why(back ? "the app's Undo took the Multi-Frame change off the canvas: the AI's version goes back too" : "the app's Redo put the Multi-Frame change back: the AI's version goes forward too");
+            kept.current = null; patches.current.clear(); last.current = null; setBar(null);
+            // (Dec 2) the canvas is already right: only the version goes along. Then this frame is looked at again: is his own change still on
+            // it? Then he is back at step 2, with the blue boxes, exactly as before he pressed the button.
+            await c.step(back ? "undo" : "redo", true); verRef.current = c.current.snapshot?.current ?? verRef.current;
+            say(back ? "Taken back. Those frames are as they were before." : "The change is back on those frames.");
+            // (looked at again: more than one may have been taken back / put on again by quick presses)
+            if (c.current.snapshot?.current !== cur) { checkPlaced.current = dir; window.setTimeout(() => void look(), 80); }
+            return;
+          }
+        }
+      }
+      if (last.current?.show && liveRef.current && frame !== last.current.frame) return;
+      const picture = placed ? placed[frame] : fixPictureOfFrame(frame, timing);
+      if (flying.current.has(picture)) { again.current = true; return; }   // (a fix of this very frame is being kept right now: looked at again when it is)
+      const rawInk = await whole(pics, picture); if (!rawInk) { why("the frame's picture could not be read", { picture }); return; }
+      // (Nov 29, his tank: he filled a light-grey wall red and nothing was noticed) BOTH are looked at as he SEES them - the AI's
+      // picture and his frame keep a light colour as see-through dark ink, which is neither "drawn" nor "not drawn" to a
+      // comparison of the raw ink (multiFrame/seenOnPage.ts)
+      // -> what changed is told from how each pixel LOOKS (exampleDiff), and what his paint MEANS from the picture as he sees it
+      // (seenAs, made when it is asked for). The raw pictures themselves are compared as they are: turning them into "seen"
+      // ones first made faint dust flip between "there" and "not there", and a frame nobody touched "changed".
+      const raw = rawInk as FixPicture;
+      // (Dec 2) the pictures may have taken a moment to come: is he drawing again by now? Reading the frame now would cut his stroke off
+      if (downRef.current) { window.setTimeout(() => void look(), 400); return; }
+      const now = b.frameInk(frame) as PageInk | null;
+      const seenAs = () => seenCopy(raw);
+      // (his Pencil's paths on this frame, in the picture's own pixels)
+      const [PW, PH] = pics.stage, mine = strokes.current.get(frame) ?? [], inPicture = (st: { pts: number[] }) => st.pts.map((v, k) => (k % 2 === 0 ? PW / 2 + v * PH : v * PH));
+      const full = exampleDiff(raw as FixPicture, now, mine.map(inPicture));   // everything he changed on this frame since the pictures were read
+      // (not a fix - the frame was cleared, or it is not this picture at all: never kept)
+      // (Dec 3, a whole trampoline rubbed out: on white paper that is most of what is drawn, and the panel stayed silent) a big RUB-OUT is a message
+      // as long as something is still drawn and he drew nothing new
+      const bigRub = isBigRubOut(full, now);
+      if (!bigRub && full.changed > 0.45 * Math.max(1, full.ink) + 400) {
+        // (Nov 28 night: he filled the whole dog blue and Multi-Frame said nothing at all.) Unless it is plainly a MESSAGE: paint
+        // of one colour, on what was drawn, nothing rubbed out, that reads as "this thing gets a new colour" - the main
+        // character recoloured is most of the frame's ink and still one thing.
+        let big: Understood | null = null;
+        // (Nov 29 20:45) the thing made BIGGER with Lasso changes a lot at once: that is a message too
+        if (full.added && !removingRef.current && !plainRef.current) { try { big = growRecipe(raw, full.added); } catch { big = null; } }
+        if (!big && full.added && oneColour(full.added) && !stepOf(full).erase.length && !removingRef.current && !plainRef.current) { try { big = understand(seenAs(), full.added, []); } catch { big = null; } }
+        if (!big || big.kind !== "recolour") {
+          why("too big to be a fix (the frame was cleared, or it is another picture)");
+          // (Nov 29: he poured colour into a dark part - the Fill tool ran along every dark line of the drawing - and Multi-Frame
+          // said nothing at all: "it seemed like it was afraid". It says why, once for that change.)
+          const sig = `${full.changed}`;
+          if (tooBigSaid.current !== sig && full.added && !plainRef.current) { tooBigSaid.current = sig; say("That changed most of the drawing at once, so I can't tell which thing you mean and nothing goes on the other frames. Press Undo, then paint just the thing (with Fill: pour into its colour, not into a dark line)."); }
+          return;
+        }
+      }
+      // (did he cover a thing up - a collar filled over? Then the other frames get it taken off their OWN pixels, not his patch)
+      let cover: Last["cover"] = null;
+      try { cover = full.added ? recolorOf(seenAs(), full.added) : null; } catch { cover = null; }
+      const before = patches.current.get(picture);
+      let fresh = full;                                    // ... and what is new since the last fix of it that was kept
+      if (before?.length) { for (const st of before) applyExample(raw, st); fresh = exampleDiff(raw as FixPicture, now, mine.filter((st) => !st.old).map(inPicture)); }
+      why("looked", { frame, picture, changed: fresh.changed, all: full.changed });
+      // (Dec 3) what was decided for ONE change ("that is his arm", a button pressed) counts for that change only: gone with it, and never for the next thing he draws on this frame
+      { const said = kindRef.current, b0 = said?.box, marks = [...(fresh.added ? [fresh.added] : []), ...(fresh.erased ? [fresh.erased] : [])]; if (said?.frame === frame && (fresh.changed < 12 || (b0 && marks.length && !(Math.min(...marks.map((m) => m.x)) <= b0[0] + 6 && Math.min(...marks.map((m) => m.y)) <= b0[1] + 6 && Math.max(...marks.map((m) => m.x + m.w)) >= b0[0] + b0[2] - 6 && Math.max(...marks.map((m) => m.y + m.h)) >= b0[1] + b0[3] - 6)))) kindRef.current = null; }
+      // (Nov 28 night: he rubbed a glove out, pressed Undo - the glove was back, and the panel still offered "Take it off 5 frames".)
+      // A change that was only a MESSAGE and is not on this frame any more (the app's Undo, or painted back) is no message any more.
+      { const was = last.current; if (was?.smart && was.frame === frame && fresh.changed < 12 && liveRef.current) { last.current = null; setBar((x) => (x && x.state === "kept" ? null : x)); why("the understood change is gone from the frame: forgotten"); return; } }
+      // (Dec 1) HE TEACHES ON ANOTHER FRAME while the blue boxes are out: paint over a part the box missed = "this too", rub off a part
+      // the box took = "not this" (for a thing that GOES it is the other way round: rub = "this goes too", paint back = "not this").
+      // Only on or next to his thing there (or on a grey frame), and paint only in his colour - anything else is a new change, as before.
+      { const was = last.current;
+        if (was?.smart?.recolor.track && !was.smart.recolor.attach && !was.own && !was.remove && liveRef.current && was.frame !== frame && fresh.changed >= 12 && !removingRef.current && !plainRef.current) {
+          const goes = was.smart.kind === "remove", painted = fresh.addedMask, rubbed2 = fresh.erased;
+          const pc = painted && fresh.added ? mainColour(fresh.added) : null, to = was.smart.recolor.to;
+          const samePaint = Boolean(painted && (goes || (pc && to && Math.abs(pc[0] - to[0]) + Math.abs(pc[1] - to[1]) + Math.abs(pc[2] - to[2]) < 90)));
+          // (rubbing on a coloured thing also shows as a little "drawn" light paper: what he rubbed counts as the rub)
+          const mk = painted && samePaint ? painted : rubbed2 ?? null;
+          const kind: "paint" | "rub" = mk === painted ? (goes ? "rub" : "paint") : (goes ? "paint" : "rub");
+          // (near his thing there: inside its box made half as big again - or anywhere on a frame where it has no box)
+          const at = movesRef.current[frame], b = was.smart.recolor.box;
+          const nearIt = !at || !mk ? true : (() => { const sc = at[3] || 1, cx = b[0] + b[2] / 2 + at[0], cy = b[1] + b[3] / 2 + at[1], hw = (b[2] * sc) * 0.75 + 20, hh = (b[3] * sc) * 0.75 + 20, mx = mk.x + mk.w / 2, my = mk.y + mk.h / 2; return Math.abs(mx - cx) <= hw && Math.abs(my - cy) <= hh; })();
+          if (mk && nearIt) {
+            const sig = `${kind}/${mk.x},${mk.y},${mk.w},${mk.h}/${fresh.changed}`;
+            if (markSigs.current.get(frame) === sig) return;
+            markSigs.current.set(frame, sig); why("he taught on another frame", { frame, kind });
+            void markRef.current(frame, kind, mk); return;
+          }
+        } }
+      // (Nov 28 21:17) WHAT DOES HIS PAINT MEAN? Paint over a thing = that thing gets the colour / goes, on every frame's own
+      // pixels (v1FixFrames.understand). Then his paint is only the message: it is not kept as a drawing at all.
+      const rubbed = stepOf(fresh).erase;
+      if (modeRef.current && !removingRef.current && fresh.changed >= 12) { const said = kindRef.current?.frame === frame ? kindRef.current.kind : null; try { plainRef.current = said ? said === "add" : meansAdd(seenAs(), fresh.added, rubbed); } catch { plainRef.current = said === "add"; } }
+      // (Nov 29 20:45, Arthur: "a bit larger") Lasso round the thing and a corner pulled out: learned as "this thing, this much bigger"
+      // (what the Lasso left behind may be rubbed-out pixels: that is part of making it bigger, not a second change)
+      let grown: Understood | null = null;
+      if (!removingRef.current && !plainRef.current && fresh.changed >= 12 && fresh.added) { try { grown = growRecipe(raw, fresh.added); } catch { grown = null; } }
+      if (!removingRef.current && !plainRef.current && fresh.changed >= 12 && (grown || (fresh.added ? !rubbed.length : rubbed.length > 0))) {
+        const sig = fresh.added ? `${fresh.changed}/${fresh.added.x},${fresh.added.y},${fresh.added.w},${fresh.added.h}` : `${fresh.changed}/e${rubbed.map((m) => `${m.x},${m.y},${m.w},${m.h}`).join(";")}`, was = last.current;
+        if (was?.smart && was.frame === frame && (was.sig === sig || was.msgSig === sig)) return;   // (nothing new since it was understood - or since his box taught it)
+        // (Dec 2, Arthur: "adding limbs don't work") paint on the BACKGROUND touching a thing = a drawing ADDED to that thing (an
+        // extra arm, a longer tail): it goes with the thing on every frame. On the background touching nothing = his own drawing,
+        // kept on this frame. Never "the sky gets his colour".
+        let att: Understood | "floating" | null = null;
+        if (!grown && fresh.added && !rubbed.length) { try { att = attachRecipe(raw, picture, fresh.added); } catch { att = null; } }
+        let u: Understood | null = grown ?? (att && att !== "floating" ? att : null);
+        if (!att) {
+        if (!u) try { u = understand(seenAs(), fresh.added ?? null, rubbed); } catch { u = null; }
+        // (Nov 29 18:10, Arthur: "when I draw over something like a tank or a dragon or a bike, Multi-Frame catches that EXACT thing")
+        // what his change touched on the drawing's black / grey lines is learned as a SHAPE and followed by that shape on every frame
+        // (multiFrame/shapeFollow.ts). Things of a colour of their own keep the colour understanding.
+        // (18:25, no downgrades: the shape way for things made of black / grey LINES - proven on his bike: wheel, rock; coloured things
+        // keep the colour understanding that already worked - sun, sea, building, collar. The coloured-patch way is not on yet.)
+        // (18:41: proven on his dragon - found on 186/186 frames where the colour way found 107 and painted the ground - so a coloured
+        // thing is learned in PIECES too; when that can't learn it - a sun with no outline - the colour way stays)
+        if (!grown) { let s2: Understood | null = null; try { s2 = shapeRecipe(raw, fresh.added ?? null, rubbed, undefined, true); } catch { s2 = null; } if (s2) u = s2; }
+        // (Nov 29 21:45) a thing of a colour of its own: found on every frame by THE PIECE MAP - the flat-colour pieces his change
+        // covers, followed piece by piece (multiFrame/pieceTrack.ts); what is behind it comes from frames where it is seen
+        { let pr: Understood | null = null; try { pr = pieceRecipe(raw, picture, fresh.added ?? null, rubbed, u); } catch { pr = null; } if (pr) u = pr.recolor.track && pr.recolor.track.own < 0 ? { ...pr, recolor: { ...pr.recolor, track: { ...pr.recolor.track, own: picture } } } : pr; }
+        }
+        const here = bridge().info();
+        if (u && here && here.frameIndex === frame) {
+          queue.current.delete(picture);
+          last.current = { frame, picture, timing, full: stepOf(fresh), stage: pics.stage, count, placed, cover: { recolor: u.recolor, rest: null }, smart: u, sig, msgSig: sig, raw: copyPic(raw) };
+          why("understood", { kind: u.kind, many: u.many });
+          setDone(null); setNoAi(false); window.clearTimeout(barTimer.current); setBar({ frame, state: "kept" });
+          return;
+        }
+      }
+      if (removingRef.current) {
+        // (Remove is on: what he just painted marks the thing that goes. Nothing is kept as a drawing.)
+        if (fresh.changed < 12) return;
+        let rm: Last["cover"] = null;
+        const tint = tintRef.current;
+        try { rm = fresh.added ? recolorOf(seenAs(), fresh.added, tint ? { recolour: true } : { remove: true }) : null; } catch { rm = null; }
+        if (!rm && !tint) { say("Scribble ON the drawing: paint over the thing that should go."); return; }
+        const here = bridge().info(); if (rm && (!here || here.frameIndex !== frame)) return;
+        if (rm) {
+          last.current = { frame, picture, timing, full: stepOf(fresh), stage: pics.stage, count, placed, cover: rm, remove: true, ...(tint ? { tint: true } : {}) };
+          setDone(null); setNoAi(false); window.clearTimeout(barTimer.current); setBar({ frame, state: "kept" });
+          return;
+        }
+        // (Recolour, and the thing has no colours of its own to find it by: his paint is an ordinary change, kept as he drew it)
+        removingRef.current = false; tintRef.current = false; setRemoving(false); setTinting(false);
+        say("I can't tell that thing apart by its colour, so your paint is kept as a normal change. You can still put it on more frames.");
+      }
+      if (fresh.changed < 12) {
+        if (queue.current.delete(picture)) setBar((x) => (x && x.frame === frame && x.state === "saving" ? null : x));
+        // (Nov 29: a change it was still asking about - "put the box around the thing" - was undone: forgotten, no box left behind)
+        { const was = last.current; if (was && !was.smart && !was.remove && was.frame === frame && full.changed < 12) { last.current = null; setBar(null); setRange(null); setMoves({}); why("the change it asked about was undone: forgotten"); } }
+        return;
+      }   // (nothing new, or it was undone)
+      const info2 = bridge().info(); if (!info2 || info2.frameIndex !== frame) return;   // (he moved on meanwhile: that frame is looked at when he draws on it again)
+      // (Dec 2) he sets it himself and nothing new was drawn (he only pressed a button): the same change, looked at again for nothing
+      const showSig = `show:${fresh.changed}`;
+      if (plainRef.current && last.current?.show && last.current.frame === frame) { last.current.sig ??= showSig; if (last.current.sig === showSig) return; }
+      if (!plainRef.current) queue.current.set(picture, { frame, step: stepOf(fresh) });
+      // (Nov 29 15:47) not understood: his change stays on THIS frame only (his own hand edit). It never goes on other frames as his
+      // drawing: the box asks him to put it around the thing, and the change is learned from that (teachFromBox).
+      last.current = { frame, picture, timing, full: plainRef.current ? wholeStep(stepOf(fresh)) : stepOf(full), stage: pics.stage, count, placed, cover: plainRef.current ? null : cover, raw: copyPic(raw),
+        ...(plainRef.current ? { show: true as const, sig: showSig } : { teach: { kind: full.added ? "recolour" as const : "remove" as const, to: full.added ? mainColour(full.added) : null } }) };
+      if (plainRef.current) { foundFor.current = last.current; keysRef.current = new Set(); setMoves({}); rideRef.current(last.current); }
+      setDone(null); setNoAi(false);
+      if (plainRef.current) { window.clearTimeout(barTimer.current); setBar({ frame, state: "kept" }); return; }
+      showBar({ frame, state: "saving" });
+      window.clearTimeout(keepTimer.current); keepTimer.current = window.setTimeout(() => void keep(), full.added ? 600 : 2500);   // (a moment after his last stroke; rubbing out takes several strokes)
+    } catch (error) { console.debug("[fix] failed", error); /* (could not be read just now: the next stroke looks again) */ }
+    finally { looking.current = false;
+      // (Dec 2, found by testing in Chrome: the page froze for good) a frame that is being SAVED right now is looked at again when the
+      // save is done (keep does that). Looking again at once went round and round, and the page never got the answer to the save.
+      if (again.current && !flying.current.size) { again.current = false; void look(); } }
+  }, [aiLayerId, bridge, controller, keep, lookOwn, ownActive, pictures, readOnly, say, showBar, whole]);
+  useEffect(() => { lookRef.current = () => void look(); }, [look]);
+  // (Nov 29) the stuck watcher learns which layer is the AI's animation (the same fix by hand on frame after frame -> Multi-Frame)
+  const stuckAi = useRef(aiLayerId); stuckAi.current = aiLayerId;
+  useEffect(() => setStuckAiLayer(() => stuckAi.current()), []);
+  useEffect(() => {
+    let t = 0;
+    const on = (event: Event) => {
+      { const h = (event as CustomEvent<{ history?: string }>).detail?.history; if (h) checkPlaced.current = h === "redo" ? "redo" : "undo"; } window.clearTimeout(t); t = window.setTimeout(() => void look(), 220); };   // (a stroke's own bookkeeping finishes first)
+    window.addEventListener(COMMIT_EVENT, on);
+    // (the same look when a stroke ends on the canvas: whatever way the drawing engine keeps the stroke, the frame is looked at)
+    // (Nov 28: ANY tool - Lasso's Delete / Flip / Duplicate, Select's own buttons, a Delete key, a nudge with the arrow keys - changes
+    // the frame from the panel or the keyboard, not from the canvas: so a press anywhere, and a key outside a text box, looks too.
+    // Looking costs nothing when the frame is as the AI has it.)
+    const typing = (target: EventTarget | null) => target instanceof HTMLElement && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
+    const up = (event: PointerEvent) => { if (event.target instanceof Element) { window.clearTimeout(t); t = window.setTimeout(() => void look(), event.target.closest("[data-workspace-canvas-host]") ? 380 : 520); } };
+    const key = (event: KeyboardEvent) => { if (!typing(event.target)) { window.clearTimeout(t); t = window.setTimeout(() => void look(), 520); } };
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("keyup", key, true);
+    return () => { window.clearTimeout(t); window.removeEventListener(COMMIT_EVENT, on); window.removeEventListener("pointerup", up, true); window.removeEventListener("keyup", key, true); };
+  }, [look]);
+
+  useEffect(() => {
+    let cur: { frame: number; pts: number[] } | null = null;
+    const at = (e: PointerEvent): [number, number] | null => { const page = pageOnScreen(); return page && page.height > 0 ? [(e.clientX - page.left - page.width / 2) / page.height, (e.clientY - page.top) / page.height] : null; };
+    const down = (e: PointerEvent) => {
+      cur = null;
+      if (!(e.target instanceof Element) || !e.target.closest("[data-workspace-canvas-host]") || !document.querySelector('[data-workspace-tool="brush"][data-selected]')) return;
+      const info = bridge().info(), layer = aiLayerId(), p = at(e); if (!info || !p || !layer || info.layerId !== layer) return;
+      cur = { frame: info.frameIndex, pts: [p[0], p[1]] };
+    };
+    const move = (e: PointerEvent) => { if (!cur) return; const p = at(e); if (p) cur.pts.push(p[0], p[1]); };
+    const up = (e: PointerEvent) => {
+      if (!cur) return; const p = at(e); if (p) cur.pts.push(p[0], p[1]);
+      if (cur.pts.length === 2) cur.pts.push(cur.pts[0], cur.pts[1]);   // (a dot)
+      const list = strokes.current.get(cur.frame) ?? []; list.push({ pts: cur.pts, old: false }); if (list.length > 60) list.shift(); strokes.current.set(cur.frame, list); cur = null;
+    };
+    window.addEventListener("pointerdown", down, true); window.addEventListener("pointermove", move, true); window.addEventListener("pointerup", up, true);
+    return () => { window.removeEventListener("pointerdown", down, true); window.removeEventListener("pointermove", move, true); window.removeEventListener("pointerup", up, true); };
+  }, [aiLayerId, bridge]);
+
+  // ---- the bar's two buttons
+  const nextFrame = useCallback(() => {
+    const info = bridge().info(), l = last.current; if (!info) return;
+    const lastFrame = l ? l.count - 1 : info.frameIndex + 1;
+    bridge().goToFrame(Math.min(lastFrame, info.frameIndex + 1));
+    // (he is on another frame now: the bar no longer speaks of the one before - it says what to do here, and it stays)
+    window.clearTimeout(barTimer.current); setBar((x) => (x && x.state === "kept" ? null : x));
+  }, [bridge]);
+  // byHand = he placed it himself (or wants it in the same place); else, on an AI animation, it follows the thing by itself
+  const sameOnMore = useCallback(async (span: [number, number], byHand = false) => {
+    const c = controller(), l = last.current; if (!l) return;
+    // (Nov 29 15:47, Arthur: "I don't want him to use my drawing, never in a million years") only a LEARNED change goes on other
+    // frames - made by the app on each frame's own pixels. His drawing itself never goes anywhere.
+    if (!learnedChange(l)) { say("Put the blue box around the thing you want changed first: I learn from it and make the change myself. I never copy your drawing."); return; }
+    const places = movesRef.current, hisKeys = new Set(keysRef.current), wasLive = liveRef.current;
+    if (l.own) {
+      // (his OWN layer) the change goes straight onto the other frames' drawings, in the editor itself: one Undo step, no AI
+      const own = l.own;
+      setRange(null); setMoves({}); setBar(null);
+      setBusy(`Putting the same change on frames ${span[0] + 1}–${span[1] + 1}…`);
+      await new Promise((r) => setTimeout(r, 40));   // (the line above is seen first: the work itself does not let the page draw)
+      try {
+        const frames: number[] = []; for (let f = span[0]; f <= span[1]; f += 1) frames.push(f);
+        const n = bridge().writeOwnFrames?.(frames, own.key, (f, bitmap) => {
+          const at = placeAt(f, l.frame, places);
+          const out = applyOwnStep(bitmap ? { width: bitmap.width, height: bitmap.height, data: bitmap.data } : null, f !== l.frame && wasLive && wholeBoxRef.current ? boxStep(l) : l.full, [Math.round(at[0]), Math.round(at[1]), at[2], at[3]], own.canvas, own.origin);
+          return out ? new ImageData(new Uint8ClampedArray(out.data), out.width, out.height) : null;
+        }) ?? 0;
+        ownBefore.current = null; last.current = null;
+        bridge().goToFrame(l.frame);
+        if (n) say(`Done: the same change is on ${n === 1 ? "1 more drawing" : `${n} more drawings`} of frames ${span[0] + 1}–${span[1] + 1}. Press play to check it.`, true, true);
+        else say("There was no drawing to change on those frames.");
+      } catch (error) { console.warn("[multi-frame] own frames not changed:", error); say("That didn't work, so nothing changed. Please try again."); }
+      finally { setBusy(null); }
+      return;
+    }
+    if (!c) return;
+    // (live: the frames the app could not see the thing on, and he did not show it, are left exactly as they are)
+    const unseen = byHand && wasLive && !l.remove && foundFor.current === l ? unseenFrames(places, hisKeys, l.frame, span[0], span[1], Boolean(last.current?.show), goneRef.current) : [];
+    // (Nov 30, Arthur: "I didn't do the work you wanted because there's something at frame 772... and he didn't change anything I
+    // wanted") a thing he SHOWED (understood) that is on his frame only - an extra hand for one frame - is done on that frame. Only a
+    // change that is not understood yet waits for him to show it on another frame.)
+    if (!l.smart && unseen.length && unseen.length >= span[1] - span[0] + (l.frame >= span[0] && l.frame <= span[1] ? 0 : 1)) { say("I can't see it on the other frames yet. Go to a frame and drag the blue box onto it, or tick \"It doesn't move\"."); return; }
+    setRange(null); setMoves({}); setBar(null); bridge().goToFrame(l.frame);
+    { const n = span[1] - span[0] + 1 - unseen.length; setBusy(`Working on ${n} ${n === 1 ? "frame" : "frames"}… about ${Math.max(2, Math.round(n * 0.08))} seconds`); }
+    try {
+      // his own frame's fix is kept first; then the same fix goes on the others (the pictures come back and are put on the canvas)
+      // (Dec 2) his own drawing goes on his frame together with the others (ownClean), in the same new version: Undo takes it all back as one.
+      // It was kept in the version BEFORE, and then Undo left it behind there.
+      window.clearTimeout(keepTimer.current);
+      for (let i = 0; i < 20 && (queue.current.size || keeping.current); i += 1) { await keep(); if (queue.current.size || keeping.current) await new Promise((r) => setTimeout(r, 400)); }
+      const smart = Boolean(l.smart && l.cover), cover = smart ? l.cover ?? null : byHand && !l.remove ? null : l.cover ?? null, n = c.current.snapshot?.current ?? 0, readFrom = kept.current?.from, gone = Boolean(l.remove && cover);
+      // (Nov 30 12:30, Arthur: "I do not want Multi-Frame to fail") a rub-out the brain does not follow (a stick-figure foot, hand,
+      // arm...) is found on each frame ALONG THE FIGURE'S OWN LINES on the server (inkPart.ts) and taken off only where it is clearly
+      // that part; every other frame stays exactly as it was. Never his stroke moved about, never "everything in the box".
+      const inkOnly = Boolean(!l.show && l.full.erase.length && !l.full.draw && !(cover?.recolor as { track?: unknown } | undefined)?.track);
+      // (an erase, and "everything in the box": what goes on the other frames is the whole box around what he rubbed out - a foot
+      // has another shape on every frame, the box he SEES on it is what is taken)
+      const step = byHand && wasLive && wholeBoxRef.current && !l.show ? boxStep(l) : l.full;
+      let op = cover ? opOf(l.picture, { erase: l.full.erase, draw: cover.rest }) : opOf(l.picture, step);
+      if (op && !cover && step !== l.full) op.tidy = true;
+      if (gone && cover) op = { picture: l.picture, recolor: tuneRecolor(cover.recolor, optRef.current) };
+      else if (cover) { const patch = l.full.draw ? patchPng(l.full.draw) : null; op = { ...(op ?? { picture: l.picture }), recolor: cover.recolor, ...(patch && l.full.draw ? { cover: { x: l.full.draw.x, y: l.full.draw.y, png: patch } } : {}) }; }
+      // (understood: only the recipe goes - on every frame, his own too. Nothing of his paint is put anywhere.)
+      if (smart && cover) { const png = cover.recolor.attach && l.full.draw ? patchPng(l.full.draw) : null; op = { picture: l.picture, recolor: cover.recolor, ...(png && l.full.draw ? { draw: { x: l.full.draw.x, y: l.full.draw.y, png } } : {}) }; }
+      if (inkOnly) op = { picture: l.picture, erase: l.full.erase.slice(0, 8).map(markToErase), inkPart: l.picture } as V1FixOp;
+      // (17:25) paint on a part of a figure (an arm, a foot) the brain does not follow: the server follows that part along the figure's
+      // lines and recolours it in his colour; if it is not a part of a figure, the older way does it as before
+      const inkPaint = Boolean(!l.show && op && l.full.draw && !l.full.erase.length && !(cover?.recolor as { track?: unknown } | undefined)?.track);
+      if (inkPaint && op && l.full.draw) { const png = patchPng(l.full.draw); if (png) { (op as V1FixOp).inkPart = l.picture; (op as V1FixOp).inkSeed = { x: l.full.draw.x, y: l.full.draw.y, png }; } }
+      // (a thing he rubbed out, and frames where HE put the box: there his own rub-out stands in when the thing cannot be made
+      // out by itself - a foot in mid-air looks nothing like the foot on the ground. Only on those frames: see `shown` below.)
+      const rubFrames: number[] = [];
+      if (!inkOnly && smart && cover && l.smart?.kind === "remove" && wasLive && l.full.erase.length && !l.full.draw) {
+        const ks = [...new Set([l.frame, ...hisKeys])].sort((a, b) => a - b);
+        for (const k of hisKeys) if (k !== l.frame) rubFrames.push(k);
+        // (between two frames he placed, with nothing the app found by itself in between: he showed the way it goes)
+        for (let i = 1; i < ks.length; i += 1) { const a = ks[i - 1], b = ks[i]; let own = true; for (let f = a + 1; f < b && own; f += 1) if (places[f]) own = false; if (own) for (let f = a + 1; f < b; f += 1) rubFrames.push(f); }
+        if (rubFrames.length) (op as V1FixOp).rub = l.full.erase.slice(0, 8).map(markToErase);
+      }
+      if (!op || queue.current.size || !c.canFix()) { say("That didn't work, so nothing changed. Please try again."); return; }
+      const [from, to] = l.placed ? [l.placed[span[0]], l.placed[span[1]]] : fixPicturesOfFrames(span[0], span[1], l.timing);
+      const pic = (f: number) => (l.placed ? l.placed[f] : fixPictureOfFrame(f, l.timing));
+      const placed: number[][] = Object.entries(places).map(([f, m]) => [pic(Number(f)), Math.round(m[0]), Math.round(m[1]), m[2], m[3]]);
+      const why = await c.keepFix(n, [op], false, { from, to, ...(smart && !wasLive ? { follow: true, ownClean: true } : placed.length || unseen.length || smart ? { moves: placed, ...(unseen.length ? { skip: [...new Set(unseen.map(pic))] } : {}), ...(smart || l.show ? { ownClean: true } : {}), ...(rubFrames.length ? { shown: [...new Set(rubFrames.map(pic))] } : {}) } : gone ? { follow: true, ownClean: true } : byHand ? (l.show ? { ownClean: true } : {}) : { follow: true, ...(cover && readFrom !== undefined ? { ownFrom: readFrom } : {}) }) });
+      if (why) { say(why); return; }
+      kept.current = null; patches.current.clear(); previewsRef.current = {};   // (it is on the frames now: shown on, it would take the colour of his NEXT change)
+      const made = c.current.snapshot?.current ?? 0;
+      applied.current = made > n ? { version: made, fixOf: n, frame: l.frame, span: [span[0], span[1]], ...(unseen.length ? { skip: unseen } : {}) } : null;
+      if (applied.current) appliedAll.current.set(made, applied.current);
+      verRef.current = made;
+      bridge().goToFrame(l.frame);   // (putting the animation on the canvas goes to its first frame: he stays on the frame he fixed)
+      const lost = byHand ? 0 : c.lastFixLost, missed = cover ? c.lastFixMissed : 0;
+      if (gone) { removingRef.current = false; tintRef.current = false; setRemoving(false); setTinting(false); }
+      if (smart) { const n2 = span[1] - span[0] + 1 - unseen.length, miss = c.lastFixMissed; plainRef.current = false; kindRef.current = null; const many = (l.smart?.many ?? 1) > 1, bad = miss; say(`Done: ${l.smart?.recolor.attach ? "your drawing is on it, moving with it," : l.smart?.kind === "remove" ? (many ? "they are gone" : "it is gone") : l.smart?.recolor.grow ? "it is bigger" : l.smart?.recolor.fade ? "it is more see-through" : many ? "they have their new colour" : "it has its new colour"} on ${Math.max(1, n2 - miss)} ${n2 - miss === 1 ? "frame" : "frames"}, in ${many ? "their" : "its"} own shape on each · free. ${unseen.length ? `I didn't find ${many ? "them" : "it"} on the other ${unseen.length === 1 ? "frame" : `${unseen.length} frames`}, so ${unseen.length === 1 ? "that one stays" : "those stay"} as ${unseen.length === 1 ? "it was" : "they were"}. ` : ""}${bad ? `On ${bad} ${bad === 1 ? "frame" : "frames"} I couldn't make ${many ? "all of them" : "it"} out, so ${bad === 1 ? "that one is" : "those are"} as ${bad === 1 ? "it was" : "they were"}${l.smart?.kind === "remove" ? ": go to one, drag the box onto the thing and press the button again" : ""}. ` : ""}Press play to check it.`, true); }
+      else if (gone && l.tint) say(`Done: it has its new colour on ${span[0] === span[1] ? `frame ${span[0] + 1}` : `frames ${span[0] + 1}–${span[1] + 1}`} · free. ${lost + missed ? `On ${lost + missed} of them I couldn't find it, so ${lost + missed === 1 ? "that one stays" : "those stay"} as ${lost + missed === 1 ? "it was" : "they were"}. ` : ""}Press play to check it.`, true);
+      else if (gone) say(`Done: it is gone on ${span[0] === span[1] ? `frame ${span[0] + 1}` : `frames ${span[0] + 1}–${span[1] + 1}`} · free. ${lost + missed ? `On ${lost + missed} of them I couldn't find it, so ${lost + missed === 1 ? "that one stays" : "those stay"} as ${lost + missed === 1 ? "it was" : "they were"}. ` : ""}Press play to check it.`, true);
+      else if (l.show) { plainRef.current = false; kindRef.current = null; const n2 = span[1] - span[0] + 1 - unseen.length; say(`Done: your change is on ${n2} ${n2 === 1 ? "frame" : "frames"} · free.${unseen.length ? ` The other ${unseen.length} stay as they were.` : ""} Press play to check it.`, true); }
+      else if (unseen.length) say(`Done: the change is on ${span[1] - span[0] + 1 - unseen.length} frames · free. On ${unseen.length} I couldn't see the thing and you didn't show me (frame ${unseen[0] + 1}${unseen.length > 1 ? ` to ${unseen[unseen.length - 1] + 1}` : ""}${unseen.length > 1 && unseen.length < unseen[unseen.length - 1] - unseen[0] + 1 ? ", except the ones you placed" : ""}): ${unseen.length === 1 ? "that one stays" : "those stay"} as ${unseen.length === 1 ? "it was" : "they were"}. Press play to check it.`, true);
+      else say(`Done: the same change is on frames ${span[0] + 1}–${span[1] + 1} · free. ${lost ? `On ${lost} of them I couldn't see it, so ${lost === 1 ? "that one stays" : "those stay"} as ${lost === 1 ? "it was" : "they were"}. ` : ""}${missed ? `On ${missed} ${missed === 1 ? "frame" : "frames"} I couldn't find the thing, so your own patch is there. ` : ""}Press play to check it.`, true);
+    } catch { say("That didn't work, so nothing changed. Please try again."); }
+    finally { setBusy(null); }
+  }, [bridge, controller, keep, say]);
+
+  // (Arthur, Nov 28 18:40: his way, made stronger for hundreds of frames) "Find it for me": the app looks where the thing is on
+  // every frame he chose and PUTS THE BLUE BOX THERE - nothing is changed yet. He slides through the frames and drags the box
+  // wherever the app got it wrong; then "Put it on frames" does exactly what the boxes show.
+
+  // (the picture of a frame, and the one fix that is looked for)
+  const lookFor = useCallback(async (l: Last, c: V1AnimatorController): Promise<{ op: V1FixOp; n: number } | null> => {
+    window.clearTimeout(keepTimer.current);
+    for (let i = 0; i < 20 && (queue.current.size || keeping.current); i += 1) { await keep(); if (queue.current.size || keeping.current) await new Promise((r) => setTimeout(r, 400)); }
+    const op = l.smart && l.cover ? { picture: l.picture, recolor: l.cover.recolor } : opOf(l.picture, l.full), n = c.current.snapshot?.current ?? 0;
+    return !op || queue.current.size || !c.canFix() ? null : { op, n };
+  }, [keep]);
+  // LIVE, 1: the box on every frame, by itself (nothing is changed; frames it can't see get no box)
+  const againRef = useRef<() => void>(() => undefined);
+  // (Nov 30 council, step 4) what will change on each picture, from the server: shown under the blue box before he presses
+  const previewsRef = useRef<Record<number, { x: number; y: number; w: number; h: number; bits: string }>>({});
+  const findAll = useCallback(async () => {
+    const c = controller(), l = last.current; if (!c || !l || l.own || l.remove || !l.smart) return;
+    setFinding(true); previewsRef.current = {};   // (what was found for another change is not shown in the colour of this one)
+    // (Nov 30, Arthur: "it's taking literally forever") his change was looked at afresh while this was still finding (he went to
+    // another frame, drew again): this answer is for the old look and is dropped - and the finding STARTS AGAIN for the new one by
+    // itself. Before, nothing started it again, and the panel stood on "Finding it on every frame..." for ever.
+    const dropped = () => { if (last.current === l) return false; const l2 = last.current; window.setTimeout(() => { if (l2 && last.current === l2 && liveRef.current && foundFor.current !== l2) againRef.current(); }, 250); return true; };
+    try {
+      const ready = await lookFor(l, c); if (dropped()) return;
+      if (!ready) { foundFor.current = l; return; }
+      const pic = (f: number) => (l.placed ? l.placed[f] : fixPictureOfFrame(f, l.timing));
+      // (Nov 30, Arthur: "extremely fast. No longer than 5 seconds") THE FRAMES NEAR HIS FIRST: the boxes on the 30 frames each side of
+      // the frame he is on are asked for and shown at once; the rest of a long animation follows by itself right after.
+      const show = (places: number[][], lo: number, hi: number) => {
+        const byPicture = new Map(places.map((q) => [q[0], q] as const)), keys = keysRef.current, next: Moves = {};
+        for (const k of keys) if (movesRef.current[k]) next[k] = movesRef.current[k];
+        for (let f = 0; f < l.count; f += 1) { if (f === l.frame || keys.has(f)) continue; if (f < lo || f > hi) { if (movesRef.current[f]) next[f] = movesRef.current[f]; continue; } const q = byPicture.get(pic(f)); if (q) next[f] = [q[1], q[2], q[3] ?? 0, q[4] ?? 1]; }
+        setMoves(l.smart ? next : smoothPose(next, keys, l.frame));
+      };
+      if (l.count > 70) {
+        const lo = Math.max(0, l.frame - 30), hi = Math.min(l.count - 1, l.frame + 30);
+        const near = await c.findPlaces(ready.n, [ready.op], { from: pic(lo), to: pic(hi) });
+        if (dropped()) return;
+        if (typeof near !== "string" && near.previews) previewsRef.current = { ...near.previews };
+        if (typeof near !== "string") show(near.places, lo, hi);
+      }
+      const got = await c.findPlaces(ready.n, [ready.op], { from: pic(0), to: pic(l.count - 1) });
+      if (dropped()) return;
+      foundFor.current = l;
+      if (typeof got !== "string" && got.previews) previewsRef.current = { ...got.previews };
+      if (typeof got === "string") { say(got); return; }   // (it could not look just now: said, and he can place the box himself or look again)
+      show(got.places, 0, l.count - 1);
+    } catch { foundFor.current = l; }
+    finally { setFinding(false); }
+  }, [controller, lookFor, say]);
+  againRef.current = () => { void findAll(); };
+  // LIVE, 2: he dragged the box right on frame k: the frames around it are looked at again FROM there (up to half-way to the next
+  // frame he placed, on either side; everything, when there is none)
+  const refine = useCallback(async (k: number) => {
+    const c = controller(), l = last.current, at = movesRef.current[k]; if (!c || !l || l.own || l.remove || !at) return;
+    setFinding(true);
+    try {
+      const ready = await lookFor(l, c); if (!ready || last.current !== l) return;
+      const pic = (f: number) => (l.placed ? l.placed[f] : fixPictureOfFrame(f, l.timing));
+      const ks = [...new Set([l.frame, ...keysRef.current])].sort((a, b) => a - b), A = [...ks].reverse().find((f) => f < k), B = ks.find((f) => f > k);
+      const lo = A !== undefined ? A + 1 : 0, hi = B !== undefined ? B - 1 : l.count - 1;
+      const got = await c.findPlaces(ready.n, [ready.op], { from: pic(lo), to: pic(hi) }, { picture: pic(k), dx: Math.round(at[0]), dy: Math.round(at[1]) });
+      if (last.current !== l || typeof got === "string") return;
+      if (got.previews) { const pv = { ...previewsRef.current }; for (let f = lo; f <= hi; f += 1) delete pv[pic(f)]; previewsRef.current = { ...pv, ...got.previews }; }
+      const byPicture = new Map(got.places.map((q) => [q[0], q] as const)), keys = keysRef.current, next: Moves = { ...movesRef.current };
+      // (a thing he pointed at, and even under his box it cannot be made out on this frame - it runs into something of its own
+      // colour there: said at once, and the frame goes back to grey. Never a box that promises a change that will not come.)
+      if (l.smart && pic(k) !== pic(l.frame) && !byPicture.has(pic(k))) {
+        // (a thing that GOES: he showed where it is, so there what is inside his box is rubbed out - the box stays)
+
+        const fewer = new Set(keys); fewer.delete(k); keysRef.current = fewer; delete next[k]; setMoves(next);
+        say("What's under your box on this frame doesn't look like your thing, so I leave this frame as it is. If your thing IS there, put the box right over it.");
+        return;
+      }
+      // (Nov 29, Arthur: "even when I put it on 5 times, it still thinks it's over here... he has to learn from the first 1 or 2
+      // tries, period") HIS BOX IS THE TRUTH FROM NOW ON: from his frame the thing is followed again - by how it looks under HIS box -
+      // outwards, all the way to the next frame HE placed, and every box it reaches is replaced (the old guesses there were made
+      // without his help). Where the following breaks off, what was known beyond it stays: a correction never loses a frame.
+      let moved = 0;
+      for (const dir of [1, -1]) for (let f = k + dir; dir > 0 ? f <= hi : f >= lo; f += dir) {
+        if (f === l.frame || keys.has(f)) break;
+        // (Dec 3, Arthur's claw joint: one blurred frame without an answer, and the boxes of the 17 frames beyond it were thrown away - the server had
+        // found the joint on every one of them) Each frame gets the server's answer, made with his box; a frame it has none for is left alone. Nothing old stays.
+        const q = byPicture.get(pic(f)); if (!q) { if (next[f]) { delete next[f]; moved += 1; } continue; }
+        const was = next[f]; next[f] = [q[1], q[2], q[3] ?? 0, q[4] ?? 1];
+        if (!was || Math.abs(was[0] - q[1]) > 6 || Math.abs(was[1] - q[2]) > 6) moved += 1;
+      }
+      setMoves(l.smart ? next : smoothPose(next, keys, l.frame));
+      // (he sees that it learned)
+      const placedNow = keys.size;
+      say(moved ? `Got it, I learned from your box on frame ${k + 1}: I looked again from there and moved the box on ${moved} ${moved === 1 ? "frame" : "frames"}.${placedNow >= 2 ? " Slide on: if it's right everywhere, press the blue button." : " Check a few frames: drag it once more where it's still wrong."}`
+        : `Got it: the box stays where you put it on frame ${k + 1}, and the frames next to it already agree.`);
+    } catch { /* the box stays where he put it */ }
+    finally { setFinding(false); }
+  }, [controller, lookFor, say]);
+  const refineRef = useRef(refine); refineRef.current = refine;
+  // (Dec 1, Arthur: "the blue box is supposed to say: hey, not this part - I also wanted this part changed") HE TEACHES ON ANY FRAME:
+  // painting over more of his thing there = "this too", rubbing off what the box took = "not this". That frame becomes exactly what
+  // he showed, the thing is followed again from there both ways, and what he rubbed off is never taken again on ANY frame. Then the
+  // boxes on every frame are the server's one answer again (multiFrame/trackServer.ts decidedMask): frames where what he showed on
+  // both sides doesn't agree are grey - left as they are - never a guess.
+  const markAt = useCallback(async (k: number, kind: "paint" | "rub", mk: { x: number; y: number; w: number; h: number; m: Uint8Array }) => {
+    const c = controller(), l = last.current; if (!c || !l || !l.smart || l.own || l.remove) return;
+    setFinding(true);
+    try {
+      const ready = await lookFor(l, c); if (!ready || last.current !== l) return;
+      const pic = (f: number) => (l.placed ? l.placed[f] : fixPictureOfFrame(f, l.timing));
+      const bytes = new Uint8Array(Math.ceil((mk.w * mk.h) / 8)); for (let i = 0; i < mk.w * mk.h; i += 1) if (mk.m[i]) bytes[i >> 3] |= 128 >> (i & 7);
+      let bin = ""; for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+      const keys = keysRef.current, ks = [...new Set([l.frame, ...keys])].filter((f) => f !== k).sort((a, b) => a - b), A = [...ks].reverse().find((f) => f < k), B = ks.find((f) => f > k);
+      const lo = A !== undefined ? A + 1 : 0, hi = B !== undefined ? B - 1 : l.count - 1;
+      const op = { ...ready.op, mark: { picture: pic(k), kind, x: Math.round(mk.x), y: Math.round(mk.y), w: mk.w, h: mk.h, bits: btoa(bin) } } as V1FixOp;
+      const got = await c.findPlaces(ready.n, [op], { from: pic(lo), to: pic(hi) }, { picture: pic(k), dx: 0, dy: 0 });
+      if (last.current !== l) return;
+      if (typeof got === "string") { say(got); return; }
+      // (then the ONE answer on every frame: a mark can change frames far away too - what he rubbed off is gone everywhere)
+      const all = await c.findPlaces(ready.n, [ready.op], { from: pic(0), to: pic(l.count - 1) });
+      if (last.current !== l || typeof all === "string") return;
+      if (all.previews) previewsRef.current = { ...all.previews };
+      const byPicture = new Map(all.places.map((q) => [q[0], q] as const)), was = movesRef.current, next: Moves = {};
+      let changed = 0, grey = 0;
+      for (let f = 0; f < l.count; f += 1) { if (f === l.frame) continue; const q = byPicture.get(pic(f));
+        if (q) { next[f] = [q[1], q[2], q[3] ?? 0, q[4] ?? 1]; const w = was[f]; if (!w || Math.abs(w[0] - q[1]) > 6 || Math.abs(w[1] - q[2]) > 6 || Math.abs((w[3] ?? 1) - (q[4] ?? 1)) > 0.1) changed += 1; }
+        else { grey += 1; if (was[f]) changed += 1; } }
+      const ks2 = new Set(keys); ks2.add(k); keysRef.current = ks2;
+      setMoves(next);
+      say(`Got it, I learned from frame ${k + 1}: ${kind === "paint" ? "that's part of it too" : "that part isn't it"}. I looked again and ${changed ? `changed ${changed} ${changed === 1 ? "frame" : "frames"}` : "the other frames already agree"}.${grey ? ` ${grey} ${grey === 1 ? "frame is" : "frames are"} grey (not there, or I'm not sure): ${grey === 1 ? "it stays" : "they stay"} as ${grey === 1 ? "it is" : "they are"} unless you show me there too.` : ""} Paint over a part I missed, rub off a part that isn't it, or press the blue button.`);
+    } catch { say("I couldn't learn from that just now. Please try once more."); }
+    finally { setFinding(false); }
+  }, [controller, lookFor, say]);
+  const markRef = useRef(markAt); markRef.current = markAt;
+  const markSigs = useRef(new Map<number, string>());
+  // (Nov 29 15:47) HIS BOX TEACHES: he moved or pulled the box on his frame - what is inside it is the thing. The change he made is
+  // learned again for that thing, and the app looks for it on every frame anew. His paint stays only a message.
+  const teach = useCallback((l: Last) => {
+    if (!l.raw || !l.home || last.current !== l) return;
+    const kind = l.smart ? l.smart.kind : l.teach?.kind, to = l.smart ? l.smart.recolor.to : l.teach?.to ?? null;
+    if (!kind) return;
+    const u = teachFromBox(l.raw, l.home, kind, to);
+    { const w = window as Window & { __fixLog?: unknown[] }; (w.__fixLog = w.__fixLog ?? []).push(["box taught", { box: l.home, picture: [l.raw.width, l.raw.height], stage: l.stage, kind, learned: u ? { kind: u.kind, line: Boolean(u.recolor.grey?.region), shape: Boolean(u.recolor.grey && !u.recolor.grey.region), colours: u.recolor.from.length, box: u.recolor.box } : null }]); }
+    if (!u) { say("I can't make out one thing in that box. Make it hug just the thing you mean: pull its sides in or out. (An arm or a leg of a stick figure: don't box it, paint right along it.)"); return; }
+    last.current = { ...l, smart: u, cover: { recolor: u.recolor, rest: null }, sig: `box:${l.home.join(",")}`, msgSig: l.msgSig ?? l.sig };
+    foundFor.current = null; keysRef.current = new Set(); setMoves({});
+    setBar({ frame: l.frame, state: "kept" });
+    say(kind === "remove" ? "Got it: what is in your box goes. Now I find it on every frame." : "Got it: the thing in your box gets the new colour. Now I find it on every frame.");
+  }, [say]);
+  const teachRef = useRef(teach); teachRef.current = teach;
+  // what his change is on or next to (a head, an arm, a leg, an object), looked for once the change is saved: the boxes ride on it.
+  // again = he put a box right: asked again with the places he set (an arm or a leg is told again with them; at once, it was read already)
+  const ride = useCallback((next: Last, again = false) => {
+    if (!again) { guideRef.current = {}; goneRef.current = new Set(); turnedRef.current = new Set(); }
+    const b = thingBox(next), me = ++asked.current; if (!b) return;
+    void (async () => {
+      if (!again) setFinding(true);
+      try {
+        // (his own frame's change is saved first: only then is the version the one that is looked at)
+        for (let i = 0; i < 40 && last.current === next && (queue.current.size || keeping.current); i += 1) await new Promise((r) => setTimeout(r, 250));
+        const c = controller(), n = c?.current.snapshot?.current ?? 0; if (!c || last.current !== next || queue.current.size || me !== asked.current) return;
+        const pic = (f: number) => (next.placed ? next.placed[f] : fixPictureOfFrame(f, next.timing));
+        const set = [...keysRef.current].filter((f) => f !== next.frame && movesRef.current[f]).map((f) => { const m = movesRef.current[f]; return [pic(f), Math.round(m[0]), Math.round(m[1]), m[2], m[3]]; });
+        // (Dec 3) what he said himself with the two buttons always counts; otherwise the server looks whether his paint runs along an arm or a leg
+        const stroke = again || kindRef.current?.frame === next.frame ? [] : strokeOf(next.full);
+        const got = await c.findPlaces(n, [{ headAt: { picture: next.picture, x: b[0], y: b[1], w: b[2], h: b[3], ...(set.length ? { set } : {}), ...(stroke.length ? { stroke } : {}) } }], { from: 0, to: pic(next.count - 1) });
+        if (last.current !== next || me !== asked.current || dragging.current || typeof got === "string" || !got.places.length) return;
+        if (got.places[0][0] === -1) { insteadRef.current(); return; }
+        const by = new Map(got.places.map((q) => [q[0], q] as const)), guide: Moves = {}, gone = new Set<number>();
+        for (let f = 0; f < next.count; f += 1) { const q = f === next.frame ? undefined : by.get(pic(f)); if (q && q[4] === 0) gone.add(f); else if (q) guide[f] = [q[1], q[2], q[3] ?? 0, q[4] ?? 1]; }
+        // (a frame he only moved it on takes its turn and size from what it rides on there)
+        const at: Moves = { ...movesRef.current }; for (const k of keysRef.current) { const m = at[k], g = guide[k]; if (m && g && !turnedRef.current.has(k) && Math.hypot(m[0] - g[0], m[1] - g[1]) < farOf(next)) at[k] = [m[0], m[1], g[2], g[3]]; }
+        guideRef.current = guide; goneRef.current = gone; setMoves(rideMoves(guide, next.frame, keysRef.current, at, farOf(next)));
+      } finally { if (!again) setFinding(false); }
+    })();
+  }, [controller]);
+  rideRef.current = ride;
+  // (Dec 2, Oliver) "Set it myself": the change he made, as he made it. His frame is kept like any hand edit; the boxes start empty.
+  const setMyself = useCallback(() => {
+    const l = last.current; if (!l || l.own || l.remove || l.show) return;
+    const { smart: _s, cover: _c, teach: _t, home: _h, sig: _g, msgSig: _m, ...rest } = l; void _s; void _c; void _t; void _h; void _g; void _m;
+    plainRef.current = true; previewsRef.current = {}; keysRef.current = new Set(); setMoves({});
+    const next: Last = { ...rest, full: wholeStep(rest.full), cover: null, show: true }; last.current = next; foundFor.current = next;
+    kindRef.current = { frame: next.frame, kind: "add", box: thingBox(next) };
+    window.clearTimeout(barTimer.current); setBar({ frame: next.frame, state: "kept" });
+    rideRef.current(next);
+  }, []);
+  // ... and the other button: look for the thing he changed instead (nothing was saved yet, so the change is looked at again from the start)
+  const findInstead = useCallback(() => {
+    const l = last.current; if (!l || !l.show) return;
+    kindRef.current = { frame: l.frame, kind: "learn", box: thingBox(l) }; plainRef.current = false; guideRef.current = {}; last.current = null; foundFor.current = null; keysRef.current = new Set(); setMoves({}); setBar(null);
+    bridge().goToFrame(l.frame); window.setTimeout(() => lookRef.current(), 120);
+  }, [bridge]);
+  insteadRef.current = findInstead;
+  // LIVE is switched on by itself as soon as a change is there (computer, Multi-Frame on), and off when it is gone
+  useEffect(() => {
+    const l = last.current, has = Boolean(bar && l && bar.state !== "failed");
+    const wide = typeof window !== "undefined" && window.innerWidth >= 900 && Boolean(document.querySelector<HTMLElement>("[data-multi-frame-button]")?.offsetWidth);
+    if (has && l && !l.remove && !stay && wide && mode) {
+      const want = span ?? [0, l.count - 1], now = rangeRef.current;
+      if (!liveRef.current || !now) { liveRef.current = true; setFollow(true); setRange([want[0], want[1]]); }
+      else if (now[0] !== want[0] || now[1] !== want[1]) setRange([want[0], want[1]]);
+    } else if (liveRef.current) { liveRef.current = false; setFollow(false); setRange(null); setMoves({}); keysRef.current = new Set(); foundFor.current = null; }
+  }, [bar, stay, span, mode]);
+  // ... and once the change is kept, the app looks where it is on every frame (again after every new stroke of his)
+  useEffect(() => {
+    const l = last.current; if (!liveRef.current || !l || l.own || l.remove || !l.smart || !bar || bar.state !== "kept" || foundFor.current === l) return;
+    keysRef.current = new Set();
+    const t = window.setTimeout(() => { if (last.current === l && liveRef.current && foundFor.current !== l) { setMoves({}); void findAll(); } }, 700);
+    return () => window.clearTimeout(t);
+  // (Dec 1: "follow" too - he drew first and turned Multi-Frame on after: the finding starts then, it never waits for ever)
+  }, [bar, findAll, follow]);
+
+  // ---- MULTI-FRAME is turned on / off (Arthur, Nov 28: "the God button"). ON = after a change the bar asks which other frames get
+  // the same change, and every tool shows a blue outline (they all work with it). OFF = a change stays on its one frame and nothing
+  // is asked. Either way the AI is told about every change by itself. The choice is remembered.
+  const turn = useCallback((v: boolean) => {
+    setMode(v); try { window.localStorage.setItem(ON_KEY, v ? "1" : "0"); } catch { /* not remembered */ }
+    if (!v) { plainRef.current = false; kindRef.current = null; removingRef.current = false; tintRef.current = false; setRemoving(false); setTinting(false); setRange(null); setMoves({}); setPick(false); setFollow(false); setBar((b) => (b && b.state === "failed" ? b : null)); }
+  }, []);
+  // (Nov 29, Arthur: "Multi-Frame, I want it on default to be off") every project opens with it off; he turns it on when he wants it
+  // (the Multi-Frame button in the left toolbar asks for the switch to be turned)
+  useEffect(() => {
+    const toggle = () => turn(!modeRef.current);
+    window.addEventListener("diamond:multi-frame-toggle", toggle);
+    return () => window.removeEventListener("diamond:multi-frame-toggle", toggle);
+  }, [turn]);
+  useEffect(() => {
+    document.body.dataset.multiFrame = !can ? "na" : mode ? "on" : "off";   // (the toolbar's Multi-Frame button shows this)
+    return () => { delete document.body.dataset.multiFrame; };
+  }, [mode, can]);
+  // ---- asked for from elsewhere (the guide, the "It's yours" card, the chat's "Take me there"): go to that frame, pick the Eraser, turn it on
+  const startFix = useCallback((fromFrame?: number) => {
+    if (readOnly) return;
+    const c = controller(), b = bridge();
+    if (!c || !c.current.animationId || !c.canFix()) { setNoAi(true); return; }
+    if (b.isPlaying?.()) b.pausePlayback?.();
+    b.openForHandFix?.(fromFrame !== undefined && fromFrame >= 1 ? Math.round(fromFrame) - 1 : b.info()?.frameIndex ?? 0);
+    setNoAi(false); turn(true);
+  }, [bridge, controller, readOnly, turn]);
+  useEffect(() => {
+    const start = (event: Event) => startFix(Number(((event as CustomEvent<FixFramesRequest>).detail ?? {}).fromFrame) || undefined);
+    window.addEventListener(FIX_FRAMES_EVENT, start);
+    return () => window.removeEventListener(FIX_FRAMES_EVENT, start);
+  }, [startFix]);
+  // ---- (Arthur, Nov 28: "I want that card to be the Properties panel... make it as simple as you possibly can") on a computer the
+  // whole of Multi-Frame is ONE panel at the top of the Properties panel: three steps, always the same, nothing opens anything else.
+  // (A phone, or the Library / Assets tab, has no Properties panel in view: there the small bar is used instead.)
+  // (Nov 28, later: "it needs to stay there... sometimes I see it jump") the panel lives INSIDE the Properties tab's own content, as
+  // its first part, above the properties of the tool that is picked - whichever of the eight tools that is. It is never moved
+  // anywhere else: on the Library / Assets tab it is simply not shown (a rule in the styles hides it at once), and nothing floats
+  // over the picture instead.
+  useEffect(() => {
+    if (!mode) { setPanelHost(null); return; }
+    let host: HTMLElement | null = null;
+    const place = () => {
+      const scroll = document.querySelector<HTMLElement>(".workspace-properties-scroll");
+      if (!scroll || window.innerWidth < 900) { if (host) { host.remove(); host = null; setPanelHost(null); } return; }
+      if (!host) { host = document.createElement("div"); host.setAttribute("data-multi-frame-panel", ""); setPanelHost(host); }
+      if (host.parentElement !== scroll || scroll.firstChild !== host) scroll.prepend(host);
+    };
+    place(); const t = window.setInterval(place, 400);
+    return () => { window.clearInterval(t); host?.remove(); setPanelHost(null); };
+  }, [mode]);
+  // (a change was made: the frames it goes on start as the next 10 - or every frame, when he changed the last one)
+  const barFrame = bar ? bar.frame : -1;
+  useEffect(() => {
+    const l = last.current; if (barFrame < 0 || !l || l.frame !== barFrame) { if (barFrame < 0) setSpan(null); return; }
+    // (every frame, unless he narrows it: "edit hundreds of frames". On a layer of his own, drawing AFTER an AI animation's last
+    // frame - he is making it longer by hand - it starts as "from this frame to the end": never over the AI's part by accident)
+    const ai = l.own ? Number(controller()?.current.snapshot?.layerCount ?? 0) : 0;
+    setSpan(ai > 0 && l.frame >= ai ? [l.frame, l.count - 1] : [0, l.count - 1]);
+  }, [barFrame, controller]);
+  // (the teaching card is something he HAS to know: its buttons wait a few seconds, so it can't be skipped through)
+  useEffect(() => {
+    if (!coach) { setWait(0); return; }
+    setWait(5);
+    const t = window.setInterval(() => setWait((w) => (w > 0 ? w - 1 : 0)), 1000);
+    return () => window.clearInterval(t);
+  }, [coach]);
+  const gotIt = (on: boolean) => { setCoach(false); try { window.localStorage.setItem(COACH_KEY, "1"); } catch { /* shown again next time */ } if (on) turn(true); };
+  // ---- (Nov 29, Arthur: "step 1, grab the pencil tool. Step 2, do this. No... they're just going to be skipping and skipping")
+  // The teaching card NO LONGER comes by itself. The flow row over the canvas (FlowStrip.tsx) has "Change it: by hand" lit as soon
+  // as an animation is there, that button turns Multi-Frame on, and its panel says in one line what to do. (The card's own
+  // code is kept below, but nothing opens it now.)
+
+  // (measured after every draw of the bar - its words change its width; it only sets when the width really changed, so it settles at once)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useLayoutEffect(() => {
+    const w = document.querySelector<HTMLElement>("[data-v1-fix] .fxb-card")?.offsetWidth ?? 0;
+    if (w && Math.abs(w - cardW) > 1) setCardW(w);
+  });
+  if (typeof document === "undefined" || !showing) return null;
+  // (on a phone the canvas is small: the bar sits at the bottom, above the tab row, so the picture AND the timeline stay free. On a
+  // computer every card sits over the canvas area, bottom middle: the Properties panel is never covered.)
+  const phone = typeof window !== "undefined" && window.innerWidth < 700;
+  const half = (cardW || 420) / 2 + 12;
+  const mid = area ? Math.max(half, Math.min(window.innerWidth - half, area.left + area.width / 2)) : 0;
+  const low: React.CSSProperties = phone ? { left: 12, right: 12, bottom: 78, width: "auto", maxWidth: "none", transform: "none" } : area ? { left: mid, top: area.top + area.height - 14 } : { left: "50%", bottom: 120 };
+  const frames = last.current ? last.current.count : 0;
+  const placedOn = Object.keys(moves).map(Number).sort((x, y) => x - y);
+  // (one card at a time: while the first-animation guide or the "It's yours" card is up, only the Multi-Frame button itself is shown)
+  const quiet = guideUp && !range && !busy;
+  // ---- the blue box: dragged onto the thing (move), turned with the round handle, sized with the corner. That is where, and how,
+  // the change goes on the frame being shown.
+  const dragStart = (kind: "move" | "turn" | "size" | "home" | Edge) => (e: React.PointerEvent<HTMLElement>) => {
+    const l = last.current, f = bridge().info()?.frameIndex, box = spot; if (!l || f === undefined || !box) return;
+    e.preventDefault(); e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId);
+    const cx = box.left + box.width / 2, cy = box.top + box.height / 2, tb = thingBox(l);
+    dragging.current = { kind, x: e.clientX, y: e.clientY, from: placeAt(f, l.frame, movesRef.current), frame: f, cx, cy, a: Math.atan2(e.clientY - cy, e.clientX - cx), d: Math.max(8, Math.hypot(e.clientX - cx, e.clientY - cy)), turned: 0, ...(tb ? { box: tb } : {}) };
+  };
+  const dragMove = (e: React.PointerEvent<HTMLElement>) => {
+    const d = dragging.current, l = last.current, page = pageOnScreen(); if (!d || !l || !page || page.height <= 0) return;
+    // (his frame: the box is moved or pulled at a side or corner - square, long, tiny or big - to surround the thing he means)
+    if (d.box && (d.kind === "home" || d.kind.length <= 2)) {
+      const z = page.height / l.stage[1], dx = (e.clientX - d.x) / z, dy = (e.clientY - d.y) / z, [bx, by, bw, bh] = d.box, k = d.kind;
+      let x0 = bx, y0 = by, x1 = bx + bw, y1 = by + bh;
+      if (k === "home") { x0 += dx; x1 += dx; y0 += dy; y1 += dy; }
+      else { if (k.includes("w")) x0 = Math.min(x1 - 6, x0 + dx); if (k.includes("e")) x1 = Math.max(x0 + 6, x1 + dx); if (k.includes("n")) y0 = Math.min(y1 - 6, y0 + dy); if (k.includes("s")) y1 = Math.max(y0 + 6, y1 + dy); }
+      l.home = [Math.round(x0), Math.round(y0), Math.round(x1 - x0), Math.round(y1 - y0)];
+      setSpot(spotOf(l)); setPose([0, 1]);
+      return;
+    }
+    let at: Place = d.from;
+    if (d.kind === "move") { const z = page.height / l.stage[1]; at = [d.from[0] + (e.clientX - d.x) / z, d.from[1] + (e.clientY - d.y) / z, d.from[2], d.from[3]]; }
+    else if (d.kind === "turn") {
+      // (turned little by little, so a full spin - and more than one - is kept as it was made)
+      const a = Math.atan2(e.clientY - d.cy, e.clientX - d.cx); let step = a - d.a;
+      if (step > Math.PI) step -= 2 * Math.PI; if (step < -Math.PI) step += 2 * Math.PI;
+      d.turned += (step * 180) / Math.PI; d.a = a;
+      at = [d.from[0], d.from[1], d.from[2] + d.turned, d.from[3]];
+    } else at = [d.from[0], d.from[1], d.from[2], Math.max(0.2, Math.min(8, d.from[3] * (Math.max(8, Math.hypot(e.clientX - d.cx, e.clientY - d.cy)) / d.d)))];
+    setSpot(spotOf(l, at)); setPose([at[2], at[3]]);
+    // (kept at once, not at the next draw of the page: a quick drag was let go before that, and its place was lost)
+    if (d.frame !== l.frame) { movesRef.current = { ...movesRef.current, [d.frame]: at }; setMoves(movesRef.current); }
+  };
+  const dragEnd = () => {
+    const d = dragging.current, l = last.current; dragging.current = null;
+    if (d && l && d.box && (d.kind === "home" || d.kind.length <= 2)) { if (l.home && l.home.join() !== d.box.join()) teachRef.current(l); return; }
+    if (!d || !l || !liveRef.current || d.frame === l.frame || !movesRef.current[d.frame]) return;
+    // (HE put the box here: this frame is his now, and the frames around it are looked at again from it)
+    keysRef.current.add(d.frame);
+    if (l.show && Object.keys(guideRef.current).length) {
+      // (moved far from where the app had it = it was on the wrong thing: that thing's turn and size go too. He can still turn it himself)
+      const m = movesRef.current[d.frame], g = guideRef.current[d.frame], now = m && g && d.kind === "move" && Math.abs(m[2] - g[2]) < 1 && Math.hypot(m[0] - g[0], m[1] - g[1]) >= farOf(l) ? { ...movesRef.current, [d.frame]: [m[0], m[1], 0, 1] as Place } : movesRef.current;
+      if (d.kind !== "move") turnedRef.current.add(d.frame);
+      movesRef.current = rideMoves(guideRef.current, l.frame, keysRef.current, now, farOf(l)); setMoves(movesRef.current); rideRef.current(l, true);
+    }
+    else if (!l.smart) setMoves(smoothPose(movesRef.current, keysRef.current, l.frame));
+    if (d.kind === "move" && !l.own && !l.show) window.setTimeout(() => void refineRef.current(d.frame), 30);
+  };
+  const handle = (kind: "turn" | "size" | "home" | Edge) => ({ onPointerDown: dragStart(kind), onPointerMove: dragMove, onPointerUp: dragEnd, onPointerCancel: dragEnd });
+  // (the card can be dragged out of the way by its title, on a computer)
+  const grab = phone ? {} : {
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => { e.currentTarget.setPointerCapture(e.pointerId); cardDrag.current = { x: e.clientX, y: e.clientY, from: cardAt }; },
+    onPointerMove: (e: React.PointerEvent<HTMLElement>) => { const g = cardDrag.current; if (g) setCardAt([g.from[0] + e.clientX - g.x, g.from[1] + e.clientY - g.y]); },
+    onPointerUp: () => { cardDrag.current = null; }, onPointerCancel: () => { cardDrag.current = null; },
+  };
+  const leave = () => { const l = last.current; if (l) bridge().goToFrame(l.frame); setRange(null); setMoves({}); setPick(false); setFollow(false); setCardAt([0, 0]); };
+  const choose = () => { const l = last.current; if (!l) return; setMoves({}); setPick(false); setFollow(false); setCardAt([0, 0]); setSeen(l.frame); setRange(l.frame >= frames - 1 ? [0, frames - 1] : [l.frame, Math.min(frames - 1, l.frame + 10)]); };   // (he changed the LAST frame: nothing comes after it, so the choice starts on every frame)
+  // (on a phone the picture is small: the button sits in the free strip right above the tools, never on the picture)
+  const toolsTop = phone ? document.querySelector<HTMLElement>("[data-workspace-tool]")?.getBoundingClientRect().top || null : null;
+  const toolbarSwitch = Boolean(document.querySelector<HTMLElement>("[data-multi-frame-button]")?.offsetWidth);
+  // (on a computer - the left toolbar has the switch - the tool is the panel in Properties and nothing else: no bar, no card)
+  const inPanel = toolbarSwitch && window.innerWidth >= 900;
+  const showBarNow = !inPanel && ((bar && (mode || bar.state === "failed")) || (mode && !done && can)) && !panelUp && !coach && !quiet && !busy && !range && !noAi;
+  return createPortal(
+    <div data-v1-fix="" data-workspace-theme-exempt="">
+      <style>{FIX_CSS}</style>
+      {/* THE MULTI-FRAME BUTTON: on the picture whenever there is an animation. One press turns it on, one press turns it off. */}
+      {/* (on a computer the switch is the top button of the left toolbar: this floating one is only for a phone or a narrow window) */}
+      {can && area && !range && !busy && !noAi && !toolbarSwitch && !(phone && (panelUp || !toolsTop)) && <button type="button" className="fxb-fix" data-on={mode ? "" : undefined} aria-pressed={mode} data-tour="fix-frames" data-v1-fix-open=""
+        title={mode ? "Multi-Frame is on: a change you make can go on many frames. Click to turn it off." : "Multi-Frame: change one frame, then put the same change on many frames at once."}
+        style={phone ? { left: 16, top: (toolsTop ?? 0) - 50 } : { left: area.left + 12, top: area.top + 12 }} onClick={() => turn(!mode)}>
+        <FixIcon size={22} /><span>Multi-Frame</span><i className="fxb-state">{mode ? "ON" : "OFF"}</i>
+      </button>}
+      {noAi && !busy && <div className="fxb-card" role="status" style={low} data-v1-fix-noai="">
+        <div className="fxb-words"><strong>Multi-Frame needs an animation on the canvas.</strong><span>Make one first: type what you want to see in the AI box at the top.</span></div>
+        <div className="fxb-actions"><button type="button" className="fxb-x" aria-label="Close" onClick={() => setNoAi(false)}>×</button></div>
+      </div>}
+      {coach && !quiet && !busy && !done && <div className="fxb-coach" role="dialog" aria-label="Multi-Frame: change many frames at once"
+        style={phone ? { left: 12, right: 12, bottom: 132, width: "auto" } : { left: area ? Math.max(192, Math.min(window.innerWidth - 192, area.left + area.width / 2)) : "50%", top: (area?.top ?? 48) + 12, transform: "translateX(-50%)" }} data-v1-fix-coach="">
+        <FixDemo />
+        <strong><FixIcon size={20} />Multi-Frame: change many frames at once</strong>
+        <ol>
+          <li><div>Turn on <b>Multi-Frame</b>{phone ? "" : ", the blue button at the top of the tools"}. {phone ? "Every tool gets a blue outline: they all work with it." : "Everything it needs shows in the Properties panel on the right."}</div></li>
+          <li><div>Change <b>one frame</b>: <b>paint over a thing</b> to give it a new colour (the Fill tool does it in one click), <b>rub a thing out</b> to take it away, or draw something new.</div></li>
+          <li><div>I understand what you mean and <b>do it on every frame myself</b>, in the shape the thing has there. Not your brush strokes: the thing itself.</div></li>
+          <li><div>{phone ? "Choose the frames, and press the one button." : <>A <b>blue box</b> shows where. Drag it if it is wrong, then press the one button.</>}</div></li>
+        </ol>
+        <span>It is made for animations the AI made. You never have to choose between you and the AI: change it by hand with Multi-Frame, ask the AI, or both. The AI always knows what you changed and carries on from it. Free.</span>
+        <div className="fxb-actions"><button type="button" className="fxb-primary" data-v1-fix-on="" disabled={wait > 0} onClick={() => gotIt(true)}>{wait > 0 ? `Turn it on (${wait})` : "Turn it on"}</button><button type="button" disabled={wait > 0} onClick={() => gotIt(false)}>Not now</button></div>
+      </div>}
+      {showBarNow && <div className="fxb-card" role="status" style={low} data-v1-fix-bar="" data-state={bar?.state ?? "ready"}>
+        {!bar && ownLayer && !OWN_LAYERS ? <>
+          <div className="fxb-words fxb-ready">
+            <strong><FixIcon />This is your own layer: draw on it freely.</strong>
+            <span><>For Multi-Frame, {phone ? "tap" : "click"} the AI&apos;s layer in the timeline first.</></span>
+          </div>
+          <div className="fxb-actions"><button type="button" className="fxb-x" aria-label="Turn Multi-Frame off" title="Turn Multi-Frame off" onClick={() => turn(false)}>×</button></div>
+        </> : !bar ? <>
+          <div className="fxb-words fxb-ready">
+            <strong><FixIcon />Multi-Frame is on. Change this frame with any tool.</strong>
+            {/* (on a phone the bar is small: the tools under it stay free) */}
+            {!phone && <span>Then you choose the other frames that get the same change.</span>}
+          </div>
+          <div className="fxb-actions"><button type="button" className="fxb-x" aria-label="Turn Multi-Frame off" title="Turn Multi-Frame off" onClick={() => turn(false)}>×</button></div>
+        </> : <>
+          <div className="fxb-words">
+            <strong>{bar.state === "failed" ? `Frame ${bar.frame + 1} is changed here, but the AI couldn't note it yet.` : <><i className={bar.state === "kept" ? "fxb-ok" : "fxb-spin"} aria-hidden="true" />Frame {bar.frame + 1} changed. {bar.state === "kept" ? "Put it on more frames?" : "Saving…"}</>}</strong>
+            {bar.state === "failed" ? <span>{bar.why} Your change is still on the frame.</span> : !phone && <span>{ownLayer ? "It's on your own drawing. The same change can go on your other frames." : "The AI knows this change and carries on from it."}</span>}
+          </div>
+          <div className="fxb-actions">
+            {bar.state === "failed" ? <button type="button" className="fxb-primary" onClick={() => { setBar({ ...bar, state: "saving" }); void keep(); }}>Try again</button> : mode && <>
+              <button type="button" className="fxb-primary" data-v1-fix-more="" title="Choose the other frames that get this same change" disabled={!last.current || frames < 2} onClick={choose}>Choose frames</button>
+              <button type="button" data-v1-fix-next="" title="Go to the next frame and change it there too" onClick={nextFrame}>Next frame →</button>
+            </>}
+            {/* (x here = "not now": the question goes away, Multi-Frame stays on) */}
+            <button type="button" className="fxb-x" aria-label="Not now" title="Not now" onClick={() => setBar(null)}>×</button>
+          </div>
+        </>}
+      </div>}
+      {range && last.current && !busy && !inPanel && (() => {
+        const l = last.current!;
+        // (two names for the same frames: one button)
+        const spans = ([["The next 10 frames", [l.frame, Math.min(frames - 1, l.frame + 10)]], ["From here to the end", [l.frame, frames - 1]], ["Every frame", [0, frames - 1]]] as [string, [number, number]][])
+          .filter(([, sp], k, all) => sp[0] !== sp[1] && !all.slice(k + 1).some(([, other]) => other[0] === sp[0] && other[1] === sp[1]));
+        const lookAt = Math.max(range[0], Math.min(range[1], seen));
+        const go = (f: number) => { const v = Math.max(range[0], Math.min(range[1], f)); setSeen(v); bridge().goToFrame(v); };
+        return <div className="fxb-card fxb-range" role="dialog" aria-label="Which frames get this change" data-v1-fix-range=""
+          style={phone ? low : { ...low, transform: `translate(calc(-50% + ${cardAt[0]}px), calc(-100% + ${cardAt[1]}px))` }}>
+          {!follow ? <>
+            <div className="fxb-words fxb-grab" title={phone ? undefined : "Drag me out of the way"} {...grab}>
+              <strong><FixIcon />Which frames get this change?</strong>
+              <span>You changed frame {l.frame + 1}. The same change goes on every frame you choose.</span>
+            </div>
+            <div className="fxb-quick" role="group" aria-label="Which frames">
+              {spans.map(([name, sp]) => <button key={name} type="button" aria-pressed={!pick && range[0] === sp[0] && range[1] === sp[1]} data-v1-fix-quick={name}
+                onClick={() => { setPick(false); setRange(sp); setSeen(l.frame); bridge().goToFrame(l.frame); }}><b>{name}</b><small>frames {sp[0] + 1}–{sp[1] + 1}</small></button>)}
+              <button type="button" aria-pressed={pick} data-v1-fix-quick="pick" onClick={() => setPick(true)}><b>I&apos;ll pick</b><small>any frames</small></button>
+            </div>
+            {pick && <div className="fxb-pick">
+              <label className="fxb-slide">From frame <b>{range[0] + 1}</b>
+                <input type="range" min={0} max={l.frame} value={range[0]} data-v1-fix-from="" onChange={(e) => { const v = Number(e.target.value); setRange([v, range[1]]); setSeen(v); bridge().goToFrame(v); }} />
+              </label>
+              <label className="fxb-slide">To frame <b>{range[1] + 1}</b>
+                <input type="range" min={l.frame} max={frames - 1} value={range[1]} data-v1-fix-to="" onChange={(e) => { const v = Number(e.target.value); setRange([range[0], v]); setSeen(v); bridge().goToFrame(v); }} />
+              </label>
+            </div>}
+            <div className="fxb-actions">
+              <button type="button" className="fxb-primary" data-v1-fix-range-go="" disabled={range[0] === range[1]} onClick={() => { setCardAt([0, 0]); setPick(false); void sameOnMore(range, true); }}>It stays in place: put it on frames {range[0] + 1}–{range[1] + 1}</button>
+              <button type="button" data-v1-fix-follow="" disabled={range[0] === range[1]} title="The thing moves, spins or changes size: show where it goes" onClick={() => { setFollow(true); go(l.frame === range[1] ? range[0] : Math.min(range[1], Math.max(range[0], l.frame + 1))); }}>It moves or spins →</button>
+              {!l.own && <button type="button" data-v1-fix-way="auto" disabled={range[0] === range[1]} onClick={() => { setCardAt([0, 0]); setPick(false); void sameOnMore(range, false); }}>Follow it for me</button>}
+              <button type="button" onClick={leave}>Back</button>
+            </div>
+          </> : <>
+            {/* the thing moves, spins or comes closer: he goes through the frames and puts the blue box on it */}
+            <div className="fxb-words fxb-grab" title={phone ? undefined : "Drag me out of the way"} {...grab}>
+              <strong><FixIcon />Put the blue box on the thing, frame by frame</strong>
+              <span><b>Drag the box</b> to move it. <b>Round handle</b>: turn it. <b>Corner</b>: make it bigger or smaller. Skip frames if you like: I do the ones in between.</span>
+            </div>
+            <div className="fxb-step">
+              <button type="button" aria-label="Frame before" title="Frame before" disabled={lookAt <= range[0]} onClick={() => go(lookAt - 1)}>←</button>
+              <input type="range" aria-label="Frame to look at" min={range[0]} max={range[1]} value={lookAt} data-v1-fix-look="" onChange={(e) => go(Number(e.target.value))} />
+              <button type="button" className="fxb-primary" data-v1-fix-step="" disabled={lookAt >= range[1]} onClick={() => go(lookAt + 1)}>Next frame →</button>
+            </div>
+            <div className="fxb-placed"><span>Frame <b>{lookAt + 1}</b> of {range[0] + 1}–{range[1] + 1}. {lookAt === l.frame ? "This is the frame you changed: the box stays here." : placedOn.length ? `Placed on frame${placedOn.length === 1 ? "" : "s"} ${placedOn.slice(0, 12).map((f) => f + 1).join(", ")}${placedOn.length > 12 ? "…" : ""}.` : "Drag the box onto the thing."}</span>
+              {placedOn.length > 0 && <button type="button" onClick={() => setMoves({})}>Start over</button>}</div>
+            <div className="fxb-actions">
+              <button type="button" className="fxb-primary" data-v1-fix-range-go="" disabled={range[0] === range[1]} onClick={() => { setCardAt([0, 0]); setPick(false); setFollow(false); void sameOnMore(range, true); }}>Done: put it on frames {range[0] + 1}–{range[1] + 1}</button>
+              <button type="button" onClick={() => { setFollow(false); go(l.frame); }}>Back</button>
+            </div>
+          </>}
+        </div>;
+      })()}
+      {range && spot && !busy && (() => {
+        // (Nov 29 15:47, Arthur: "the box is supposed to be around the thing I want edited... resizable, square to rectangle, tiny or
+        // big, polished... sometimes the box stays frozen in one place") ON HIS FRAME the box is HIS: pull any side or corner, or drag
+        // it by its label, so it surrounds the thing he means - the app learns from it. ON THE OTHER FRAMES it is where the app found
+        // the thing; while it is still looking, or where it can't see it, it never stands frozen on the wrong spot.
+        const l = last.current, live = liveRef.current, home = live && l ? seen === l.frame : false;
+        if (!l) return null;
+        const teaching = !l.smart && !l.own && !l.show;
+        if (!home && (teaching || (l.smart && (finding || foundFor.current !== l)))) return null;
+        const unsure = Boolean(live && !l.own && !home && !moves[seen] && foundFor.current === l && !finding && unseenFrames(moves, keysRef.current, l.frame, range[0], range[1], Boolean(last.current?.show), goneRef.current).includes(seen));
+        const edges: Edge[] = ["n", "s", "e", "w", "ne", "nw", "se", "sw"];
+        // (Nov 30 council, step 4) WHAT WILL CHANGE on this frame: the thing's own pixels, in its new colour (or a white veil where it
+        // will be taken away) - exactly what the button does here. Nothing on a frame left alone.
+        const pv = l.smart && !unsure ? previewsRef.current[l.placed ? l.placed[seen] : fixPictureOfFrame(seen, l.timing)] : undefined;
+        const veil = pv ? previewImage(pv, l.smart?.recolor.to ?? null, l.stage) : null;
+        if (veil && !home) return <>{veil}{boxOther()}</>;
+        if (veil && home) return <>{veil}{boxHome()}</>;
+        return home ? boxHome() : boxOther();
+        function boxHome() { return <div className="fxb-spot" data-v1-fix-spot="" data-home="" data-teach={teaching ? "" : undefined} style={{ left: spot!.left, top: spot!.top, width: spot!.width, height: spot!.height }}>
+          <b className="fxb-tag fxb-grip" title="Drag to move the box" {...handle("home")}><i aria-hidden="true">⠿</i>{l!.show ? "Your change" : teaching ? "Put me around the thing to change" : "The thing I change · pull me to fix it"}</b>
+          {edges.map((k) => <i key={k} className="fxb-h" data-edge={k} title="Pull to resize" {...handle(k)} />)}
+        </div>; }
+        function boxOther() { const teachable = Boolean(l?.smart?.recolor.track && !l.smart.recolor.attach && !l.own && !l.remove);
+          const ghost = l!.show && !l!.own ? ghostOf(l!) : null, tb = thingBox(l!), zoom = tb && tb[2] > 0 ? (spot!.width - 10) / tb[2] : 0, turn = (pose[0] * Math.PI) / 180;
+          // (the tag stays level and always UNDER the box, so it never lies on the turn handle or on what he is placing)
+          const down = ((Math.abs(Math.sin(turn)) * spot!.width + Math.abs(Math.cos(turn)) * spot!.height) / 2) * pose[1] + 9 + (Math.cos(turn) < -0.3 ? 30 : 0);
+          const tagAt: React.CSSProperties = { left: "50%", top: "50%", bottom: "auto", margin: 0, transformOrigin: "0 0", transform: `scale(${1 / pose[1]}) rotate(${-pose[0]}deg) translate(0, ${down}px) translate(-50%, 0)` };
+          return <div className="fxb-spot" data-v1-fix-spot="" data-unsure={unsure ? "" : undefined} title={unsure ? "I didn't find your thing on this frame: I leave this frame alone. If it IS there, drag me onto it" : "Wrong place? Drag me onto the thing"} style={{ left: spot!.left, top: spot!.top, width: spot!.width, height: spot!.height, transform: `rotate(${pose[0]}deg) scale(${pose[1]})`, ...(teachable ? { pointerEvents: "none" as const } : {}) }}
+          // (Dec 1) for a thing the brain follows, the INSIDE of the box lets his brush and eraser through - painting more of the thing or
+          // rubbing off what isn't it is how he teaches it (markAt); the box is moved by its tag. Other things: as before.
+          {...(teachable ? {} : { onPointerDown: dragStart("move"), onPointerMove: dragMove, onPointerUp: dragEnd, onPointerCancel: dragEnd })}>
+          {ghost && <img src={ghost.url} alt="" aria-hidden="true" data-v1-fix-ghost="" draggable={false} style={{ position: "absolute", left: 5 + (ghost.x - tb![0]) * zoom, top: 5 + (ghost.y - tb![1]) * zoom, width: ghost.w * zoom, height: ghost.h * zoom, maxWidth: "none", pointerEvents: "none", opacity: unsure ? 0.45 : 1 }} />}
+          <b className="fxb-tag fxb-grip" style={{ pointerEvents: "auto", cursor: "grab", ...(l?.show ? tagAt : {}) }} {...(teachable ? { onPointerDown: dragStart("move"), onPointerMove: dragMove, onPointerUp: dragEnd, onPointerCancel: dragEnd } : {})} data-mine={keysRef.current.has(seen) ? "" : undefined}>{l?.show ? (keysRef.current.has(seen) ? "Set by you ✓" : unsure ? "Not set · drag me" : "Wrong? Drag me") : keysRef.current.has(seen) ? "Your box ✓ I learn from it" : unsure ? "Not here, or not sure · left alone" : "Wrong spot? Drag me onto it"}</b>
+          {follow && <><i className="fxb-turn" title="Drag to turn it" style={{ pointerEvents: "auto" }} {...handle("turn")} />
+            <i className="fxb-size" title="Drag to make it bigger or smaller" style={{ pointerEvents: "auto" }} {...handle("size")} /></>}
+        </div>; }
+      })()}
+      {mode && panelHost && createPortal((() => {
+        const l = last.current, has = Boolean(bar && l && bar.state !== "failed"), total = l ? l.count : 0, off = Boolean(busy) || !can;   // (off = playing, or the AI is busy: it waits)
+        const sp: [number, number] = span && l ? span : [0, 0];
+        const setFrames = (next: [number, number]) => { setSpan(next); if (follow) setRange(next); };
+        // (Nov 29, Arthur: "I don't know what all frames button is... from this frame on... next 10") two choices, each saying its frames
+        const presets: [string, [number, number]][] = l ? ([[`Every frame (1–${total})`, [0, total - 1]], [`Only frame ${l.frame + 1} to the end`, [l.frame, total - 1]]] as [string, [number, number]][])
+          .filter(([, v], k, all) => v[0] !== v[1] && !all.slice(0, k).some(([, o]) => o[0] === v[0] && o[1] === v[1])) : [];
+        const lookAt = Math.max(sp[0], Math.min(sp[1], seen));
+        const go = (f: number) => { const v = Math.max(sp[0], Math.min(sp[1], f)); setSeen(v); bridge().goToFrame(v); revealFrame(v); };
+        const picks: [string, [number, number]][] = l?.remove ? [["Only this frame", [l.frame, l.frame]], ...presets] : presets;
+        const stopRemove = () => {
+          const had = Boolean(last.current?.remove);
+          removingRef.current = false; tintRef.current = false; setRemoving(false); setTinting(false);
+          if (had) { last.current = null; setBar(null); say("Okay, nothing is changed on the other frames. What you painted is still on this frame: Undo takes it away."); window.setTimeout(() => lookRef.current(), 80); }
+        };
+        const what = !l ? "" : l.show ? (l.full.draw ? "You added something. I put your drawing on the other frames." : "You added a hole, like eyes or a mouth. I put it on the other frames.") : l.smart?.recolor.part ? "Understood: this part goes. I rub it out on every frame, right where it is there. Where it lies on something, I close the gap." : l.smart ? (l.smart.kind === "remove" ? `Understood: ${l.smart.many > 1 ? "these things go" : "this thing goes"}. I take ${l.smart.many > 1 ? "them" : "it"} off every frame myself, in the shape ${l.smart.many > 1 ? "they have" : "it has"} there.` : l.smart.recolor.grow ? `Understood: this thing gets ${Math.round((l.smart.recolor.grow[0] - 1) * 100)}% bigger. I make it bigger myself on every frame, in the shape it has there.` : l.smart.recolor.fade ? `Understood: this thing gets more see-through (${Math.round(l.smart.recolor.fade * 100)}%). I do it myself on every frame, in the shape it has there.` : `Understood: a new colour for ${l.smart.many > 1 ? `these ${l.smart.many} things` : "this thing"}. I colour ${l.smart.many > 1 ? "them" : "it"} myself on every frame, in the shape ${l.smart.many > 1 ? "they have" : "it has"} there.`)
+          : l.own ? "It's on your own drawing." : "I'm not sure which thing you mean yet. Your change stays on this frame only.";
+        return <div className="fxp" data-multi-frame-steps="" data-workspace-theme-exempt="">
+          <div className="fxp-head"><FixIcon size={20} /><strong>Multi-Frame</strong><button type="button" className="fxp-quiet" title="Turn Multi-Frame off" onClick={() => turn(false)}>Turn off</button></div>
+          <div className="fxp-step" data-now={!has ? "" : undefined} data-done={has ? "" : undefined}>
+            <i>{has ? "✓" : "1"}</i>
+            <div><b>{bar && bar.state === "failed" ? `Frame ${bar.frame + 1} is changed, but the AI couldn't note it yet` : has && l ? (l.remove ? `Got it, on frame ${l.frame + 1}` : `Frame ${l.frame + 1} changed`) : removing ? (tinting ? "Paint a bit of the thing in its new colour" : "Scribble over the thing") : "Change this frame"}</b>
+              <span>{bar && bar.state === "failed" ? `${bar.why ?? ""} Your change is still on the frame.` : has ? (l?.tint ? "I know the thing and its new colour." : l?.remove ? "I know what goes." : what) : removing ? (tinting ? "Pick the new colour for the Pencil, then paint on the thing. A dab is enough." : "Paint over what should go, with the Pencil, in any colour. Rough is fine.") : "Draw, erase or move something on it, with any tool."}</span>
+              {has && l && !l.own && !l.remove && bar?.state !== "failed" && <div className="fxp-row fxp-kind" data-v1-fix-kind="" role="group" aria-label="What is this change?">
+                <button type="button" aria-pressed={Boolean(l.show)} disabled={off} onClick={() => { if (!l.show) setMyself(); }}>{l.full.draw ? "Add my drawing" : "Add this hole"}</button>
+                <button type="button" aria-pressed={!l.show} disabled={off} onClick={() => { if (l.show) findInstead(); }}>{l.full.draw ? "Recolour the thing" : "Take the thing off"}</button>
+              </div>}
+              {bar && bar.state === "failed" && <button type="button" data-hover="bright" className="fxb-primary" onClick={() => { setBar({ ...bar, state: "saving" }); void keep(); }}>Try again</button>}
+              </div>
+          </div>
+          {!has && !removing && <div className="fxp-next">{ownLayer ? (controller()?.current.animationId ? "Then it goes on the other frames of this drawing. (On the AI's animation I can do more: go to its layer.)" : "Multi-Frame is made for animations the AI made: type what you want to see first, then change a frame here.") : "Draw something new (a hat on a head, a glove on a hand, a sign on a wall) or rub eyes into a head: it rides along on every frame. Paint along an arm or a leg to give it a new colour. Another thing: draw on it and press Recolour. Rub it out to take it away."}</div>}
+          {!has && removing && <div className="fxp-next">{tinting ? "Then I give the whole thing that colour on every frame." : "Then I take it off every frame and blend it in."}<button type="button" className="fxp-quiet fxp-cancel" onClick={stopRemove}>Cancel</button></div>}
+          {has && l && (() => {
+            const live = liveRef.current && Boolean(range), n = sp[1] - sp[0] + 1;
+            const waiting = live && !l.own && !l.remove && (finding || foundFor.current !== l);
+            const unseen = live && !l.own && !l.remove && !waiting ? unseenFrames(moves, keysRef.current, l.frame, sp[0], sp[1], Boolean(last.current?.show), goneRef.current) : [];
+            return <>
+              {!l.remove && <div className="fxp-step" data-now="">
+                <i>2</i>
+                <div><b>{l.own || l.show ? "Show where it goes" : !l.smart ? "Show me the thing" : "Check the blue box"}</b>
+                  {l.show ? <span data-v1-fix-auto="" data-v1-fix-show="">{finding ? <><i className="fxb-spin" aria-hidden="true" /> Looking what it belongs to…{firstWait(n)}</>
+                    : Object.keys(guideRef.current).length ? <>It rides along: it is on <b>{n - unseen.length} of {n}</b> frames. Slide through. Where it's wrong, drag the <b>blue box</b> right, and I correct the frames around it. Grey frames are left alone.</>
+                      : <>Slide to another frame and drag the <b>blue box</b> where it goes. Do that on a few frames: I fill in the ones in between. {keysRef.current.size ? <>It is on <b>{n - unseen.length} of {n}</b> frames now. Frames before your first and after your last one are left alone.</> : <>Nothing is set yet.</>}</>}</span>
+                  : !l.smart && !l.own ? <span data-v1-fix-auto="" data-v1-fix-teach="">Put the <b>blue box</b> around the thing you want changed: drag it by its label, pull its sides to make it fit. I learn from your box and make the change myself on every frame. I never copy your drawing.</span>
+                  : !live ? <span data-v1-fix-auto="">It goes in the same place on every frame you choose.</span>
+                    : l.own ? <span data-v1-fix-auto="">Slide through the frames. Drag the <b>blue box</b> where it should be: I do the frames in between.</span>
+                    : waiting ? <span data-v1-fix-auto="" data-v1-fix-finding=""><i className="fxb-spin" aria-hidden="true" /> Finding it on every frame…{firstWait(n)}</span>
+                    : unseen.length ? (() => { const it = (l?.smart?.many ?? 1) > 1 ? "them" : "it", on = n - unseen.length, holes = missedInside(unseen, l.frame, sp);
+                      // (Nov 30, Arthur: "if there's something for a few frames he thinks there needs to be 100 frames") where it is NOT, it
+                      // simply is not there: said so, and nothing is asked of him there. Only a frame in the MIDDLE of where it is, that it
+                      // was not seen on, is pointed at.)
+                      return <span data-v1-fix-auto="" data-v1-fix-unseen={unseen.length}>{it === "it" ? "It is" : "They are"} on <b>{on} of {n}</b> frames{on <= 12 ? ` (${framesWords(sp, unseen, l.frame)})` : ""}. On the grey frames I didn't find {it}, so I leave them alone.{holes.length ? <> On <b>{holes.length}</b> {holes.length === 1 ? "frame" : "frames"} in between I lost {it}: if you see {it} there, drag the box onto {it}.</> : <> See {it} on a grey frame after all? Drag the box onto {it}.</>}</span>; })()
+                    : <span data-v1-fix-auto="">I found {(l?.smart?.many ?? 1) > 1 ? "them" : "it"} on every frame. Slide through: is the <b>blue box</b> on your thing? Then leave it. Is it somewhere else? Drag it onto the thing{l?.smart?.recolor.track ? <> by its tag. Missed a part, or took a part that isn't it? Paint over the part I missed, or rub off the part that isn't it, on any frame - I learn from that and fix every frame.</> : <> - I learn from that.</>}</span>}
+                  {l.smart && !l.own && live && <span className="fxp-hint" data-v1-fix-reteach="">Wrong thing? On frame {l.frame + 1}, pull the box around the thing you mean: I learn it again.</span>}
+                  {live && lostRuns(unseen, l, sp, goneRef.current).length > 0 && <button type="button" data-v1-fix-goto="" disabled={off} onClick={() => { const hs = lostRuns(unseen, l, sp, goneRef.current); go(hs.find((f) => f > lookAt) ?? hs[0]); }}>Show me where I lost it</button>}
+                  {live && <div className="fxp-walk">
+                    <button type="button" disabled={off || lookAt <= sp[0]} aria-label="Frame before" onClick={() => go(lookAt - 1)}>◀</button>
+                    <label className="fxb-slide">Frame <b>{lookAt + 1}</b>
+                      <input type="range" min={sp[0]} max={sp[1]} value={lookAt} data-v1-fix-look="" onChange={(e) => go(Number(e.target.value))} /></label>
+                    <button type="button" disabled={off || lookAt >= sp[1]} aria-label="Next frame" onClick={() => go(lookAt + 1)}>▶</button>
+                  </div>}
+                </div>
+              </div>}
+              {/* (Nov 29, Arthur: "I don't like choosing how many frames there is") no choice: the change goes on every frame the
+                  thing is on - the app finds those itself (grey = not there, left as it is) */}
+              {l.remove && picks.length > 1 && <div className="fxp-which">Which frames get it?</div>}
+              {l.remove && picks.length > 1 && <div className="fxp-row fxp-frames" data-v1-fix-frames="">{picks.map(([name, v]) => <button key={name} type="button" disabled={off} aria-pressed={sp[0] === v[0] && sp[1] === v[1]} onClick={() => setFrames(v)}>{name}</button>)}</div>}
+            </>;
+          })()}
+          {has && l?.remove && <div className="fxp-step" data-done=""><i>✓</i><div><b>{l.tint ? "I colour the whole thing" : "I take it off and blend it in"}</b><span data-v1-fix-auto="">{l.tint ? "On every frame you chose, in the shape it has there." : "On every frame you chose, in the shape it has there. Your scribble goes away too."}</span>
+              {!l.cover?.recolor.mask && <div className="fxp-set"><span>How much counts as the thing</span><div className="fxp-row">{(["Exact", "Normal", "Wide"] as const).map((name, k) => <button key={name} type="button" disabled={off} aria-pressed={opt.reach === k} onClick={() => setOpt((was) => ({ ...was, reach: k as 0 | 1 | 2 }))}>{name}</button>)}</div></div>}
+              {l.tint ? <label className="fxp-check"><input type="checkbox" checked={opt.shade} disabled={off} onChange={(e) => setOpt((was) => ({ ...was, shade: e.target.checked }))} /><span>Keep its light and dark</span></label>
+                : !l.cover?.recolor.mask && <div className="fxp-set"><span>Clean-up around it</span><div className="fxp-row">{(["Tight", "Normal", "Wide"] as const).map((name, k) => <button key={name} type="button" disabled={off} aria-pressed={opt.ring === k} onClick={() => setOpt((was) => ({ ...was, ring: k as 0 | 1 | 2 }))}>{name}</button>)}</div></div>}
+            </div></div>}
+          {has && <button type="button" data-hover="bright" className="fxb-primary fxp-go" data-v1-fix-range-go="" disabled={off || (!l?.smart && !l?.remove && !l?.own && !l?.show) || (sp[0] === sp[1] && !l?.remove) || (liveRef.current && Boolean(l) && !l?.own && !l?.remove && (finding || foundFor.current !== l || unseenFrames(moves, keysRef.current, l!.frame, sp[0], sp[1], Boolean(last.current?.show), goneRef.current).length >= sp[1] - sp[0]))} onClick={() => { const hand = !(autoWay && !follow && !l?.own); setFollow(false); void sameOnMore(sp, hand); }}>
+            {busy ? "Working…" : l?.tint ? (sp[0] === sp[1] ? `Recolour it on frame ${sp[0] + 1}` : `Recolour it on frames ${sp[0] + 1}–${sp[1] + 1}`) : l?.remove ? (sp[0] === sp[1] ? `Remove it on frame ${sp[0] + 1}` : `Remove it on frames ${sp[0] + 1}–${sp[1] + 1}`) : (() => { const u = l && liveRef.current && !l.own && foundFor.current === l && !finding ? unseenFrames(moves, keysRef.current, l.frame, sp[0], sp[1], Boolean(last.current?.show), goneRef.current).length : 0, k = sp[1] - sp[0] + 1 - u, verb = l?.smart ? (l.smart.kind === "remove" ? (l.smart.many > 1 ? "Take them off" : "Take it off") : l.smart.many > 1 ? "Colour them on" : "Colour it on") : "Put it on"; return !l?.smart && !l?.own && !l?.show ? "Put the box around the thing first" : u && k <= 1 && !l?.smart ? "First show me where it is on another frame" : `${verb} ${Math.max(1, k)} ${k <= 1 ? "frame" : "frames"}`; })()}</button>}
+          {has && l?.remove && !busy && <button type="button" className="fxp-quiet fxp-cancel" onClick={stopRemove}>Cancel</button>}
+          {!has && busy && <div className="fxp-next" role="status"><i className="fxb-spin" aria-hidden="true" /> {busy}</div>}
+          {done && !busy && <div className="fxp-done" role="status"><span>{done.text}</span>
+            {done.undo && <button type="button" data-v1-fix-undo="" onClick={() => {
+              const own = done.own; setDone(null);
+              if (own) { bridge().undoOnce?.(); ownBefore.current = null; say("Taken back. Those frames are as they were before."); return; }
+              const ap = applied.current, c = controller();
+              // (Dec 2) the same as the app's own Undo arrow; only when that did not take it back, the version is put back as before
+              if (ap && c?.current.snapshot?.current === ap.version && bridge().undoOnce) { bridge().undoOnce?.(); window.setTimeout(() => { if (applied.current === ap && c.current.snapshot?.current === ap.version && c.canFix()) { kept.current = null; void c.step("undo").then(() => say("Taken back. Those frames are as they were before.")); } }, 6000); return; }
+              kept.current = null; void controller()?.step("undo").then(() => say("Taken back. Those frames are as they were before."));
+            }}>Undo</button>}</div>}
+        </div>;
+      })(), panelHost)}
+      {busy && !inPanel && <div className="fxb-card fxb-busy" role="status" style={low}><i className="fxb-spin" aria-hidden="true" />{busy}</div>}
+      {done && !inPanel && !showBarNow && !busy && !quiet && !range && <div className="fxb-card fxb-done" role="status" style={low} data-v1-fix-done="">
+        <span>{done.text}</span>
+        {done.undo && <button type="button" data-v1-fix-undo="" onClick={() => {
+          const own = done.own; setDone(null);
+          if (own) { bridge().undoOnce?.(); ownBefore.current = null; say("Taken back. Those frames are as they were before."); return; }
+          const ap = applied.current, c = controller();
+              // (Dec 2) the same as the app's own Undo arrow; only when that did not take it back, the version is put back as before
+              if (ap && c?.current.snapshot?.current === ap.version && bridge().undoOnce) { bridge().undoOnce?.(); window.setTimeout(() => { if (applied.current === ap && c.current.snapshot?.current === ap.version && c.canFix()) { kept.current = null; void c.step("undo").then(() => say("Taken back. Those frames are as they were before.")); } }, 6000); return; }
+              kept.current = null; void controller()?.step("undo").then(() => say("Taken back. Those frames are as they were before."));
+        }}>Undo</button>}
+        <button type="button" className="fxb-x" aria-label="Close" onClick={() => setDone(null)}>×</button>
+      </div>}
+    </div>,
+    document.body,
+  );
+}
+
+// Multi-Frame's own picture: frames stacked one behind the other, and a spark on the front one (one change, many frames)
+function FixIcon({ size = 18 }: { size?: number }) {
+  return <MultiFrameIcon size={size} className="fxb-icon" />;
+}
+
+// ---- the small moving picture in the teaching card (drawn here: no video file): he swings nunchucks; for a few frames an EXTRA third
+// handle is there (ringed, so you notice it); the eraser erases it; the line under it says what the app does with the fix
+function FixDemo() {
+  return (
+    <svg className="fxd" viewBox="0 0 320 172" role="img" aria-label="A stick figure swings nunchucks. An extra third handle appears on a few frames. The eraser erases it, frame by frame, and the AI keeps the fix.">
+      <circle className="fxd-head" cx="150" cy="34" r="11" />
+      <line x1="150" y1="45" x2="150" y2="88" /><line x1="150" y1="88" x2="135" y2="116" /><line x1="150" y1="88" x2="165" y2="116" />
+      <line x1="150" y1="58" x2="128" y2="78" /><line x1="150" y1="58" x2="182" y2="58" />
+      <g className="fxd-swing">
+        <line x1="182" y1="58" x2="200" y2="49" /><line className="fxd-chain" x1="202" y1="48" x2="211" y2="43.5" /><line x1="213" y1="42.5" x2="231" y2="33.5" />
+        <line className="fxd-extra" x1="207" y1="49" x2="226" y2="61" />
+        <circle className="fxd-ring" cx="217" cy="55" r="17" />
+      </g>
+      <circle className="fxd-rubber" cx="217" cy="55" r="10" />
+      <g>{Array.from({ length: 14 }, (_, i) => <rect key={i} className={`fxd-cell${i >= 4 && i <= 8 ? " fxd-cell-on" : ""}`} x={22 + i * 20} y="156" width="16" height="10" rx="2" />)}
+        {[4, 5, 6, 7, 8].map((i) => <circle key={i} className="fxd-dot" cx={30 + i * 20} cy="161" r="2.6" />)}</g>
+      <g className="fxd-said"><rect x="62" y="124" width="196" height="24" rx="8" /><text x="74" y="139.5">Frame 6 changed. <tspan className="fxd-yes">The AI knows.</tspan></text></g>
+    </svg>
+  );
+}
+
+// The app's own look (the gray cards + the blue accent: --da-* tokens, with fallbacks).
+const FIX_CSS = `
+.fxb-coach, .fxb-card { position: fixed; z-index: 70; box-sizing: border-box; font: 13px/1.4 var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif); color: var(--da-text, #f5f5f6); background: var(--da-panel, #1a1a1e); border: 1px solid var(--da-line, #2c2c32); box-shadow: var(--da-pop-shadow, 0 8px 28px rgba(0,0,0,.45)); border-radius: 14px; }
+.fxb-coach { width: min(360px, calc(100vw - 24px)); display: flex; flex-direction: column; gap: 8px; padding: 12px; border-color: var(--da-accent, #0066ff); }
+.fxb-coach strong { font-size: 14px; display: flex; align-items: center; gap: 8px; } .fxb-coach .fxb-actions { justify-content: flex-end; } .fxb-coach span { color: var(--da-muted, #b4b4bd); font-size: 12px; }
+.fxb-coach ol { margin: 0; padding: 0; list-style: none; counter-reset: fxb; display: flex; flex-direction: column; gap: 6px; } .fxb-coach b { color: #fff; font-weight: 700; }
+.fxb-coach li { counter-increment: fxb; display: grid; grid-template-columns: 20px 1fr; gap: 8px; align-items: start; }
+.fxb-coach li::before { content: counter(fxb); width: 20px; height: 20px; border-radius: 50%; background: var(--da-accent, #0066ff); color: #fff; font-size: 12px; font-weight: 700; display: grid; place-items: center; }
+.fxb-coach .fxb-primary { align-self: flex-end; }
+.fxb-card { transform: translate(-50%, -100%); width: max-content; max-width: min(94vw, 620px); display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px 10px 14px; border-color: var(--da-accent, #0066ff); }
+.fxb-words { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 220px; } .fxb-words strong { font-size: 14px; display: flex; align-items: center; gap: 8px; white-space: normal; } .fxb-words span { color: var(--da-muted, #b4b4bd); font-size: 12px; }
+.fxb-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; flex: none; } .fxb-card button { white-space: nowrap; }
+.fxb-ready { flex: 1 1 300px; } .fxb-ready strong { white-space: normal; }
+.fxb-range { flex-direction: column; align-items: stretch; width: min(94vw, 560px); gap: 10px; } .fxb-range .fxb-words { flex: none; }
+.fxb-grab { cursor: grab; touch-action: none; user-select: none; } .fxb-grab:active { cursor: grabbing; }
+.fxb-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.fxb-step { display: flex; align-items: center; gap: 8px; } .fxb-step input { flex: 1 1 auto; min-width: 60px; accent-color: var(--da-accent, #0066ff); } .fxb-card .fxb-step button { min-height: 30px; padding: 3px 12px; white-space: nowrap; }
+.fxb-slide { display: flex; flex-direction: column; gap: 4px; color: var(--da-muted, #b4b4bd); } .fxb-slide b { color: var(--da-text, #f5f5f6); }
+.fxb-spot { position: fixed; z-index: 69; box-sizing: border-box; border: 1.5px solid var(--da-accent, #0066ff); border-radius: 8px; background: rgba(0, 102, 255, .07); box-shadow: 0 0 0 1px rgba(255, 255, 255, .6), 0 6px 18px rgba(0, 20, 60, .18); cursor: grab; touch-action: none; min-width: 14px; min-height: 14px; transform-origin: 50% 50%; }
+.fxb-spot:not([data-home]) { transition: left .14s ease-out, top .14s ease-out, width .14s ease-out, height .14s ease-out, transform .14s ease-out; }
+.fxb-spot:not([data-home]):hover { background: rgba(0, 102, 255, .13); } .fxb-spot:active { cursor: grabbing; }
+.fxb-spot[data-home] { pointer-events: none; background: rgba(0, 102, 255, .04); }
+.fxb-spot[data-teach] { border-style: dashed; animation: fxb-ask 1.6s ease-in-out infinite; }
+@keyframes fxb-ask { 50% { box-shadow: 0 0 0 1px rgba(255, 255, 255, .6), 0 0 0 5px rgba(0, 102, 255, .22); } }
+.fxb-spot[data-unsure] { border-color: #9a9aa6; border-style: dashed; background: rgba(154, 154, 166, .08); }
+.fxb-h { position: absolute; box-sizing: border-box; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 3px; background: #fff; border: 1.5px solid var(--da-accent, #0066ff); box-shadow: 0 1px 3px rgba(0, 0, 0, .25); pointer-events: auto; touch-action: none; }
+.fxb-h:hover { background: var(--da-accent, #0066ff); transform: scale(1.25); }
+.fxb-h[data-edge="nw"] { left: 0; top: 0; cursor: nwse-resize; } .fxb-h[data-edge="ne"] { left: 100%; top: 0; cursor: nesw-resize; }
+.fxb-h[data-edge="sw"] { left: 0; top: 100%; cursor: nesw-resize; } .fxb-h[data-edge="se"] { left: 100%; top: 100%; cursor: nwse-resize; }
+.fxb-h[data-edge="n"] { left: 50%; top: 0; cursor: ns-resize; } .fxb-h[data-edge="s"] { left: 50%; top: 100%; cursor: ns-resize; }
+.fxb-h[data-edge="w"] { left: 0; top: 50%; cursor: ew-resize; } .fxb-h[data-edge="e"] { left: 100%; top: 50%; cursor: ew-resize; }
+.fxb-turn, .fxb-size { position: absolute; box-sizing: border-box; width: 12px; height: 12px; background: #fff; border: 1.5px solid var(--da-accent, #0066ff); box-shadow: 0 1px 3px rgba(0, 0, 0, .25); touch-action: none; }
+.fxb-turn { left: 50%; top: -26px; margin-left: -6px; border-radius: 50%; cursor: grab; } .fxb-turn::after { content: ""; position: absolute; left: 4px; top: 10px; width: 1.5px; height: 13px; background: var(--da-accent, #0066ff); }
+.fxb-size { right: -6px; bottom: -6px; border-radius: 3px; cursor: nwse-resize; } .fxb-turn:hover, .fxb-size:hover { background: var(--da-accent, #0066ff); }
+.fxb-tag { position: absolute; left: -1px; bottom: 100%; margin-bottom: 7px; display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 6px; background: var(--da-accent, #0066ff); color: #fff; font: 600 11px/1.3 system-ui, sans-serif; white-space: nowrap; pointer-events: none; box-shadow: 0 2px 8px rgba(0, 0, 0, .25); }
+.fxb-tag.fxb-grip { pointer-events: auto; cursor: move; } .fxb-grip i { font-style: normal; opacity: .8; letter-spacing: -1px; }
+.fxb-spot[data-unsure] .fxb-tag { background: #4b4b55; } .fxb-tag[data-mine] { background: #1f7aff; }
+.fxp-which { margin: 2px 0 -2px; font-size: 12px; font-weight: 600; opacity: .8; }
+.fxb-fix { position: fixed; z-index: 68; display: inline-flex; align-items: center; gap: 8px; min-height: 42px; padding: 7px 10px 7px 12px; border-radius: 999px; border: 1.5px solid var(--da-accent, #0066ff); background: var(--da-panel, #1a1a1e); color: var(--da-text, #f5f5f6); font: 700 14px/1 var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif); cursor: pointer; box-shadow: 0 1px 4px rgba(0,0,0,.28); transition: background .12s, border-color .12s, box-shadow .12s; }
+.fxb-fix .fxb-icon { color: var(--da-link, #4d94ff); } .fxb-fix:hover { background: var(--da-hover, #3a3a41); }
+.fxb-state { font-style: normal; font-size: 11px; font-weight: 800; letter-spacing: .04em; padding: 5px 9px; border-radius: 999px; background: var(--da-line, #2c2c32); color: var(--da-muted, #b4b4bd); }
+.fxb-fix[data-on] { --mf-spark: #0066ff; background: linear-gradient(140deg, #4d94ff 0%, #1f7aff 40%, #0066ff 100%); border-color: rgba(255, 255, 255, .55); color: #fff; box-shadow: 0 0 0 1px rgba(0, 102, 255, .9), 0 0 16px rgba(0, 110, 255, .7), 0 0 30px rgba(0, 102, 255, .35); } .fxb-fix[data-on] .fxb-icon { color: #fff; } .fxb-fix[data-on]:hover { background: linear-gradient(140deg, #6aa8ff 0%, #4d94ff 40%, #1f7aff 100%); } .fxb-fix[data-on] .fxb-state { background: #fff; color: var(--da-accent, #0066ff); }
+/* (Multi-Frame is on: every tool works with it - they all show its blue outline) */
+body[data-multi-frame="on"] [data-workspace-tool] { outline: 1.5px solid var(--da-accent, #0066ff) !important; outline-offset: -1.5px !important; }
+.fxb-icon { flex: none; } .fxb-words strong .fxb-icon { color: var(--da-link, #4d94ff); }
+.fxb-check { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 10px; background: rgba(0, 102, 255, .08); border: 1px solid rgba(0, 102, 255, .35); } .fxb-check strong { font-size: 13px; } .fxb-check > span { color: var(--da-muted, #b4b4bd); font-size: 12px; } .fxb-check b { color: var(--da-text, #f5f5f6); }
+.fxb-placed { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--da-muted, #b4b4bd); font-size: 12px; } .fxb-card .fxb-placed button { min-height: 26px; padding: 2px 10px; font-size: 12px; }
+.fxb-words span b { color: var(--da-text, #f5f5f6); font-weight: 700; }
+.fxb-slide input { width: 100%; accent-color: var(--da-accent, #0066ff); min-height: 28px; }
+.fxb-card button, .fxb-coach button { min-height: 34px; padding: 5px 14px; border-radius: 10px; border: 1px solid var(--da-border, #2c2c32); background: var(--da-card-fill, #1a1a1e); color: var(--da-text, #f5f5f6); font: inherit; font-weight: 600; cursor: pointer; transition: background .12s, border-color .12s; }
+.fxb-card button:hover:not(:disabled), .fxb-coach button:hover { background: var(--da-hover, #3a3a41); border-color: var(--da-hover, #3a3a41); color: #fff; box-shadow: var(--da-glow-hover, inset 0 1px 0 rgba(255, 255, 255, .09), 0 0 16px rgba(255, 255, 255, .05)); }
+/* (the bar that shows while Multi-Frame is on glows a little, like the switch itself) */
+.fxb-card[data-v1-fix-bar], .fxb-card.fxb-range { box-shadow: var(--da-pop-shadow, 0 8px 28px rgba(0,0,0,.45)), 0 0 0 1px rgba(0, 102, 255, .35), 0 0 22px rgba(0, 110, 255, .3); }
+.fxb-card button:disabled { opacity: .5; cursor: default; }
+.fxb-quick { display: flex; gap: 8px; flex-wrap: wrap; width: 100%; } .fxb-card .fxb-quick button { flex: 1 1 110px; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-height: 46px; padding: 6px 12px; text-align: left; } .fxb-quick b { font-size: 13px; font-weight: 700; } .fxb-quick small { font-size: 11px; font-weight: 500; color: var(--da-muted, #b4b4bd); }
+.fxb-card .fxb-quick button[aria-pressed="true"] { border-color: var(--da-accent, #0066ff); background: rgba(0, 102, 255, .14); box-shadow: inset 0 0 0 1px var(--da-accent, #0066ff); }
+.fxb-card .fxb-primary, .fxb-coach .fxb-primary { background: var(--da-accent, #0066ff); border-color: var(--da-accent, #0066ff); color: #fff; box-shadow: var(--da-glow-primary, none); }
+.fxb-card .fxb-primary:hover:not(:disabled), .fxb-coach .fxb-primary:hover { background: var(--da-accent-hover, #1f7aff); border-color: var(--da-accent-hover, #1f7aff); box-shadow: 0 0 16px rgba(0, 110, 255, .55); }
+.fxb-busy, .fxb-done { border-color: var(--da-line, #2c2c32); gap: 10px; padding: 8px 12px 8px 14px; flex-wrap: nowrap; }
+.fxb-spin { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--da-accent, #0066ff); border-top-color: transparent; animation: fxb-spin .7s linear infinite; }
+.fxb-ok { flex: none; width: 14px; height: 14px; border-radius: 50%; background: var(--da-accent, #0066ff); position: relative; }
+.fxb-ok::after { content: ""; position: absolute; left: 4.5px; top: 2px; width: 3.5px; height: 7px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.fxb-done button { min-height: 30px; padding: 3px 12px; border-color: var(--da-accent, #0066ff); background: transparent; color: var(--da-link, #4d94ff); }
+.fxb-done button:hover { background: var(--da-accent, #0066ff); border-color: var(--da-accent, #0066ff); color: #fff; }
+.fxb-card .fxb-x { border-color: transparent; background: transparent; color: var(--da-muted, #b4b4bd); padding: 3px 8px; font-size: 16px; line-height: 1; min-height: 30px; min-width: 30px; border-radius: 8px; }
+.fxb-card .fxb-x:hover:not(:disabled) { background: var(--da-hover, #3a3a41); border-color: var(--da-hover, #3a3a41); color: #fff; box-shadow: var(--da-glow-hover, inset 0 1px 0 rgba(255, 255, 255, .09), 0 0 16px rgba(255, 255, 255, .05)), 0 0 14px rgba(255, 255, 255, .12); }
+@keyframes fxb-spin { to { transform: rotate(360deg); } }
+/* THE MULTI-FRAME PANEL (top of the Properties panel): the app's own gray card, its own blue, its own buttons */
+.workspace-properties-scroll:not([data-workspace-right-panel-content="properties"]) > [data-multi-frame-panel] { display: none !important; }
+.fxp { box-sizing: border-box; margin: 0 0 14px; padding: 12px; display: flex; flex-direction: column; gap: 10px; border-radius: 12px; border: 1px solid var(--da-accent, #0066ff); background: var(--da-panel, #1a1a1e); color: var(--da-text, #f5f5f6); font: 13px/1.4 var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif); box-shadow: 0 0 18px rgba(0, 102, 255, .22); }
+.fxp-head { display: flex; align-items: center; gap: 8px; } .fxp-head strong { font-size: 15px; flex: 1 1 auto; } .fxp-head .fxb-icon { color: var(--da-link, #4d94ff); }
+.fxp-step { display: grid; grid-template-columns: 22px 1fr; gap: 10px; align-items: start; } .fxp-step > div { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.fxp-step > i { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 12px; font-weight: 700; background: var(--da-line, #2c2c32); color: var(--da-muted, #b4b4bd); }
+.fxp-step[data-now] > i, .fxp-step[data-done] > i { background: var(--da-accent, #0066ff); color: #fff; }
+.fxp-step b { font-size: 13px; font-weight: 700; } .fxp-step span { color: var(--da-muted, #b4b4bd); font-size: 12px; } .fxp-step span b { color: var(--da-text, #f5f5f6); font-size: 12px; }
+.fxp-step[data-off] { opacity: .45; }
+.fxp-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.fxp-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; } .fxp-two .fxb-slide { min-width: 0; }
+.fxp-hint { display: block; margin-top: 6px; color: var(--da-muted, #b4b4bd); font-size: 11.5px; }
+.fxp-next { margin-left: 32px; color: var(--da-muted, #b4b4bd); font-size: 12px; }
+.fxp button { min-height: 32px; padding: 4px 12px; border-radius: 10px; border: 1px solid var(--da-border, #2c2c32); background: var(--da-card-fill, #1a1a1e); color: var(--da-text, #f5f5f6); font: inherit; font-weight: 600; cursor: pointer; white-space: nowrap; transition: background .12s, border-color .12s, box-shadow .12s; }
+/* (Arthur, Nov 28 19:04: "inconsistent with button colors, hover") ONE look for every button in this panel: the app's own panel
+   button (dark, grey outline), the app's own hover (lighter grey, white text), one blue main button, blue = chosen. */
+.fxp.fxp.fxp button:hover:not(:disabled):not(.fxb-primary):not([aria-pressed="true"]) { background: var(--da-hover, #3a3a41) !important; border-color: var(--da-hover, #3a3a41) !important; color: #fff !important; box-shadow: var(--da-glow-hover, inset 0 1px 0 rgba(255, 255, 255, .09), 0 0 16px rgba(255, 255, 255, .05)) !important; }
+.fxp.fxp.fxp button:hover:not(:disabled):not(.fxb-primary):not([aria-pressed="true"]) small { color: #fff; }
+.fxp.fxp.fxp button:focus-visible { outline: 2px solid var(--da-link, #4d94ff); outline-offset: 2px; }
+.fxp button:disabled { opacity: .5; cursor: default; }
+.fxp .fxp-row button { flex: 1 1 auto; } .fxp .fxp-row button[aria-pressed="true"] { border-color: var(--da-accent, #0066ff); background: rgba(0, 102, 255, .16); color: #fff; }
+/* (the panel sits inside the Properties panel, whose own rules paint every button gray: the main button keeps the app's blue) */
+.fxp.fxp button.fxb-primary.fxb-primary { background: var(--da-accent, #0066ff) !important; border-color: var(--da-accent, #0066ff) !important; color: #fff !important; box-shadow: var(--da-glow-primary, none); }
+.fxp.fxp button.fxb-primary.fxb-primary:hover:not(:disabled) { background: var(--da-accent-hover, #1f7aff) !important; border-color: var(--da-accent-hover, #1f7aff) !important; box-shadow: 0 0 16px rgba(0, 102, 255, .55) !important; }
+.fxp.fxp .fxp-row button[aria-pressed="true"] { border-color: var(--da-accent, #0066ff) !important; background: rgba(0, 102, 255, .16) !important; color: #fff !important; }
+.fxp .fxp-go { min-height: 40px; font-size: 14px; }
+.fxp.fxp .fxp-remove + .fxp-remove { margin-top: 6px; }
+.fxp.fxp .fxp-remove { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; margin: 2px 0 0 32px; width: calc(100% - 32px); min-height: 40px; padding: 6px 12px; font-size: 13px; font-weight: 600; text-align: left; cursor: pointer; }
+.fxp .fxp-remove small { font-size: 11px; font-weight: 400; color: var(--da-muted, #b4b4bd); }
+.fxp .fxp-cancel { display: block; margin: 6px 0 0 32px; }
+.fxp.fxp .fxp-find { margin: 2px 0 0; width: 100%; }
+.fxp .fxp-ways { flex-direction: column; } .fxp .fxp-ways button { text-align: left; }
+.fxp .fxp-frames { margin-left: 32px; } .fxp .fxp-walk { display: flex; align-items: flex-end; gap: 6px; } .fxp .fxp-walk .fxb-slide { flex: 1 1 auto; } .fxp .fxp-walk > button { flex: none; min-width: 34px; min-height: 30px; }
+.fxp .fxp-nums label { display: flex; flex-direction: column; gap: 3px; color: var(--da-muted, #b4b4bd); font-size: 12px; } .fxp .fxp-nums input { min-height: 30px; padding: 2px 8px; border-radius: 8px; border: 1px solid var(--da-line, #2c2c32); background: var(--da-page, #111113); color: var(--da-text, #f5f5f6); font-size: 13px; width: 100%; }
+.fxp .fxp-nums input:focus { outline: none; border-color: var(--da-accent, #0066ff); box-shadow: 0 0 0 2px rgba(0, 102, 255, .25); }
+.fxp .fxp-set { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; } .fxp .fxp-more { margin: 0 0 0 32px; } .fxp .fxp-set > span { color: var(--da-muted, #b4b4bd); font-size: 12px; }
+.fxp .fxp-quiet { min-height: 28px; padding: 2px 10px; font-size: 12px; }
+.fxp-check { display: flex; align-items: center; gap: 8px; cursor: pointer; } .fxp-check input { width: 16px; height: 16px; accent-color: var(--da-accent, #0066ff); } .fxp-check span { color: var(--da-text, #f5f5f6); font-size: 13px; }
+.fxp-done { display: flex; align-items: center; gap: 8px; justify-content: space-between; padding: 8px 10px; border-radius: 10px; background: rgba(0, 102, 255, .1); border: 1px solid rgba(0, 102, 255, .35); font-size: 12px; }
+.fxp .fxp-done button { min-height: 28px; padding: 2px 12px; }
+/* (the teaching card is a must-read: the app's blue outline, glowing) */
+.fxb-coach { box-shadow: var(--da-pop-shadow, 0 8px 28px rgba(0,0,0,.45)), 0 0 0 2px var(--da-accent, #0066ff), 0 0 26px rgba(0, 102, 255, .45); } .fxb-coach button:disabled { opacity: .55; cursor: default; }
+.fxd { display: block; width: 100%; height: auto; border-radius: 10px; background: #fff; }
+.fxd line { stroke: #111; stroke-width: 5; stroke-linecap: round; fill: none; } .fxd .fxd-head { fill: #111; }
+.fxd .fxd-chain { stroke-width: 2.5; stroke-dasharray: 1 5; }
+.fxd-swing { transform-origin: 182px 58px; animation: fxd-swing 5s ease-in-out infinite; }
+.fxd-extra, .fxd-dot { animation: fxd-extra 5s linear infinite; } .fxd-dot { fill: #0066ff; }
+.fxd .fxd-ring { fill: rgba(0,102,255,.10); stroke: rgba(0,102,255,.8); stroke-width: 2; stroke-dasharray: 4 4; animation: fxd-extra 5s linear infinite; }
+.fxd .fxd-rubber { fill: rgba(0,102,255,.14); stroke: #0066ff; stroke-width: 2; animation: fxd-rub 5s ease-in-out infinite; }
+.fxd .fxd-cell { fill: #e9e9ee; } .fxd .fxd-cell-on { fill: #cfe0ff; }
+.fxd-said { animation: fxd-said 5s ease-out infinite; } .fxd-said rect { fill: #1a1a1e; } .fxd-said text { fill: #fff; font: 600 9.5px system-ui, -apple-system, "Segoe UI", sans-serif; } .fxd-said .fxd-yes { fill: #7fb0ff; }
+@keyframes fxd-swing { 0% { transform: rotate(-26deg); } 8% { transform: rotate(22deg); } 16% { transform: rotate(-18deg); } 24% { transform: rotate(14deg); } 31%, 62% { transform: rotate(0deg); } 71% { transform: rotate(22deg); } 80% { transform: rotate(-20deg); } 90% { transform: rotate(18deg); } 100% { transform: rotate(-26deg); } }
+@keyframes fxd-extra { 0%, 13% { opacity: 0; } 16%, 54% { opacity: 1; } 58%, 100% { opacity: 0; } }
+@keyframes fxd-rub { 0%, 30% { opacity: 0; transform: translate(46px, -34px); } 38% { opacity: 1; transform: translate(0, 0); } 43% { transform: translate(9px, 7px); } 48% { transform: translate(-7px, -5px); } 53% { transform: translate(7px, 5px); } 58% { opacity: 1; transform: translate(0, 0); } 66%, 100% { opacity: 0; transform: translate(0, 0); } }
+@keyframes fxd-said { 0%, 50% { opacity: 0; transform: translateY(6px); } 56%, 92% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; transform: translateY(0); } }
+@media (pointer: coarse) { .fxb-card button, .fxb-coach button { min-height: 40px; } }
+@media (max-width: 699px) { .fxb-words strong { white-space: normal; } .fxb-card[data-v1-fix-bar] { padding-right: 40px; } .fxb-card[data-v1-fix-bar] .fxb-x { position: absolute; top: 4px; right: 4px; } }
+@media (prefers-reduced-motion: reduce) { .fxb-spin, .fxd-swing, .fxd-extra, .fxd-dot, .fxd .fxd-ring, .fxd .fxd-rubber, .fxd-said { animation: none; } .fxd .fxd-rubber, .fxd-said { opacity: 0; } }
+`;

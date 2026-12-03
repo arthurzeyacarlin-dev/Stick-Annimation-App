@@ -641,8 +641,15 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
           const own = await off(moved.frame); let other = Infinity; for (const f of new Set([moved.place, moved.frame - 1, moved.frame + 1])) if (f !== moved.frame) other = Math.min(other, await off(f));
           timingSeen.current = { sig, changed: own > 0.02 && other < 0.5 * own };
         }
-        setRetimed(Boolean(moved && timingSeen.current.changed));
-        if (moved && timingSeen.current.changed) {
+        // (Dec 3 night) a frame put in, saved, closed and opened again: the numbers are in order again, only there are more of them. Told by the pictures: the last frame of the
+        // animation is not where it was, an earlier picture of it lies there
+        const longer = !moved && (info.states?.length ?? 0) > n && n > 12, sig2 = longer ? `${c.current.snapshot?.current}/long/${info.states?.length}` : "";
+        if (longer && timingSeen.current.sig !== sig2) { const at = n - 1, ink = b.frameInk(at) as PageInk | null, off = async (f: number) => { const pic = await whole(pics, pictureAt(f)); if (!pic) return Infinity; for (const st of patches.current.get(pictureAt(f)) ?? []) applyExample(pic, st); const d = exampleDiff(pic as FixPicture, ink); return d.changed / Math.max(1, d.ink); };
+          const spots = [at, Math.round(0.75 * n), Math.round(0.5 * n)]; let seen = false; for (const f of spots) { const here = b.frameInk(f) as PageInk | null, far = async (g: number) => { const pic = g < 0 ? null : await whole(pics, pictureAt(g)); if (!pic) return Infinity; const d = exampleDiff(pic as FixPicture, here); return d.changed / Math.max(1, d.ink); }; const own = f === at ? await off(at) : await far(f); if (own <= 0.02) continue; let other = Infinity; for (let k = 1; k <= Math.min(8, (info.states?.length ?? n) - n); k += 1) other = Math.min(other, await far(f - k)); if (other < 0.5 * own) { seen = true; break; } }
+          timingSeen.current = { sig: sig2, changed: seen }; }
+        const retimedNow = Boolean((moved || longer) && timingSeen.current.changed && timingSeen.current.sig === (moved ? sig : sig2));
+        setRetimed(retimedNow);
+        if (retimedNow) {
           why("the timing was changed by hand", moved); window.clearTimeout(keepTimer.current); queue.current.clear(); last.current = null; setBar(null);
                    return;
         } }
@@ -1578,11 +1585,12 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
           <div className="fxp-step" data-now={!has ? "" : undefined} data-done={has ? "" : undefined}>
             <i>{has ? "✓" : "1"}</i>
             <div><b>{bar && bar.state === "failed" ? `Frame ${bar.frame + 1} is changed, but the AI couldn't note it yet` : has && l ? (l.remove ? `Got it, on frame ${l.frame + 1}` : `Frame ${l.frame + 1} changed`) : removing ? (tinting ? "Paint a bit of the thing in its new colour" : "Scribble over the thing") : retimed ? "The timing was changed" : "Change this frame"}</b>
-              <span>{bar && bar.state === "failed" ? `${bar.why ?? ""} Your change is still on the frame.` : has ? (l?.tint ? "I know the thing and its new colour." : l?.remove ? "I know what goes." : what) : removing ? (tinting ? "Pick the new colour for the Pencil, then paint on the thing. A dab is enough." : "Paint over what should go, with the Pencil, in any colour. Rough is fine.") : retimed ? "You held, added or removed frames, so I can't tell any more which frame is which. I changed nothing. Press Undo until the timing is back, do your Multi-Frame changes first, and do the timing last. Drawing on one frame always works." : "Draw, erase or move something on it, with any tool."}</span>
+              <span>{bar && bar.state === "failed" ? `${bar.why ?? ""} Your change is still on the frame.` : has ? (l?.tint ? "I know the thing and its new colour." : l?.remove ? "I know what goes." : what) : removing ? (tinting ? "Pick the new colour for the Pencil, then paint on the thing. A dab is enough." : "Paint over what should go, with the Pencil, in any colour. Rough is fine.") : retimed ? "You held, added or removed frames, so I can't tell any more which frame is which. I changed nothing. Press Undo until the timing is back, do your Multi-Frame changes first, and do the timing last. Closed the project since? Then press the button: the frames come back as the animation was made, with your Multi-Frame changes (what you drew on single frames after the timing goes). Drawing on one frame always works." : "Draw, erase or move something on it, with any tool."}</span>
               {has && l && !l.own && !l.remove && !l.smart?.recolor.place && bar?.state !== "failed" && <div className="fxp-row fxp-kind" data-v1-fix-kind="" role="group" aria-label="What is this change?">
                 <button type="button" aria-pressed={Boolean(l.show)} disabled={off} onClick={() => { if (!l.show) setMyself(); }}>{l.full.draw ? "Add my drawing" : "Add this hole"}</button>
                 <button type="button" aria-pressed={!l.show} disabled={off} onClick={() => { if (l.show) findInstead(); }}>{l.full.draw ? "Recolour the thing" : "Take the thing off"}</button>
               </div>}
+              {retimed && !has && !removing && bar?.state !== "failed" && <button type="button" data-hover="bright" className="fxb-primary" data-v1-fix-timing="" disabled={off} onClick={() => { const c = controller(), n = bridge().info()?.states?.length ?? 0; if (c?.canFix()) void c.timingBack(n).then(() => { timingSeen.current = { sig: "", changed: false }; setRetimed(false); kept.current = null; staleCanvas.current = null; say("The timing is back as it was made. The Undo arrow takes this back."); }); }}>Put the timing back</button>}
               {bar && bar.state === "failed" && <button type="button" data-hover="bright" className="fxb-primary" onClick={() => { setBar({ ...bar, state: "saving" }); void keep(); }}>Try again</button>}
               </div>
           </div>

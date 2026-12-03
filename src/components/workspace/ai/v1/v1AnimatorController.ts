@@ -928,6 +928,11 @@ export class V1AnimatorController {
     try { const { ok, body } = await this.call("GET", undefined, { projectId: this.deps.projectId, animationId: this.state.animationId, of: String(n), picture: String(at) }), one = ok && isObject(body) && isObject(body.one) ? body.one : null; return one ? { total: Number(one.total) || 0, picture: typeof one.picture === "string" ? one.picture : null } : null; } catch { return null; }
   }
   /** the canvas was SEEN to hold another version of this animation (an Undo, then the page was left before it was saved): the current one is put there */
+  /** (Dec 3 night, row 16) he held, added or removed frames and the project was closed since: no Undo any more. The animator's own frames are put back, all of them (one step: Undo takes it back) */
+  async timingBack(framesOnLayer: number): Promise<void> {
+    if (!this.canFix()) return; const layer = this.layer; if (layer && framesOnLayer > 0) this.layer = { ...layer, count: framesOnLayer };
+    await this.putOnCanvas(this.state.snapshot!.current, "fps");
+  }
   /** (an OLDER version, on a project saved AFTER the newer one was made: he took the change back and saved - what he saw last counts: the AI's side goes back to it, Redo is still
    *  there, and the canvas is not touched. Else the current version goes on the canvas) */
   canvasIsRight(held: number): boolean {

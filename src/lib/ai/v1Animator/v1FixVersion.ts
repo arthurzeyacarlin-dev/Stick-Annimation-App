@@ -19,6 +19,7 @@ import { bodyAhead, bodyGuide, cleanOf, necksOf, strokeOnLimb, whatIsThere, whoI
 import { headGuide } from "../../multiFrame/headGuide.ts";
 import { lookGuide } from "../../multiFrame/lookGuide.ts";
 import { sceneGuide, slidesOf } from "../../multiFrame/sceneGuide.ts";
+import { bodyBack } from "../../multiFrame/bodyBack.ts";
 import { behindHim, isOnScenery, onScenery, type OnScenery } from "../../multiFrame/behindHim.ts";
 import { firstThis, keep } from "../../multiFrame/keep.ts";
 import { trackOn } from "../../multiFrame/trackServer.ts";
@@ -944,6 +945,7 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
     };
     // (missedAt = the pictures a pointed-at thing could not be made out on; looked = what WAS found of a black / grey thing, per picture)
     const missedAt = new Set<number>(), looked = new Map<number, GreyFound>();
+    let himJob: Promise<Awaited<ReturnType<typeof whoIsRead>>> | null = null;
     const sceneryJobs = new Map<number, Promise<OnScenery | null>>();
     const inkJobs = new Map<string, Promise<{ map: Map<number, Uint8Array>; colour: [number, number, number] | null }>>();
     const greyFull = (rc: FixRecolor) => (rc.max - 200) / (rc.grey?.many ? 1.4 : 1.8);
@@ -1036,8 +1038,11 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
               }
             }
               const flip = mine[t].shape && mirror;
+              // (Dec 4, row 7f) a thing taken off him: what it covered of HIM comes back (bodyBack.ts). Not when he himself is taken out.
+              const takenOff = op.recolor.to === null && !op.recolor.place && !op.recolor.fade && !op.recolor.grow && !flip && Boolean(tr.gone) && tr.way !== "man", before = takenOff && hm ? { width: src.width, height: src.height, data: new Uint8Array(src.data) } : null;   // (a copy: a Buffer's slice is the same bytes)
               const r = hm ? await applyPool().run(src, { area, hm, edit: { to: op.recolor.to, mid: tr.mid, ...(isInk(tr, tr.masks.get(tk!.own)) ? { ink: true } : {}), ...(tr.mk ? { mk: tr.mk } : {}), ...(op.recolor.fade ? { fade: op.recolor.fade } : {}), ...(op.recolor.grow ? { grow: op.recolor.grow } : {}), ...(op.recolor.place ? { place: await placeWhole(tr, tk!, op.picture, hm, op.recolor.place, (i) => readRaw(sharp, join(prevDir, "layers", names[i]))) } : {}) }, flip, still: op.recolor.to && !op.recolor.fade ? null : (await tr.still!) ?? null }) : { n: 0, changed: false };
               if (t === 0) { if (!r.n) missedAt.add(op.picture); else missedAt.delete(op.picture); }
+              if (before && r.changed) { himJob ??= (async () => { const file = (i: number) => join(prevDir, "layers", names[i]), cl = cleanOf(file, names.length), home = dirname(cl(0)); await bodyAhead(sharp as never, cl, names.length, home).catch(() => undefined); return whoIsRead(names.length, home, 90000).catch(() => null); })(); const him = await himJob; if (him) bodyBack(before, src, him, op.picture); }
               if (!r.changed) { linkSync(source, target); written.set(ino, target); continue; }
               writeFileSync(target, await sharp(src.data, { raw: { width: src.width, height: src.height, channels: 4 } }).png({ compressionLevel: 3 }).toBuffer());
               written.set(ino, target); continue;

@@ -10034,7 +10034,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
         if (isFrameStateStart(frame) || !previous || previous.cellType === "empty" || previous.stateId !== frame.stateId || !spans.length) spans.push({ start: index, end: index });
         else spans[spans.length - 1].end = index;
       });
-      return { frameIndex: currentFrameIndexRef.current, layerId: layer.id, layerName: layer.name, fps: timelineFps, spans };
+      return { frameIndex: currentFrameIndexRef.current, layerId: layer.id, layerName: layer.name, fps: timelineFps, spans, states: layer.timelineFrames.map((frame) => (frame.cellType === "empty" ? -1 : frame.stateId)) };
     },
     goToFrame: (frameIndex) => switchToFrame(frameIndex),
     // (dad + Arthur, Nov 26) the AI chat's "Take me there": that frame, the Eraser, Onion skin on (the person then fixes it by hand)

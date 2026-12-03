@@ -22,6 +22,9 @@ export type EngineDrawingInfo = {
   layerName: string;
   fps: number;
   spans: DrawnSpan[]; // the active layer's drawn pictures, in order
+  /** (Dec 3) for every frame of the active layer: the number of the drawing it shows (-1 = empty). The animator's frames are numbered one after the other
+   *  when they are put on the canvas, so a held, added or removed frame can be seen. */
+  states?: number[];
 };
 
 // page → drawing-canvas pixels: canvasX = x * scale + offsetX (same map as applyAnimatorScene).

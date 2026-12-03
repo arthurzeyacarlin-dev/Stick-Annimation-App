@@ -627,7 +627,8 @@ function joinSomeone(pic: { width: number; height: number; data: Uint8ClampedArr
 export type Still = { data: Uint8ClampedArray; ok: Uint8Array; width: number; height: number };
 /** Is it a black or grey LINE (an arm), coloured as a line - or an area? (Dec 3, Arthur's claw joint: a grey disc, 24 pixels wide, was taken for a grey
  *  line because of its colour; the line painter found no line in it on some frames and it stayed grey.) */
-export function isInk(tr: { limb?: unknown; graph?: unknown; body?: unknown; label?: { dark: boolean } | null; mid: number }, own: HalfMask | null | undefined): boolean {
+export function isInk(tr: { /** (a black head) */ ink?: boolean; limb?: unknown; graph?: unknown; body?: unknown; label?: { dark: boolean } | null; mid: number }, own: HalfMask | null | undefined): boolean {
+  if (tr.ink !== undefined) return tr.ink;
   if (own?.all) return false;   // (a still thing that goes)
   if (tr.limb || tr.graph || tr.body) return true; if (!tr.label?.dark) return false; if (tr.mid < 100 || !own) return true;
   // (thick = somewhere in it there are 5 half pixels of it on every side)

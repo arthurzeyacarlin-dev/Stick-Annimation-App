@@ -130,9 +130,16 @@ const unseenFrames = (moves: Moves, keys: ReadonlySet<number>, own: number, from
   if (gone?.size) { for (const f of gone) if (f >= from && f <= to && !known(f) && !out.includes(f)) out.push(f); out.sort((a, b) => a - b); }
   return out;
 };
+/** (Dec 3, "Insert Frame", then Multi-Frame: every later frame was taken for changed by hand and SAVED so) the first frame whose drawing is not the one the
+ *  animator put there, and which of its pictures it is by its number. null = the timing is as it was made. `holds` = frames that show the same picture as the one before */
+export function firstMovedFrame(states: readonly number[] | undefined, count: number, same: (frame: number) => boolean): { frame: number; place: number } | null {
+  if (!states?.length || states[0] < 0) return null; let owner = 0;
+  for (let i = 0; i < Math.min(count, states.length); i += 1) { if (i && !same(i)) owner = i; if (states[i] >= 0 && states[i] - states[0] !== owner) return { frame: i, place: states[i] - states[0] }; }
+  return states.length < count ? { frame: Math.max(0, states.length - 1), place: count - 1 } : null;
+}
 /** (Dec 3) a big thing rubbed out: hardly anything new is on the frame, and something is still drawn (a frame that was cleared has nothing left) */
 export function isBigRubOut(d: ReturnType<typeof exampleDiff>, now: PageInk | null): boolean {
-  if (!d.erased || !now) return false; let drew = 0, left = 0; if (d.added) for (let i = 3; i < d.added.data.length; i += 4) if (d.added.data[i]) drew += 1;
+  if (!d.erased || !now || d.changed < 4000) return false; let drew = 0, left = 0; if (d.added) for (let i = 3; i < d.added.data.length; i += 4) if (d.added.data[i]) drew += 1;
   if (drew > 0.06 * d.changed) return false; for (let i = 0; i < now.data.length && left < 400; i += 4) if ((765 - now.data[i] - now.data[i + 1] - now.data[i + 2]) * now.data[i + 3] > 48 * 255) left += 1; return left >= 400;
 }
 const stepOf = (d: ReturnType<typeof exampleDiff>): ExampleStep => ({ erase: d.erased ? [d.erased] : [], draw: d.added });
@@ -327,6 +334,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   const [mode, setMode] = useState(false);              // Fix was pressed: the bar stays and says what to do next, until he closes it
   const [can, setCan] = useState(false);                // an AI animation is on the canvas and nothing is being made: Fix can be offered
   const [guideUp, setGuideUp] = useState(false);        // the first-animation guide or the "It's yours" card is up: one card at a time
+  const [retimed, setRetimed] = useState(false);        // (Dec 3) the timeline is not as the animator made it: said for as long as it is so
   const [noAi, setNoAi] = useState(false);              // Fix was asked for with no AI animation to fix
   // the paths his Pencil took, by timeline frame (page units, so they hold whatever the zoom): what he drew over ink already there is his too
   const strokes = useRef(new Map<number, { pts: number[]; old: boolean }[]>());
@@ -390,6 +398,9 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   const checkPlaced = useRef<"" | "undo" | "redo">("");
   // (Dec 2, found by testing in Chrome) every Multi-Frame change made since the page opened, by its version: the app's Undo / Redo can go back
   // through more than the last one. Knowing only the last one, it took a second Undo for a Redo.
+  /** (Dec 3, a backpack rubbed out, then Undo: "You added something") which versions are nothing but a change kept on ONE frame: version -> that picture */
+  const keptOne = useRef(new Map<number, number>());
+  const timingSeen = useRef({ sig: "", changed: false });
   const appliedAll = useRef(new Map<number, { version: number; fixOf: number; frame: number; span: [number, number]; skip?: number[] }>());
   const verRef = useRef<number | null>(null);                  // the AI version the bar's words are about
   // (his OWN layers) the drawing of the frame he is on, as it was BEFORE he changed it: what he changes is read against it
@@ -518,6 +529,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       if (why) { for (const [picture, q] of sent) if (!queue.current.has(picture)) queue.current.set(picture, q); setBar((b) => (b ? { ...b, state: "failed", why } : b)); return false; }
       for (const [picture, q] of sent) { patches.current.set(picture, [...(patches.current.get(picture) ?? []), q.step]); for (const st of strokes.current.get(q.frame) ?? []) st.old = true; }
       kept.current = { ...base, version: c.current.snapshot?.current ?? base.version };
+      if (sent.length === 1 && kept.current.version !== base.version) keptOne.current.set(kept.current.version, sent[0][0]);
       verRef.current = kept.current.version;                   // (his own change made this version: the bar still speaks of it)
       setBar((b) => (b && b.state === "saving" && !queue.current.size ? { ...b, state: "kept" } : b));
       return true;
@@ -564,6 +576,20 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       const got = await pictures(); if (!got) { why("the frames could not be loaded"); return; }
       const { pictures: pics, frames: placed } = got, total = pics.pictures.length;
       const timing: FixTiming = { pictures: total, madeFps: pics.fps, shownFps: c.current.snapshot?.fps || info.fps || pics.fps, speed: c.current.snapshot?.speed || 1 };
+      const pictureAt = (f: number) => (placed ? placed[Math.max(0, Math.min(placed.length - 1, f))] : fixPictureOfFrame(f, timing));
+      // (he held, added or removed frames: the frames no longer fit the animator's pictures. Nothing is saved, and it is said once)
+      { const n = placed ? placed.length : fixFrameCount(timing), moved = firstMovedFrame(info.states, n, (f) => pictureAt(f) === pictureAt(f - 1)), sig = moved ? `${c.current.snapshot?.current}/${moved.frame}/${moved.place}/${info.states?.length}` : "";
+        if (moved && timingSeen.current.sig !== sig) {
+          // (told by the numbers AND by the pictures: the frame there looks like another one of the animator's pictures, not like its own)
+          const ink = b.frameInk(moved.frame) as PageInk | null, off = async (f: number) => { const pic = f < 0 || f >= n ? null : await whole(pics, pictureAt(f)); if (!pic) return Infinity; for (const st of patches.current.get(pictureAt(f)) ?? []) applyExample(pic, st); const d = exampleDiff(pic as FixPicture, ink); return d.changed / Math.max(1, d.ink); };
+          const own = await off(moved.frame); let other = Infinity; for (const f of new Set([moved.place, moved.frame - 1, moved.frame + 1])) if (f !== moved.frame) other = Math.min(other, await off(f));
+          timingSeen.current = { sig, changed: own > 0.02 && other < 0.5 * own };
+        }
+        setRetimed(Boolean(moved && timingSeen.current.changed));
+        if (moved && timingSeen.current.changed) {
+          why("the timing was changed by hand", moved); window.clearTimeout(keepTimer.current); queue.current.clear(); last.current = null; setBar(null);
+                   return;
+        } }
       const frame = info.frameIndex, count = placed ? placed.length : fixFrameCount(timing); if (frame >= count) { why("this frame is past the AI animation", { frame }); return; }
       // (the app's own Undo / Redo just ran: are the frames of his last Multi-Frame change still as the AI has them? Looked at on
       // one or two of them he is not on. Not = the app took them back / put them on again: the AI's version goes along.)
@@ -578,6 +604,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
             if (exampleDiff(pic as FixPicture, b.frameInk(was.frame) as PageInk | null).changed < 12) { last.current = null; setBar((x) => (x && x.state === "kept" ? null : x)); why("the understood change was undone on its own frame: forgotten"); } }
         }
       }
+      const undone = checkPlaced.current === "undo";
       if (checkPlaced.current) {
         const dir = checkPlaced.current; checkPlaced.current = "";
         const ap = dir === "undo" ? appliedAll.current.get(cur) : [...appliedAll.current.values()].filter((a) => a.fixOf === cur).sort((a, b) => b.version - a.version)[0];
@@ -606,6 +633,14 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
         }
       }
       if (last.current?.show && liveRef.current && frame !== last.current.frame) return;
+      // (the app's Undo on a frame whose change was already kept in a version of its own: the version goes back with it, and the frame is looked at against the one before)
+      if (undone && keptOne.current.get(c.current.snapshot?.current ?? 0) === (placed ? placed[frame] : fixPictureOfFrame(frame, timing)) && !keeping.current && !flying.current.size) {
+        const p = placed ? placed[frame] : fixPictureOfFrame(frame, timing), list = patches.current.get(p) ?? []; window.clearTimeout(keepTimer.current); queue.current.delete(p); last.current = null; setBar(null);
+        await c.step("undo", true); if (list.length > 1) patches.current.set(p, list.slice(0, -1)); else patches.current.delete(p);
+        kept.current = list.length && kept.current ? { ...kept.current, version: c.current.snapshot?.current ?? kept.current.version } : null;   // (no list: the pictures were read again since and hold that change: read anew)
+        verRef.current = c.current.snapshot?.current ?? verRef.current; for (const st of strokes.current.get(frame) ?? []) st.old = false;
+        why("a change kept on this frame was undone: its version goes back too", { version: c.current.snapshot?.current }); window.setTimeout(() => void look(), 80); return;
+      }
       const picture = placed ? placed[frame] : fixPictureOfFrame(frame, timing);
       if (flying.current.has(picture)) { again.current = true; return; }   // (a fix of this very frame is being kept right now: looked at again when it is)
       const rawInk = await whole(pics, picture); if (!rawInk) { why("the frame's picture could not be read", { picture }); return; }
@@ -622,7 +657,9 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       const seenAs = () => seenCopy(raw);
       // (his Pencil's paths on this frame, in the picture's own pixels)
       const [PW, PH] = pics.stage, mine = strokes.current.get(frame) ?? [], inPicture = (st: { pts: number[] }) => st.pts.map((v, k) => (k % 2 === 0 ? PW / 2 + v * PH : v * PH));
-      const full = exampleDiff(raw as FixPicture, now, mine.map(inPicture));   // everything he changed on this frame since the pictures were read
+      // (Dec 3, a backpack rubbed out: the eraser's soft edge on dark parts was taken for something he drew, and the panel did not know what he meant)
+      const onlyRub = (d: ReturnType<typeof exampleDiff>) => (isBigRubOut(d, now) ? { ...d, added: null, addedMask: null } : d);
+      const full = onlyRub(exampleDiff(raw as FixPicture, now, mine.map(inPicture)));   // everything he changed on this frame since the pictures were read
       // (not a fix - the frame was cleared, or it is not this picture at all: never kept)
       // (Dec 3, a whole trampoline rubbed out: on white paper that is most of what is drawn, and the panel stayed silent) a big RUB-OUT is a message
       // as long as something is still drawn and he drew nothing new
@@ -649,8 +686,13 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       try { cover = full.added ? recolorOf(seenAs(), full.added) : null; } catch { cover = null; }
       const before = patches.current.get(picture);
       let fresh = full;                                    // ... and what is new since the last fix of it that was kept
-      if (before?.length) { for (const st of before) applyExample(raw, st); fresh = exampleDiff(raw as FixPicture, now, mine.filter((st) => !st.old).map(inPicture)); }
+      if (before?.length) { for (const st of before) applyExample(raw, st); fresh = onlyRub(exampleDiff(raw as FixPicture, now, mine.filter((st) => !st.old).map(inPicture))); }
       why("looked", { frame, picture, changed: fresh.changed, all: full.changed });
+      // (Undo brought the frame back to how it was before a change that was already kept: the kept picture is put back too, quietly. He drew nothing.)
+      if (undone && before?.length && full.changed < 12 && fresh.changed >= 12) {
+        queue.current.set(picture, { frame, step: stepOf(fresh) }); last.current = null; setBar(null); setRange(null); setMoves({}); why("a kept change was undone: put back quietly");
+        window.clearTimeout(keepTimer.current); keepTimer.current = window.setTimeout(() => void keep(), 600); return;
+      }
       // (Dec 3) what was decided for ONE change ("that is his arm", a button pressed) counts for that change only: gone with it, and never for the next thing he draws on this frame
       { const said = kindRef.current, b0 = said?.box, marks = [...(fresh.added ? [fresh.added] : []), ...(fresh.erased ? [fresh.erased] : [])]; if (said?.frame === frame && (fresh.changed < 12 || (b0 && marks.length && !(Math.min(...marks.map((m) => m.x)) <= b0[0] + 6 && Math.min(...marks.map((m) => m.y)) <= b0[1] + 6 && Math.max(...marks.map((m) => m.x + m.w)) >= b0[0] + b0[2] - 6 && Math.max(...marks.map((m) => m.y + m.h)) >= b0[1] + b0[3] - 6)))) kindRef.current = null; }
       // (Nov 28 night: he rubbed a glove out, pressed Undo - the glove was back, and the panel still offered "Take it off 5 frames".)
@@ -1434,8 +1476,8 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
           <div className="fxp-head"><FixIcon size={20} /><strong>Multi-Frame</strong><button type="button" className="fxp-quiet" title="Turn Multi-Frame off" onClick={() => turn(false)}>Turn off</button></div>
           <div className="fxp-step" data-now={!has ? "" : undefined} data-done={has ? "" : undefined}>
             <i>{has ? "✓" : "1"}</i>
-            <div><b>{bar && bar.state === "failed" ? `Frame ${bar.frame + 1} is changed, but the AI couldn't note it yet` : has && l ? (l.remove ? `Got it, on frame ${l.frame + 1}` : `Frame ${l.frame + 1} changed`) : removing ? (tinting ? "Paint a bit of the thing in its new colour" : "Scribble over the thing") : "Change this frame"}</b>
-              <span>{bar && bar.state === "failed" ? `${bar.why ?? ""} Your change is still on the frame.` : has ? (l?.tint ? "I know the thing and its new colour." : l?.remove ? "I know what goes." : what) : removing ? (tinting ? "Pick the new colour for the Pencil, then paint on the thing. A dab is enough." : "Paint over what should go, with the Pencil, in any colour. Rough is fine.") : "Draw, erase or move something on it, with any tool."}</span>
+            <div><b>{bar && bar.state === "failed" ? `Frame ${bar.frame + 1} is changed, but the AI couldn't note it yet` : has && l ? (l.remove ? `Got it, on frame ${l.frame + 1}` : `Frame ${l.frame + 1} changed`) : removing ? (tinting ? "Paint a bit of the thing in its new colour" : "Scribble over the thing") : retimed ? "The timing was changed" : "Change this frame"}</b>
+              <span>{bar && bar.state === "failed" ? `${bar.why ?? ""} Your change is still on the frame.` : has ? (l?.tint ? "I know the thing and its new colour." : l?.remove ? "I know what goes." : what) : removing ? (tinting ? "Pick the new colour for the Pencil, then paint on the thing. A dab is enough." : "Paint over what should go, with the Pencil, in any colour. Rough is fine.") : retimed ? "You held, added or removed frames, so I can't tell any more which frame is which. I changed nothing. Press Undo until the timing is back, do your Multi-Frame changes first, and do the timing last. Drawing on one frame always works." : "Draw, erase or move something on it, with any tool."}</span>
               {has && l && !l.own && !l.remove && bar?.state !== "failed" && <div className="fxp-row fxp-kind" data-v1-fix-kind="" role="group" aria-label="What is this change?">
                 <button type="button" aria-pressed={Boolean(l.show)} disabled={off} onClick={() => { if (!l.show) setMyself(); }}>{l.full.draw ? "Add my drawing" : "Add this hole"}</button>
                 <button type="button" aria-pressed={!l.show} disabled={off} onClick={() => { if (l.show) findInstead(); }}>{l.full.draw ? "Recolour the thing" : "Take the thing off"}</button>
@@ -1443,7 +1485,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
               {bar && bar.state === "failed" && <button type="button" data-hover="bright" className="fxb-primary" onClick={() => { setBar({ ...bar, state: "saving" }); void keep(); }}>Try again</button>}
               </div>
           </div>
-          {!has && !removing && <div className="fxp-next">{ownLayer ? (controller()?.current.animationId ? "Then it goes on the other frames of this drawing. (On the AI's animation I can do more: go to its layer.)" : "Multi-Frame is made for animations the AI made: type what you want to see first, then change a frame here.") : "Draw something new (a hat on a head, a glove on a hand, a sign on a wall) or rub eyes into a head: it rides along on every frame. Paint along an arm or a leg to give it a new colour. Another thing: draw on it and press Recolour. Rub it out to take it away."}</div>}
+          {!has && !removing && !retimed && <div className="fxp-next">{ownLayer ? (controller()?.current.animationId ? "Then it goes on the other frames of this drawing. (On the AI's animation I can do more: go to its layer.)" : "Multi-Frame is made for animations the AI made: type what you want to see first, then change a frame here.") : "Draw something new (a hat on a head, a glove on a hand, a sign on a wall) or rub eyes into a head: it rides along on every frame. Paint along an arm or a leg to give it a new colour. Another thing: draw on it and press Recolour. Rub it out to take it away."}</div>}
           {!has && removing && <div className="fxp-next">{tinting ? "Then I give the whole thing that colour on every frame." : "Then I take it off every frame and blend it in."}<button type="button" className="fxp-quiet fxp-cancel" onClick={stopRemove}>Cancel</button></div>}
           {has && l && (() => {
             const live = liveRef.current && Boolean(range), n = sp[1] - sp[0] + 1;

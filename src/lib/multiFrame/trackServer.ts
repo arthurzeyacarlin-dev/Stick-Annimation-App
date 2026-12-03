@@ -13,6 +13,7 @@ import { twinRun, twinsOf } from "./twinTrack.ts";
 import { cleanOf } from "./bodyGuide.ts";
 import { goneStill } from "./goneStill.ts";
 import { headThing } from "./headPart.ts";
+import { manThing } from "./manPart.ts";
 import { betterFrame, seatsOf } from "./betterFrame.ts";
 import { atEdge, liftOff, middles, thingColours, type Place, type PlaceHere, type Whole } from "./movePlace.ts";
 import { bodyMasks, bodySet, bodyThing, type BodyThing } from "./bodyPart.ts";
@@ -264,6 +265,11 @@ export function trackOn(sharp: SharpLike, file: (i: number) => string, count: nu
     if (gone && gone.share >= 0.95) { const own2 = gone.masks.get(seed.own)!; const lost = new Set<number>(); for (let i = 0; i < count; i += 1) if (!gone.masks.has(i)) lost.add(i);
       let seats: Promise<Map<number, [number, number]> | null> | undefined;
       return { seats: () => (seats ??= seatsOf(read, count, seed.own, seedTest(seed)).catch(() => null)), under: gone.under, gone: gone.masks, way: "a still thing goes", masks: new Map(gone.masks), lost, unsure: new Set(), mid: midOf(own, own2), mk: makeupOf(own, segment(own), own2), still: Promise.resolve(gone.still), wait: async () => undefined, done: Promise.resolve(), live: (i: number) => gone.masks.get(i) ?? null }; }
+    // (Dec 3 night) he filled a whole figure
+    if (!seed.moved && !process.env.MF_NO_BODY) { const clean = cleanOf(file, count), mn = await firstThis(() => manThing(sharp as never, clean, count, seed.own, seedTest(seed), { x: seed.x, y: seed.y, w: seed.w, h: seed.h }, halfReader(sharp, clean, hw, hh), dirname(clean(0)), clean === file ? null : read, seed.gone === true)).catch((e) => { if (process.env.MF_DEBUG) console.log("man failed", e); return null; });
+      if (mn) { const M = mn.masks; if (seed.gone) for (const m of M.values()) m.man = true; const m0 = M.get(seed.own)!, out: Tracked = { gone: M, way: "man", ink: mn.dark, masks: new Map(M), lost: mn.lost, unsure: new Set(), mid: midOf(own, m0), mk: makeupOf(own, segment(own), m0), wait: async () => undefined, done: Promise.resolve(), live: (i: number) => M.get(i) ?? null };
+        Object.defineProperty(out, "still", { configurable: true, enumerable: true, get() { const p = (async () => { const pick: number[] = []; for (let k = 0; k < 9; k += 1) pick.push(Math.round((k * (count - 1)) / 8)); return stillBehind(await Promise.all([...new Set(pick)].map(async (i) => ({ pic: await readSeen(i), hm: M.get(i) ?? null })))); })(); Object.defineProperty(out, "still", { value: p, enumerable: true }); return p; } });
+        return out; } }
     if (!om) return trackOld(sharp, file, count, seed, readSeen);
     { const h = seed.moved ? null : await asHead(); if (h) return h; }
     // (Dec 2, "arms and legs") his stroke is on an arm, a leg or the body line of a figure: the body is read on every picture, and that part is it

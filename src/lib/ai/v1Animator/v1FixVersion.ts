@@ -143,6 +143,19 @@ export function linkCopy(from: string, to: string) {
   }
 }
 
+/** (Dec 3 night: a duplicated project took 13 times the disk of the original, 324 MB -> 4.2 GB) A PROJECT'S COPY: the painted pictures - never written in place by anyone - are shared with the
+ *  original (and among the copy's own versions); everything else is a file of its own. */
+export function projectCopy(from: string, to: string, shared = false) {
+  mkdirSync(to, { recursive: true });
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    const a = join(from, entry.name), b = join(to, entry.name);
+    if (entry.isSymbolicLink()) symlinkSync(readlinkSync(a), b);
+    else if (entry.isDirectory()) projectCopy(a, b, shared || entry.name === "layers" || entry.name.endsWith("-layers"));
+    else if (shared && entry.name.toLowerCase().endsWith(".png")) { try { linkSync(a, b); } catch { copyFileSync(a, b); } }
+    else copyFileSync(a, b);
+  }
+}
+
 type Raw = { data: Buffer | Uint8Array | Uint8ClampedArray; width: number; height: number };
 type Sharp = typeof import("sharp");
 const pngNames = (dir: string) => readdirSync(dir).filter((f) => f.toLowerCase().endsWith(".png")).sort();
@@ -930,7 +943,9 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
         const other = op.copyOf === undefined || op.copyOf === null ? input.sourceDirs?.[op.picture] : undefined;
         const target = join(part, mine[t].rel), source = other && existsSync(join(other, from[t].rel)) ? join(other, from[t].rel) : join(prevDir, from[t].rel), ino = statSync(source).ino;
         unlinkSync(target);   // (never written in place: the version before shares these bytes)
-        const twin = written.get(ino);
+        // (Dec 3 night: a DUPLICATED project kept the same picture as three files, so every change was worked out and stored three times) the same bytes, the same way round = the same answer
+        const size = statSync(source).size, flipped = mine[t].shape && mirror, like = mine.findIndex((m, j) => { if (j >= t || (m.shape && mirror) !== flipped) return false; const one1 = other && existsSync(join(other, from[j].rel)) ? join(other, from[j].rel) : join(prevDir, from[j].rel); return statSync(one1).size === size && readFileSync(one1).equals(readFileSync(source)); });
+        const twin = written.get(ino) ?? (like >= 0 ? join(part, mine[like].rel) : undefined);
         if (twin) { linkSync(twin, target); continue; }
         if (op.inkPart !== undefined && op.picture !== op.inkPart && (op.inkSeed || !op.recolor)) {
           // (Nov 30 12:30) the part he rubbed out, found on THIS picture along the figure's own lines - or this picture stays exactly as it was

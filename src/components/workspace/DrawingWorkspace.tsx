@@ -46,6 +46,7 @@ import { DrawingTimelineRow } from "./DrawingTimelineRow";
 import type { TimelineFrame, TimelineFrameCellType, TimelineFrameKind, TimelineLayer } from "./DrawingTimelineRow";
 import { DrawingTopBar } from "./DrawingTopBar";
 import { AiAnimatorDock, AiTopBarSlot, LANDED_EVENT, useAiLayout } from "./ai/aiDock";
+import { titleOnFrames, titleRun } from "./wordsOnFrames";
 import { BACKGROUND_LAYER_NAME, aiLayerForBackground, cutCopy, placeMask, stillBackground, subscribeAiLayerForBackground } from "@/src/lib/background/h3Background";
 import { aiProjectName, isUnnamedProject } from "./ai/aiProjectName";
 import {
@@ -7037,6 +7038,34 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
     resolveLocalDrawingHistoryContext,
   ]);
 
+  // (Dec 3 night, row 15) the words he typed on one frame are shown on frames from..to of this layer (0 = the first). A held picture is cut where the words start and end.
+  const showWordsOnFrames = useCallback((title: DrawingTextObject, from: number, to: number): boolean => {
+    const layerId = activeLayerIdRef.current, at = currentFrameIndexRef.current; if (isTimelinePlayingRef.current) return false;
+    saveCurrentFrameSnapshotRef.current?.(at, layerId, { debugCaller: "showWordsOnFrames", forceCapture: drawingCanvasRef.current?.hasPendingAuthoringChanges() ?? false });
+    if (drawingCanvasRef.current?.hasPendingAuthoringChanges()) return false;
+    const total = Math.max(1, ...layersRef.current.map((layer) => layer.timelineFrames.length)), a = Math.max(0, Math.min(from, total - 1)), b = Math.max(a, Math.min(to, total - 1));
+    const frames = ensureTimelineLength(getLayerById(layersRef.current, layerId)?.timelineFrames ?? [], b), newId = () => { const id = nextTimelineFrameIdRef.current; nextTimelineFrameIdRef.current += 1; return id; };
+    const cut = (f: number) => {
+      const frame = frames[f], owner = frame ? resolveStateStartIndex(frames, f) : -1; if (!frame || owner < 0 || owner === f || frame.cellType !== "hold") return;
+      const key = `${layerId}:${frame.stateId}`; if (symbolInstancesByCellRef.current[key]?.length || stickByCellRef.current[key]?.figures.length || stickByCellRef.current[key]?.structureGraph.joints.length) return;   // (a held symbol stays one piece)
+      const id = newId(), was = frame.stateId, first = frames[owner];
+      frames[f] = { ...createTimelineFrame(id, "keyframe", first.cellType === "blank-keyframe" ? "blank-keyframe" : "keyframe", id, { bitmap: resolveTimelineBitmap(frames, f), previewUrl: null }), textObjects: cloneWorkspaceTextObjects(first.textObjects), soundAttachment: frame.soundAttachment };
+      for (let k = f + 1; k < frames.length && frames[k].stateId === was && !isFrameStateStart(frames[k]); k += 1) frames[k] = { ...frames[k], stateId: id };
+    };
+    cut(a); cut(b + 1);
+    const words = frames.map((_, f) => resolveTimelineTextObjects(frames, f)), now = words[at]?.find((t) => t.id === title.id) ?? title, after = titleOnFrames(words, at, now, a, b); let changed = false;
+    for (let f = 0; f < frames.length; f += 1) {
+      if (after[f] === words[f]) continue; const frame = frames[f];
+      if (frame.cellType === "empty") { if (!after[f].length) continue; const id = newId(); frames[f] = { ...createTimelineFrame(id, "keyframe", "keyframe", id, { bitmap: null, previewUrl: null }), textObjects: cloneWorkspaceTextObjects(after[f]) }; changed = true; continue; }
+      if (resolveStateStartIndex(frames, f) !== f) continue;
+      const cellType = frame.cellType === "blank-keyframe" && after[f].length ? "keyframe" : frame.cellType;
+      frames[f] = { ...frame, kind: cellType === "tween" ? "tween" : "keyframe", cellType, isBlank: cellType === "blank-keyframe", textObjects: cloneWorkspaceTextObjects(after[f]) }; changed = true;
+    }
+    if (!changed) return true;
+    recordUndoSnapshot(); replaceLayerFrames(layerId, frames); timelineFramesRef.current = frames; commitCurrentHistoryState({ assumeChanged: true }); setSaveState("unsaved");
+    return true;
+  }, [commitCurrentHistoryState, ensureTimelineLength, recordUndoSnapshot, replaceLayerFrames]);
+
   const updateFrameSnapshot = useCallback((
     frameIndex: number,
     snapshot: TimelineFrameSnapshot | null,
@@ -9865,6 +9894,8 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
       const { timelineFrames: frames, keys: keyframes } = replaceLayer && place?.mode === "replace"
         ? { ...replacing, timelineFrames: spliceAnimatorFrames(ensureTimelineLength(replaceLayer.timelineFrames, place.frameIndex - 1), place.frameIndex, place.count, replacing.timelineFrames) }
         : leadIn(ownTimeline);
+      // (Dec 3 night, row 15) words he typed on the AI's layer stay on their frames when new pictures come there
+      if (replaceLayer) { const old = replaceLayer.timelineFrames; for (let f = 0; f < frames.length; f += 1) { const words = f < old.length ? resolveTimelineTextObjects(old, f) : []; if (words.length && !frames[f].textObjects.length && isFrameStateStart(frames[f]) && frames[f].cellType !== "empty") frames[f] = { ...frames[f], textObjects: cloneWorkspaceTextObjects(words) }; } }
       const layerId = replaceLayer ? replaceLayer.id : `layer-${nextLayerNumberRef.current}`;
       if (!replaceLayer) nextLayerNumberRef.current += 1;
       const backgroundTimeline = backgroundRaster ? leadIn(toTimelineFrames(backgroundRaster)) : null;
@@ -10440,6 +10471,12 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
     requireManualEditorCommand("drawing.text.commit/v1", "DrawingWorkspace.handleTextObjectsChange");
     return updateFrameTextObjects(currentFrameIndexRef.current, nextTextObjects, activeLayerIdRef.current);
   }, [updateFrameTextObjects]);
+
+  const wordsOnFrames = useMemo(() => ({
+    frame: currentFrameIndex, fps: timelineFps, total: Math.max(1, ...layers.map((layer) => layer.timelineFrames.length)),
+    runOf: (title: DrawingTextObject): [number, number] => titleRun(timelineFramesRef.current.map((_, f) => resolveTimelineTextObjects(timelineFramesRef.current, f)), currentFrameIndexRef.current, title),
+    show: showWordsOnFrames,
+  }), [currentFrameIndex, layers, showWordsOnFrames, timelineFps]);
 
   const workspaceAiContext = useMemo<DrawingAiWorkspaceContext>(() => {
     const activeLayerForContext = activeLayer;
@@ -11373,6 +11410,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
             setSaveState("unsaved");
           }}
           onTextObjectsChange={handleTextObjectsChange}
+          wordsOnFrames={wordsOnFrames}
           onRightPanelWidthChange={setRightPanelWidth}
           onAuthoringSurfaceViewportChange={handleAuthoringSurfaceViewportChange}
           unifiedSymbolDefinitions={unifiedCatalogs.symbols}

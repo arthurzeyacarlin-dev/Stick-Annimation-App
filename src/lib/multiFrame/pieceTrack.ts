@@ -13,7 +13,7 @@ export type Pic = { width: number; height: number; data: ArrayLike<number> };
 /** a frame at half size, as it looks on the white page (3 values a pixel) */
 export type Half = { w: number; h: number; rgb: Uint8Array };
 /** the thing on one frame: its half-size pixels inside a box */
-export type HalfMask = { x0: number; y0: number; w: number; h: number; m: Uint8Array; count: number; /** (Dec 2, the brain) the mask already holds the thing's own soft edge: take off only a hair round it */ tight?: boolean; /** (Dec 3, goneStill.ts) the whole place is put back to how it looks without the thing: every pixel of it, nothing looked for */ all?: boolean; /** (Dec 2, lines) the OTHER lines' own ink right round it - never touched by its change */ keep?: { x0: number; y0: number; w: number; h: number; m: Uint8Array }; /** (lines) where another line goes straight through it: [ax, ay, bx, by, half-width], half-size */ lines?: number[][] };
+export type HalfMask = { x0: number; y0: number; w: number; h: number; m: Uint8Array; count: number; /** (Dec 2, the brain) the mask already holds the thing's own soft edge: take off only a hair round it */ tight?: boolean; /** (Dec 3, goneStill.ts) the whole place is put back to how it looks without the thing: every pixel of it, nothing looked for */ all?: boolean; /** (Dec 3 night, manPart.ts) a whole figure that goes */ man?: boolean; /** (Dec 2, lines) the OTHER lines' own ink right round it - never touched by its change */ keep?: { x0: number; y0: number; w: number; h: number; m: Uint8Array }; /** (lines) where another line goes straight through it: [ax, ay, bx, by, half-width], half-size */ lines?: number[][] };
 
 export function toHalf(pic: Pic): Half {
   const W = pic.width, H = pic.height, w = W >> 1, h = H >> 1, d = pic.data, rgb = new Uint8Array(w * h * 3);
@@ -580,8 +580,8 @@ export function stillBehind(all: readonly { pic: Pic; hm: HalfMask | null }[], m
 /** (Dec 3, Arthur's trampoline leg) WHAT RUNS BEHIND IT IS JOINED UP: the ground line, the edge of a shadow. From every pixel of the hole rays go out
  *  both ways in 120 directions; where the two ends look the same, that is what is behind it. A line of the thing's own colour only counts when it runs on
  *  (a bit of the thing left at its edge does not). A LINE that goes in on one side and out on the other comes before the flat place on both sides of it. Where no two ends agree, and in the middle of a big thing, the smooth fill stays. */
-function joinAcross(pic: { width: number; height: number; data: Uint8ClampedArray | Uint8Array }, smooth: Uint8ClampedArray, b: { x0: number; y0: number; w: number; h: number }, isBack: (i: number) => boolean, someone?: (i: number) => boolean, ends?: readonly number[]): void {
-  const W = pic.width, H = pic.height, d = pic.data, FAR = someone ? 260 : 140, RUN = 14, DIRS = 120, hole = new Uint8Array(b.w * b.h); let n = 0;
+function joinAcross(pic: { width: number; height: number; data: Uint8ClampedArray | Uint8Array }, smooth: Uint8ClampedArray, b: { x0: number; y0: number; w: number; h: number }, isBack: (i: number) => boolean, someone?: (i: number) => boolean, ends?: readonly number[], far0 = 140): void {
+  const W = pic.width, H = pic.height, d = pic.data, FAR = someone ? 260 : far0, RUN = 14, DIRS = 120, hole = new Uint8Array(b.w * b.h); let n = 0;
   for (let q = 0; q < hole.length; q += 1) if (smooth[q * 5 + 4]) { hole[q] = 1; n += 1; } if (!n) return;
   const at = (i: number, c: number) => (d[i + c] * d[i + 3]) / 255 + 255 - d[i + 3], inHole = (X: number, Y: number) => { const x = X - b.x0, y = Y - b.y0; return x >= 0 && y >= 0 && x < b.w && y < b.h && hole[y * b.w + x] === 1; };
   const apart = (i: number, j: number) => Math.abs(at(i, 0) - at(j, 0)) + Math.abs(at(i, 1) - at(j, 1)) + Math.abs(at(i, 2) - at(j, 2));
@@ -625,6 +625,44 @@ function joinSomeone(pic: { width: number; height: number; data: Uint8ClampedArr
   for (let y = 0; y < vh; y += 1) for (let x = 0; x < uw; x += 1) { const q = (y * uw + x) * 5; if (!fill[q + 4] || fill[q + 3] <= 1) continue; const i = ((v0 + y) * W + u0 + x) * 4; for (let c = 0; c < 4; c += 1) d[i + c] = fill[q + c]; }
 }
 
+/** (Dec 3 night, row 7d: "take a whole person out") his own ink is taken off as lines and closed from what lies round it; where the place behind him was SEEN on other pictures, and this picture is
+ *  that place (the camera did not move), that comes back instead - a floor, a wall, the mat he stood on */
+function manGoes(pic: { width: number; height: number; data: Uint8ClampedArray | Uint8Array }, hm: HalfMask, flip: boolean, still: Still | null): number {
+  const T0 = performance.now(), ms: number[] = [], tick = () => ms.push(Math.round(performance.now() - T0));
+  const W = pic.width, H = pic.height, d = pic.data, R = 2, w = hm.w + 2 * R + 12, h = hm.h + 2 * R + 12, x0 = hm.x0 - R - 6, y0 = hm.y0 - R - 6, near = new Uint8Array(w * h);
+  const grow = (r: number, v: number) => { for (let y = 0; y < hm.h; y += 1) for (let x = 0; x < hm.w; x += 1) if (hm.m[y * hm.w + x]) for (let b = -r; b <= r; b += 1) for (let a = -r; a <= r; a += 1) { const q = (y + R + 6 + b) * w + x + R + 6 + a; if (!near[q]) near[q] = v; } }; grow(R, 1); grow(R + 4, 2);
+  let same = 0, all = 0; const fits = still !== null && still.width === W && still.height === H, look = (p: Uint8ClampedArray | Uint8Array, i: number, c: number) => (p[i + c] * p[i + 3]) / 255 + 255 - p[i + 3];
+  // (the same place? told all over the picture, away from him: what is drawn there lies on the same spot)
+  if (fits) for (let Y = 4; Y < H; Y += 5) for (let LX = 4; LX < W; LX += 5) { const k = Y * W + LX; if (!still.ok[k]) continue; const u = (LX >> 1) - x0, v = (Y >> 1) - y0; if (u >= 0 && v >= 0 && u < w && v < h && near[v * w + u]) continue; const i = 4 * (Y * W + (flip ? W - 1 - LX : LX)); let e = 0, pale = 0; for (let c = 0; c < 3; c += 1) { const p = look(d, i, c), q = look(still.data, 4 * k, c); e += Math.abs(p - q); pale += Math.min(p, q); } if (pale > 705) continue; all += 1; if (e < 70) same += 1; }
+  const was = new Uint8ClampedArray(4 * 4 * w * h); for (let y = 0; y < 2 * h; y += 1) for (let x = 0; x < 2 * w; x += 1) { const LX = 2 * x0 + x, Y = 2 * y0 + y; if (LX < 0 || Y < 0 || LX >= W || Y >= H) continue; const i = 4 * (Y * W + (flip ? W - 1 - LX : LX)), q = 4 * (2 * y * w + x); for (let c = 0; c < 4; c += 1) was[q + c] = d[i + c]; }
+  // (his colour: the middle one of his ink)
+  const ink: number[][] = []; for (let y = 0; y < hm.h; y += 3) for (let x = 0; x < hm.w; x += 3) if (hm.m[y * hm.w + x]) { const q = 4 * (2 * (2 * (y + R + 6)) * w + 2 * (x + R + 6)); ink.push([0, 1, 2].map((c) => look(was, q, c))); } const his = ink.length ? [0, 1, 2].map((c) => ink.map((v) => v[c]).sort((p, q) => p - q)[ink.length >> 1]) : [0, 0, 0];
+  tick(); const n = paintInk(pic as never, hm, null, flip, 0, null), w2 = 2 * w, h2 = 2 * h, place = (q: number): number => { const LX = 2 * x0 + (q % w2), Y = 2 * y0 + ((q / w2) | 0); return LX < 0 || Y < 0 || LX >= W || Y >= H ? -1 : 4 * (Y * W + (flip ? W - 1 - LX : LX)); };
+  // (what is not him stays: more than 5 pixels from his ink, or a colour that is no mix of him and the place - the ball in his hands, a shadow on the floor)
+  tick(); const core = new Uint8Array(w2 * h2); for (let y = 0; y < hm.h; y += 1) for (let x = 0; x < hm.w; x += 1) if (hm.m[y * hm.w + x]) { const X = 2 * (x + R + 6), Y = 2 * (y + R + 6); for (let b = -5; b <= 6; b += 1) for (let a = -5; a <= 6; a += 1) core[(Y + b) * w2 + X + a] = Math.max(core[(Y + b) * w2 + X + a], a >= 0 && b >= 0 && a < 2 && b < 2 ? 2 : 1); }
+  const back = new Uint8Array(w2 * h2); for (let q = 0; q < back.length; q += 1) { const i = place(q); if (i < 0) continue; let same1 = true; for (let c = 0; c < 4; c += 1) if (d[i + c] !== was[4 * q + c]) same1 = false; if (same1) continue;
+    let dot = 0, len = 1e-6; for (let c = 0; c < 3; c += 1) { const p = look(d, i, c); dot += (look(was, 4 * q, c) - p) * (his[c] - p); len += (his[c] - p) ** 2; } const t = Math.max(0, Math.min(1, dot / len)); let off = 0; for (let c = 0; c < 3; c += 1) { const p = look(d, i, c); off += Math.abs(look(was, 4 * q, c) - (p + (his[c] - p) * t)); }
+    if (!core[q] || off > 90) back[q] = off > 90 && core[q] ? 2 : 1; }
+  // (a few odd pixels at the edge of his line - left from an older colour - are no ball)
+  { const seen = new Uint8Array(back.length); for (let q0 = 0; q0 < back.length; q0 += 1) { if (back[q0] !== 2 || seen[q0]) continue; const all1 = [q0]; seen[q0] = 1; for (let k = 0; k < all1.length; k += 1) { const q = all1[k], x = q % w2; for (const z of [x ? q - 1 : -1, x < w2 - 1 ? q + 1 : -1, q - w2, q + w2]) if (z >= 0 && z < back.length && back[z] === 2 && !seen[z]) { seen[z] = 1; all1.push(z); } } if (all1.length < 150) for (const q of all1) back[q] = 0; } }
+  for (let q = 0; q < back.length; q += 1) { if (!back[q]) continue; const i = place(q); for (let c = 0; c < 4; c += 1) d[i + c] = was[4 * q + c]; }
+  // (the ground's line, a shadow, the ball: what runs behind him is joined up from both sides, the same way as when he rubs out a thing)
+  // (only near something drawn that is not him: on empty paper there is nothing to join, and it took 2 minutes for a clip)
+  const G = 16, gw = Math.ceil(w2 / G), gh = Math.ceil(h2 / G), other = new Uint8Array(gw * gh); for (let q = 0; q < core.length; q += 1) { if (core[q] && !back[q]) continue; const i = place(q); if (i >= 0 && look(d, i, 0) + look(d, i, 1) + look(d, i, 2) < 725) other[(((q / w2) | 0) / G | 0) * gw + ((q % w2) / G | 0)] = 1; }
+  const close = new Uint8Array(gw * gh); for (let y = 0; y < gh; y += 1) for (let x = 0; x < gw; x += 1) if (other[y * gw + x]) for (let b = -5; b <= 5; b += 1) for (let a = -5; a <= 5; a += 1) if (x + a >= 0 && y + b >= 0 && x + a < gw && y + b < gh) close[(y + b) * gw + x + a] = 1;
+  const joins = (q: number) => core[q] > 0 && !back[q] && close[(((q / w2) | 0) / G | 0) * gw + ((q % w2) / G | 0)] === 1 && place(q) >= 0;
+  tick(); { let X0 = W, Y0 = H, X1 = -1, Y1 = -1; const real = (q: number) => place(q) >> 2; for (let q = 0; q < core.length; q += 1) if (joins(q)) { const X = real(q) % W, Y = (real(q) / W) | 0; X0 = Math.min(X0, X); X1 = Math.max(X1, X); Y0 = Math.min(Y0, Y); Y1 = Math.max(Y1, Y); }
+    if (X1 > X0 && Y1 > Y0) { const bw = X1 - X0 + 1, bh = Y1 - Y0 + 1, smooth = new Uint8ClampedArray(bw * bh * 5); for (let q = 0; q < core.length; q += 1) if (joins(q)) { const i = place(q), z = 5 * ((((i >> 2) / W) | 0) - Y0) * bw + 5 * (((i >> 2) % W) - X0); for (let c = 0; c < 4; c += 1) smooth[z + c] = d[i + c]; smooth[z + 4] = 1; }
+      joinAcross(pic, smooth, { x0: X0, y0: Y0, w: bw, h: bh }, (i) => Math.abs(look(d, i, 0) - his[0]) + Math.abs(look(d, i, 1) - his[1]) + Math.abs(look(d, i, 2) - his[2]) > 150, undefined, undefined, 220);
+      for (let y = 0; y < bh; y += 1) for (let x = 0; x < bw; x += 1) { const z = 5 * (y * bw + x); if (!smooth[z + 4]) continue; const i = 4 * ((Y0 + y) * W + X0 + x); for (let c = 0; c < 4; c += 1) d[i + c] = smooth[z + c]; } } }
+  if (process.env.MF_DEBUG) tick(), console.log("man goes:", ms.join(), { fits, same, all }); if (!fits || (all > 60 && same < 0.9 * all)) return n;
+  for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) { if (near[y * w + x] !== 1) continue; for (let v = 0; v < 2; v += 1) for (let u = 0; u < 2; u += 1) { const LX = 2 * (x0 + x) + u, Y = 2 * (y0 + y) + v; if (LX < 0 || Y < 0 || LX >= W || Y >= H) continue; const k = Y * W + LX, i = 4 * (Y * W + (flip ? W - 1 - LX : LX)); if (!still.ok[k]) continue;
+    // (only what was HIS here, or the soft edge between him and the place: never the ball in his hands)
+    const q = 4 * (2 * (2 * y + v) * w + 2 * x + u); let dot = 0, len = 1e-6; const g = [0, 0, 0]; for (let c = 0; c < 3; c += 1) { const p = look(still.data, 4 * k, c); g[c] = p; dot += (look(was, q, c) - p) * (his[c] - p); len += (his[c] - p) ** 2; } const t = Math.max(0, Math.min(1, dot / len)); let off = 0; for (let c = 0; c < 3; c += 1) off += Math.abs(look(was, q, c) - (g[c] + (his[c] - g[c]) * t)); if (off > 75) continue;
+    for (let c = 0; c < 4; c += 1) d[i + c] = still.data[4 * k + c]; } }
+  return Math.max(n, hm.count);
+}
+
 export type Still = { data: Uint8ClampedArray; ok: Uint8Array; width: number; height: number };
 /** Is it a black or grey LINE (an arm), coloured as a line - or an area? (Dec 3, Arthur's claw joint: a grey disc, 24 pixels wide, was taken for a grey
  *  line because of its colour; the line painter found no line in it on some frames and it stayed grey.) */
@@ -646,6 +684,7 @@ export function applyTracked(pic: { width: number; height: number; data: Uint8Cl
   if (hm.all && !edit.to && !edit.fade && !edit.grow && still && still.width === W && still.height === H) { let n = 0;
     for (let y = 0; y < hm.h * 2; y += 1) for (let x = 0; x < hm.w * 2; x += 1) { if (!hm.m[(y >> 1) * hm.w + (x >> 1)]) continue; const LX = hm.x0 * 2 + x, Y = hm.y0 * 2 + y; if (LX >= W || Y >= H) continue; const k = Y * W + LX, i = 4 * (Y * W + (flip ? W - 1 - LX : LX)); if (!still.ok[k]) continue; for (let c = 0; c < 4; c += 1) d[i + c] = still.data[4 * k + c]; n += 1; }
     joinSomeone(pic, hm, flip, still); return n; }
+  if (hm.man && !edit.to && !edit.fade && !edit.grow) return manGoes(pic, hm, flip, still);
   const f = fullMask(pic, hm, flip);
   if (f.count < 12) return 0;
   if (edit.grow) return growShape(pic, withOutline(pic, f), edit.grow[0], edit.grow[1], edit.grow[2]);

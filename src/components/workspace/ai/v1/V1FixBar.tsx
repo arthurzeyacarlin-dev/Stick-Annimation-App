@@ -192,7 +192,9 @@ const lostRuns = (unseen: readonly number[], l: Last, sp: readonly number[], gon
   return out;
 };
 /** how long the first search of a clip can take (measured in the app: 195 frames 15 s, 411 frames 31 s); every later one is quicker */
-const firstWait = (frames: number) => (frames < 40 ? "" : ` The first time on a clip can take about ${5 * Math.max(1, Math.round((frames * 0.077) / 5))} seconds.`);
+/** (Dec 3 night) a clip painted all over (a cave, a beach) is slower to read and to write: about a minute, not 15 seconds. Told from his own frame's picture */
+const heavyClip = { now: false }, paintedAll = (pic: { width: number; height: number; data: ArrayLike<number> }) => { let on = 0, n = 0; for (let i = 3; i < pic.data.length; i += 4 * 997) { n += 1; if (pic.data[i] > 200) on += 1; } return n > 0 && on / n > 0.5; };
+const firstWait = (frames: number) => (frames < 40 ? "" : ` The first time on a clip can take about ${5 * Math.max(1, Math.round((frames * (heavyClip.now ? 0.29 : 0.077)) / 5))} seconds.`);
 /** the frames it is on, in words: "frames 28-30", "frame 12, frames 40-44" */
 const framesWords = (sp: readonly number[], unseen: readonly number[], own: number): string => {
   const no = new Set(unseen), runs: string[] = []; let s0 = -1;
@@ -540,6 +542,33 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
     return () => window.clearInterval(t);
   }, [mode, controller]);
 
+  // (Dec 3 night, row 23c: "the canvas shows an older version than the AI side has") ONE LOOK AFTER OPENING: a few frames of the canvas are laid on the AI's current version. Where
+  // they differ, and the very same frames ARE another version of this animation - every one of them - the project was left before its last Undo or change was saved: the current
+  // version is put on the canvas. Anything else (his own drawing on some frames) is never touched.
+  const openLook = useRef(0);
+  useEffect(() => {
+    if (readOnly || openLook.current > 60) return;
+    const t = window.setInterval(() => void (async () => {
+      const c = controller(), b = bridge(), info = b.info(), layer = aiLayerId(); if (openLook.current > 60) { window.clearInterval(t); return; } openLook.current += 1;
+      if (!c || !info || !layer || info.layerId !== layer || !c.canFix() || b.isPlaying?.() || downRef.current) return;
+      openLook.current = 99; window.clearInterval(t); if (acted.current.frames.size) return;   // (he is already at work: never under his hands)
+      const cur = c.current.snapshot?.current ?? 0, got = await pictures(), pics = got?.pictures; if (!got || !pics) return; const total = pics.pictures.length, placed = got.frames, timing: FixTiming = { pictures: total, madeFps: pics.fps, shownFps: c.current.snapshot?.fps || info.fps || pics.fps, speed: c.current.snapshot?.speed || 1 }, count = placed ? placed.length : fixFrameCount(timing), [W, H] = pics.stage;
+      if (firstMovedFrame(info.states, count, (f) => (placed ? placed[f] === placed[f - 1] : fixPictureOfFrame(f, timing) === fixPictureOfFrame(f - 1, timing)))) return;   // (he changed the timing)
+      const spots = [...new Set(Array.from({ length: 8 }, (_, k) => Math.round(((k + 0.5) * (count - 1)) / 8)))], of = (f: number) => (placed ? placed[f] : fixPictureOfFrame(f, timing)), far = (pic: ImageData, f: number) => { const ink = b.frameInk(f) as PageInk | null; return exampleDiff(pic as FixPicture, ink).changed > 60; };
+      const off: number[] = []; for (const f of spots) { const pic = await whole(pics, of(f)); if (pic && far(pic, f)) off.push(f); } if (off.length < 2) return;
+      const all = c.current.snapshot?.versions ?? [], mine = all.find((v) => v.n === cur), near = all.filter((v) => v.status === "done" && v.n !== cur).sort((x, y) => Math.abs(x.n - cur) - Math.abs(y.n - cur) || y.n - x.n).slice(0, 4), cv = document.createElement("canvas"); cv.width = W; cv.height = H; const ctx = cv.getContext("2d", { willReadFrequently: true }); if (!mine || !ctx) return;
+      for (const v of near) { let same = 0; for (const f of [...off, ...spots.filter((s) => !off.includes(s))]) { const one = await c.pictureOf(v.n, of(f)); if (!one || one.total !== total || !one.picture) break; const img = new Image(); img.src = one.picture; try { await img.decode(); } catch { break; } ctx.clearRect(0, 0, W, H); ctx.drawImage(img, 0, 0, W, H); if (far(ctx.getImageData(0, 0, W, H), f)) break; same += 1; }
+        if (same < spots.length) continue;
+        // (pictures are only put on the canvas when EVERY frame is that version: a frame he drew on himself is never lost)
+        const side = c.canvasIsRight(v.n) ? "the AI's side goes along" : "the canvas goes along"; let all1 = true;
+        if (side === "the canvas goes along") for (let f = 0; f < count && all1; f += 1) { if (spots.includes(f)) continue; const one = await c.pictureOf(v.n, of(f)), img = new Image(); if (!one?.picture) { all1 = false; break; } img.src = one.picture; try { await img.decode(); } catch { all1 = false; break; } ctx.clearRect(0, 0, W, H); ctx.drawImage(img, 0, 0, W, H); if (far(ctx.getImageData(0, 0, W, H), f) || acted.current.frames.size || downRef.current || b.isPlaying?.()) all1 = false; }
+        if (!all1) return;
+        if (acted.current.frames.size || downRef.current || c.current.snapshot?.current !== cur || !c.canFix()) return;
+        await c.bringTogether(v.n); const said = ["the canvas held another version", { canvas: v.n, current: cur, side, now: c.current.snapshot?.current }], w = window as Window & { __fixLog?: unknown[] }; console.debug("[fix]", ...said); (w.__fixLog = w.__fixLog ?? []).push(said); kept.current = null; verRef.current = c.current.snapshot?.current ?? verRef.current; return; }
+    })().catch(() => undefined), 1500);
+    return () => window.clearInterval(t);
+  }, [readOnly, controller, bridge, aiLayerId, pictures, whole]);
+
   // ---- keep the waiting fixes in the AI's version (quiet: nothing on the canvas moves; one request at a time)
   const keep = useCallback(async (): Promise<boolean> => {
     if (keeping.current) return false;
@@ -678,6 +707,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       // (seenAs, made when it is asked for). The raw pictures themselves are compared as they are: turning them into "seen"
       // ones first made faint dust flip between "there" and "not there", and a frame nobody touched "changed".
       const raw = rawInk as FixPicture;
+      heavyClip.now = paintedAll(rawInk);
       // (Dec 2) the pictures may have taken a moment to come: is he drawing again by now? Reading the frame now would cut his stroke off
       if (downRef.current) { window.setTimeout(() => void look(), 400); return; }
       const now = b.frameInk(frame) as PageInk | null;
@@ -947,7 +977,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
     // change that is not understood yet waits for him to show it on another frame.)
     if (!l.smart && unseen.length && unseen.length >= span[1] - span[0] + (l.frame >= span[0] && l.frame <= span[1] ? 0 : 1)) { say("I can't see it on the other frames yet. Go to a frame and drag the blue box onto it, or tick \"It doesn't move\"."); return; }
     setRange(null); setMoves({}); setBar(null);
-    { const n = span[1] - span[0] + 1 - unseen.length; setBusy(`Working on ${n} ${n === 1 ? "frame" : "frames"}… about ${Math.max(2, Math.round(n * 0.08))} seconds`); }
+    { const n = span[1] - span[0] + 1 - unseen.length; setBusy(`Working on ${n} ${n === 1 ? "frame" : "frames"}… about ${Math.max(2, Math.round(n * (heavyClip.now ? 0.35 : 0.08)))} seconds`); }
     // (Dec 3, the crystal in the mine) A PIECE STILL HELD BY THE LASSO is put down first, the app's own way: one frame over and back. Held while the new pictures came,
     // his frame's picture landed on frame 1.
     if (liftRef.current && bridge().info()?.frameIndex === l.frame) { bridge().goToFrame(l.frame > 0 ? l.frame - 1 : 1); await new Promise((r) => setTimeout(r, 80)); }

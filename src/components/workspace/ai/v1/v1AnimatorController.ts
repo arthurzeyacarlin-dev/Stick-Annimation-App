@@ -922,6 +922,23 @@ export class V1AnimatorController {
     };
     return { version: n, pictures: { fps, stage: Array.isArray(stage) && stage.length === 2 ? [Number(stage[0]) || 1920, Number(stage[1]) || 1080] : [1920, 1080], pictures, load } };
   }
+  /** (Dec 3 night, row 23c) one picture of any finished version, and how many it has (at = -1: only that) */
+  async pictureOf(n: number, at: number): Promise<{ total: number; picture: string | null } | null> {
+    if (this.disposed || !this.state.animationId || versionByN(this.state.snapshot, n)?.status !== "done") return null;
+    try { const { ok, body } = await this.call("GET", undefined, { projectId: this.deps.projectId, animationId: this.state.animationId, of: String(n), picture: String(at) }), one = ok && isObject(body) && isObject(body.one) ? body.one : null; return one ? { total: Number(one.total) || 0, picture: typeof one.picture === "string" ? one.picture : null } : null; } catch { return null; }
+  }
+  /** the canvas was SEEN to hold another version of this animation (an Undo, then the page was left before it was saved): the current one is put there */
+  /** (an OLDER version, on a project saved AFTER the newer one was made: he took the change back and saved - what he saw last counts: the AI's side goes back to it, Redo is still
+   *  there, and the canvas is not touched. Else the current version goes on the canvas) */
+  canvasIsRight(held: number): boolean {
+    const cur = this.state.snapshot?.current ?? 0, saved = this.deps.savedAt?.() ?? null, made = Date.parse(versionByN(this.state.snapshot, cur)?.finishedAt ?? "");
+    return held < cur && saved !== null && Number.isFinite(made) && saved > made + 1000;
+  }
+  async bringTogether(held: number): Promise<void> {
+    if (!this.canFix()) return;
+    if (!this.canvasIsRight(held)) { await this.putOnCanvas(this.state.snapshot!.current, "fps"); return; }
+    for (let k = 0; k < 12 && (this.state.snapshot?.current ?? 0) > held; k += 1) { const n = this.state.snapshot!.current; await this.step("undo", true); if (this.state.snapshot?.current === n) break; }
+  }
   /** (Arthur + dad, Nov 28: the human manual editor) Keep his own fixes (v1FixVersion.ts V1FixOp[]) in the AI's version, so the AI goes
    *  on from them. quiet = his strokes are already on the canvas: nothing is re-placed and nothing looks busy, the AI just knows the
    *  frames now. Not quiet (the same fix put on more frames): the pictures come back and are put on the canvas, like an Undo / Redo.

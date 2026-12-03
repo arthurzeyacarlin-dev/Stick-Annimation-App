@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, statfsSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, statfsSync } from "node:fs";
 import { join } from "node:path";
 import { AI_ACTION_CREDITS, FREE_PLAN_CHANGES, gatePictureEstimate } from "../../account/plans.ts";
 import { changedStepRange, handFixPlace, type V1HandFix } from "./v1HandFix.ts";
-import { followFixOps, headPlaces, makeFixVersion, readV1FixOps, readPicturesAhead } from "./v1FixVersion.ts";
+import { followFixOps, headPlaces, makeFixVersion, projectCopy, readV1FixOps, readPicturesAhead } from "./v1FixVersion.ts";
 import { priceOf, storyLeftAfter, type V1Price } from "./v1Price.ts";
 import type { EngineBlockResult } from "../engineBlocks/engineBlocksContract.ts";
 import type {
@@ -878,7 +878,7 @@ export function createV1Animator(deps: V1CoreDeps) {
     const from = projectDir(config, fromProjectId), to = projectDir(config, projectId);
     if (existsSync(to) || !existsSync(from)) return;
     try {
-      cpSync(from, to, { recursive: true });
+      projectCopy(from, to);   // (Dec 3: the painted pictures are shared, not stored again: v1FixVersion.ts)
       const swap = (file: string, pairs: [string, string][]) => writeFileSync(file, pairs.reduce((text, [was, is]) => text.split(was).join(is), readFileSync(file, "utf8")));
       for (const name of readdirSync(to)) {   // (each animation gets its own id in the copy, so the parent and the copy never share one)
         if (!existsSync(join(to, name, "animation.json"))) continue;

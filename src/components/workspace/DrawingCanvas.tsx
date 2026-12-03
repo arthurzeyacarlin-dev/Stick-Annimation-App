@@ -7,7 +7,7 @@ import { attachBitmapPaintCoverage, compositeRasterSelectionV1, cropPaintCoverag
 import { authorizeDestructiveCommand } from "@/src/lib/animation/editorCommands/destructiveRegistry";
 import { requireManualEditorCommand } from "@/src/lib/animation/editorCommands/manualCapabilityRegistry";
 import { assetImportErrorMessage, prepareStaticAssetBatchV2 } from "@/src/lib/animation/editorCommands/staticAssetImport";
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
 import { DrawingRightPanel } from "./DrawingRightPanel";
 import {
@@ -568,6 +568,7 @@ type DrawingCanvasProps = {
   onShapeTypeChange: (shapeType: DrawingShapeType) => void;
   onBackgroundColorChange: (color: string) => void;
   onTextObjectsChange?: (nextTextObjects: DrawingTextObject[]) => boolean;
+  wordsOnFrames?: WordsOnFrames;
   onRightPanelWidthChange?: (width: number) => void;
   onAuthoringSurfaceViewportChange?: () => void;
   workspaceContext?: DrawingAiWorkspaceContext | null;
@@ -1644,6 +1645,43 @@ type RotationValueFieldProps = {
   onCommit: (rotation: number) => void;
 };
 
+/** (Dec 3 night, found in Chrome) TYPING LOST LETTERS on a clip of 195 frames: the box showed what the timeline had, and the timeline came after the next key. What he types
+ *  stays in the box at once; the whole of it goes onto the frame a moment after the last key (or when he leaves the box). */
+const WordsField = ({ value, onWords, rows, style }: { value: string; onWords: (text: string) => boolean; rows: number; style: CSSProperties }) => {
+  const [draft, setDraft] = useState<string | null>(null), waiting = useRef<{ text: string; timer: number } | null>(null), put = useRef(onWords);
+  useEffect(() => { put.current = onWords; });
+  const send = useCallback(() => { const w = waiting.current; if (!w) return; window.clearTimeout(w.timer); if (put.current(w.text) === false) { w.timer = window.setTimeout(send, 250); return; } waiting.current = null; }, []);
+  useEffect(() => { if (draft !== null && draft === value && !waiting.current) setDraft(null); }, [draft, value]);
+  useEffect(() => () => { if (waiting.current) window.clearTimeout(waiting.current.timer); }, []);   // (leaving the box has put them already)
+  return <textarea value={draft ?? value} rows={rows} style={style} onBlur={send}
+    onChange={(e) => { const text = e.target.value; setDraft(text); if (waiting.current) window.clearTimeout(waiting.current.timer); waiting.current = { text, timer: window.setTimeout(send, 250) }; }} />;
+};
+
+/** (Dec 3 night, row 15) words typed on one frame, shown on many: from frame .. to frame .. */
+type WordsOnFrames = { frame: number; fps: number; total: number; runOf: (title: DrawingTextObject) => [number, number]; show: (title: DrawingTextObject, from: number, to: number) => boolean };
+const WordsOnFramesField = ({ title, words }: { title: DrawingTextObject; words: WordsOnFrames }) => {
+  const run = useMemo(() => words.runOf(title), [words, title]), many = run[1] > run[0];
+  const first: [number, number] = many ? [run[0] + 1, run[1] + 1] : [words.frame + 1, Math.min(words.total, words.frame + 3 * Math.max(1, Math.round(words.fps)))], key = `${title.id}|${first.join()}`;
+  const [set, setSet] = useState<{ key: string; from: string; to: string } | null>(null), [said, setSaid] = useState(""), now = set?.key === key ? set : { key, from: String(first[0]), to: String(first[1]) };
+  const from = Math.round(Number(now.from)), to = Math.round(Number(now.to)), ok = from >= 1 && to >= from && to <= words.total, box = { width: 64, padding: "6px 8px", borderRadius: 8, border: "1px solid var(--da-line, #2c2c32)", background: "var(--da-page, #111113)", color: "var(--da-text, #f5f5f6)", fontSize: 12 } as const;
+  return (
+    <div data-words-on-frames="true" style={{ display: "flex", flexDirection: "column", gap: 8, color: "var(--da-muted, #a3a3ab)", fontSize: 12, border: "1px solid var(--da-line, #2c2c32)", borderRadius: 8, padding: 10 }}>
+      <div>{many ? `These words are on frames ${run[0] + 1} to ${run[1] + 1}.` : "These words are only on this frame."}</div>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        Frames
+        <input aria-label="Words from frame" type="number" min={1} max={words.total} value={now.from} style={box} onChange={(e) => { setSaid(""); setSet({ ...now, from: e.target.value }); }} />
+        to
+        <input aria-label="Words to frame" type="number" min={1} max={words.total} value={now.to} style={box} onChange={(e) => { setSaid(""); setSet({ ...now, to: e.target.value }); }} />
+      </div>
+      <button type="button" data-hover-group="true" data-hover="outline" disabled={!ok || !title.text.trim()} onClick={() => setSaid(words.show(title, from - 1, to - 1) ? `They are on frames ${from} to ${to} now.` : "Not now. Please try again in a moment.")}
+        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid var(--da-border, #2c2c32)", background: "var(--da-accent, #0066ff)", color: "#ffffff", fontSize: 12, fontWeight: 600, cursor: ok ? "pointer" : "default", opacity: ok && title.text.trim() ? 1 : 0.5 }}>
+        {ok ? `Show these words on frames ${from} to ${to}` : `Choose frames 1 to ${words.total}`}
+      </button>
+      {said ? <div role="status">{said}</div> : many ? <div>Changed the words? Press the button again.</div> : null}
+    </div>
+  );
+};
+
 const RotationValueField = ({ value, onCommit }: RotationValueFieldProps) => {
   const [inputValue, setInputValue] = useState(() => formatRotationDisplayValue(value));
 
@@ -1764,6 +1802,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   onShapeTypeChange,
   onBackgroundColorChange,
   onTextObjectsChange,
+  wordsOnFrames,
   onRightPanelWidthChange,
   onAuthoringSurfaceViewportChange,
   workspaceContext = null,
@@ -9960,14 +9999,10 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
           <>
             <label style={{ display: "flex", flexDirection: "column", gap: 8, color: "var(--da-muted, #a3a3ab)", fontSize: 12 }}>
               Text
-              <textarea
+              <WordsField
+                key={selectedTextObject.id}
                 value={selectedTextObject.text}
-                onChange={(e) => {
-                  commitSelectedTextObjectUpdate((textObject) => ({
-                    ...textObject,
-                    text: e.target.value,
-                  }));
-                }}
+                onWords={(text) => commitSelectedTextObjectUpdate((textObject) => ({ ...textObject, text }))}
                 rows={4}
                 style={{
                   width: "100%",
@@ -9981,6 +10016,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
                 }}
               />
             </label>
+            {wordsOnFrames && wordsOnFrames.total > 1 ? <WordsOnFramesField title={selectedTextObject} words={wordsOnFrames} /> : null}
             <label style={{ display: "flex", flexDirection: "column", gap: 8, color: "var(--da-muted, #a3a3ab)", fontSize: 12 }}>
               Font
               <select
@@ -10176,7 +10212,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
         )}
       </div>
     ),
-    [canEditTextInCurrentFrame, clearTextSelectionState, commitSelectedTextObjectRotation, commitSelectedTextObjectUpdate, deleteSelectedTextObjects, selectedTextObject],
+    [canEditTextInCurrentFrame, clearTextSelectionState, commitSelectedTextObjectRotation, commitSelectedTextObjectUpdate, deleteSelectedTextObjects, selectedTextObject, wordsOnFrames],
   );
 
   const propertiesTabContent =

@@ -1913,7 +1913,7 @@ export function createV1Animator(deps: V1CoreDeps) {
     // (Dec 2) Multi-Frame was turned on: the pictures are read ahead in the background, so his first mark has nothing to wait for. Nothing changes.
     if (follow?.dry && Array.isArray(fixes) && fixes.length === 1 && (fixes[0] as { readAhead?: unknown } | null)?.readAhead === true) { void readPicturesAhead(versionDir(anim, base.n)).catch(() => undefined); return { ok: true, animation: snapshot(anim), places: [] }; }
     // (Dec 2) "Set it myself": where the head next to his change is, on every picture. Only looked at, nothing changes.
-    const near = follow?.dry && Array.isArray(fixes) && fixes.length === 1 ? (fixes[0] as { headAt?: { picture?: unknown; x?: unknown; y?: unknown; w?: unknown; h?: unknown; set?: unknown; stroke?: unknown } } | null)?.headAt : undefined;
+    const near = follow?.dry && Array.isArray(fixes) && fixes.length === 1 ? (fixes[0] as { headAt?: { picture?: unknown; x?: unknown; y?: unknown; w?: unknown; h?: unknown; set?: unknown; stroke?: unknown; where?: unknown } } | null)?.headAt : undefined;
     if (near) {
       const at = { picture: Number(near.picture), x: Number(near.x), y: Number(near.y), w: Number(near.w), h: Number(near.h) };
       if (!Number.isInteger(at.picture) || ![at.x, at.y, at.w, at.h].every((v) => Number.isFinite(v) && Math.abs(v) < 20000)) return { ok: false, status: 400, error: plain("animation_missing") };
@@ -1923,7 +1923,7 @@ export function createV1Animator(deps: V1CoreDeps) {
       // (hand edits never change the movement: the head is looked for on the pictures as they were BEFORE any of them - a head with a hat,
       // eyes and a mouth on it does not look like a head any more)
       let clean = base; for (let k = 0; k < 500 && clean.fixOf !== undefined && anim.versions[clean.fixOf - 1]?.status === "done" && existsSync(join(versionDir(anim, clean.fixOf), "layers")); k += 1) clean = anim.versions[clean.fixOf - 1];
-      try { return { ok: true, animation: snapshot(anim), places: await headPlaces(versionDir(anim, clean.n), at, set, stroke) }; } catch (error) { console.error("[fix] the head could not be looked for:", error); return { ok: true, animation: snapshot(anim), places: [] }; }
+      try { return { ok: true, animation: snapshot(anim), places: await headPlaces(versionDir(anim, clean.n), at, set, stroke, near.where === "him" || near.where === "scenery" ? near.where : undefined) }; } catch (error) { console.error("[fix] the head could not be looked for:", error); return { ok: true, animation: snapshot(anim), places: [] }; }
     }
     const total = report.blocks.reduce((t, b) => t + b.frames, 0);
     const read = readV1FixOps(fixes, total, report.stage);

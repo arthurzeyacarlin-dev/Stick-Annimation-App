@@ -191,8 +191,8 @@ export async function strokeOnLimb(sharp: SharpLike, file: (i: number) => string
   const mine = bodyStory(b.poses, b.R)[own], c0 = b.poses[own][0].c; return [mine, ...b.poses[own].filter((p) => p.c < c0 + 6).slice(0, 3).map((p) => p.J)].some((J) => J && alongLimb(J, b.R, stroke, b.z));
 }
 /** the figure of this clip, if one is read (or being read): the scenery is measured without him */
-export async function whoIsRead(count: number, key: string): Promise<{ wide: number; R: number; J: (i: number) => ArrayLike<number> | null } | null> {
-  for (const [k, job] of read) { if (!k.startsWith(`${key}|${count}|`)) continue; const b = await Promise.race([job.catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), 8000))]); if (!b) continue; const st = bodyStory(b.poses, b.R); return { wide: W, R: b.R, J: (i) => st[i] }; }
+export async function whoIsRead(count: number, key: string, wait = 8000): Promise<{ wide: number; R: number; J: (i: number) => ArrayLike<number> | null } | null> {
+  for (const [k, job] of read) { if (!k.startsWith(`${key}|${count}|`)) continue; const b = await Promise.race([job.catch(() => null), new Promise<null>((r) => setTimeout(() => r(null), wait))]); if (!b) continue; const st = bodyStory(b.poses, b.R); return { wide: W, R: b.R, J: (i) => st[i] }; }
   return null;
 }
 /** Multi-Frame was turned on: the figure in the clip is read ahead, so his first mark has (almost) nothing to wait for */

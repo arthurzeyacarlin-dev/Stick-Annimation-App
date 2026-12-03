@@ -107,7 +107,6 @@ export function madeWhole(here: Whole, whole: Whole): (Whole & { off: [number, n
   if (dots.length < 60) return null; const thin = Math.max(1, Math.floor(dots.length / 2 / 700)); let best = { s: -1, x: 0, y: 0 };
   for (const sx of new Set(xs)) for (const sy of new Set(ys)) for (let y = -15; y <= 15; y += 3) for (let x = -120; x <= 120; x += 3) { const s = hit(sx + x, sy + y, thin) - 0.0005 * (Math.abs(x) + Math.abs(y)); if (s > best.s) best = { s, x: sx + x, y: sy + y }; }
   { const c = { ...best }; for (let y = -3; y <= 3; y += 1) for (let x = -3; x <= 3; x += 1) { const s = hit(c.x + x, c.y + y, 1); if (s > best.s || (x === -3 && y === -3)) best = { s, x: c.x + x, y: c.y + y }; } }
-  console.log('MW best',best,dots.length,xs,ys);
   if (best.s < 0.6) return null;
   // one picture that holds both: what is seen here as it is, beyond the edge his frame's
   const bx = whole.x0 + best.x, by = whole.y0 + best.y, x0 = Math.min(here.x0, bx), y0 = Math.min(here.y0, by), w = Math.max(here.x0 + here.w, bx + whole.w) - x0, h = Math.max(here.y0 + here.h, by + whole.h) - y0, L = new Float32Array(w * h * 4), gl = cutL ? e.l + 3 : -1e9, gr = cutR ? e.r - 3 : 1e9, gt = cutT ? e.t + 3 : -1e9, gb = cutB ? e.b - 3 : 1e9;

@@ -375,6 +375,9 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   // around his correction are looked at again from it. stay = "it doesn't move" (same place on every frame, no box).
   const stay = false;      // (the "it doesn't move" tick box: taken out Nov 28 21:17 - "only keep the buttons that are priorities")
   const [finding, setFinding] = useState(false);
+  // (Dec 3 night, rows 6b and 6c) does his drawing go with the figure or stay with the scenery? What was found, and what he said with the two buttons
+  const [onScene, setOnScene] = useState<boolean | null>(null), sceneRef = useRef<boolean | null>(null), whereRef = useRef<{ frame: number; where: "him" | "scenery" } | null>(null);
+  sceneRef.current = onScene;
   const wholeBox = false;        // (Nov 30 12:22: OFF - "everything in the box" cut a straight strip out of the legs on every frame)
   const wholeBoxRef = useRef(true); wholeBoxRef.current = wholeBox;
   const keysRef = useRef<Set<number>>(new Set());       // the frames HE put the box on
@@ -1009,6 +1012,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       else if (cover) { const patch = l.full.draw ? patchPng(l.full.draw) : null; op = { ...(op ?? { picture: l.picture }), recolor: cover.recolor, ...(patch && l.full.draw ? { cover: { x: l.full.draw.x, y: l.full.draw.y, png: patch } } : {}) }; }
       // (understood: only the recipe goes - on every frame, his own too. Nothing of his paint is put anywhere.)
       if (smart && cover) { const png = cover.recolor.attach && l.full.draw ? patchPng(l.full.draw) : null; op = { picture: l.picture, recolor: cover.recolor, ...(png && l.full.draw ? { draw: { x: l.full.draw.x, y: l.full.draw.y, png } } : {}) }; }
+      if (op?.draw && l.show && !op.erase?.length && sceneRef.current) op.scenery = l.picture;
       if (inkOnly) op = { picture: l.picture, erase: l.full.erase.slice(0, 8).map(markToErase), inkPart: l.picture } as V1FixOp;
       // (17:25) paint on a part of a figure (an arm, a foot) the brain does not follow: the server follows that part along the figure's
       // lines and recolours it in his colour; if it is not a part of a figure, the older way does it as before
@@ -1198,7 +1202,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   // what his change is on or next to (a head, an arm, a leg, an object), looked for once the change is saved: the boxes ride on it.
   // again = he put a box right: asked again with the places he set (an arm or a leg is told again with them; at once, it was read already)
   const ride = useCallback((next: Last, again = false) => {
-    if (!again) { guideRef.current = {}; goneRef.current = new Set(); turnedRef.current = new Set(); }
+    if (!again) { guideRef.current = {}; goneRef.current = new Set(); turnedRef.current = new Set(); setOnScene(null); if (whereRef.current && whereRef.current.frame !== next.frame) whereRef.current = null; }
     const b = thingBox(next), me = ++asked.current; if (!b) return;
     void (async () => {
       if (!again) setFinding(true);
@@ -1210,9 +1214,12 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
         const set = [...keysRef.current].filter((f) => f !== next.frame && movesRef.current[f]).map((f) => { const m = movesRef.current[f]; return [pic(f), Math.round(m[0]), Math.round(m[1]), m[2], m[3]]; });
         // (Dec 3) what he said himself with the two buttons always counts; otherwise the server looks whether his paint runs along an arm or a leg
         const stroke = again || kindRef.current?.frame === next.frame ? [] : strokeOf(next.full);
-        const got = await c.findPlaces(n, [{ headAt: { picture: next.picture, x: b[0], y: b[1], w: b[2], h: b[3], ...(set.length ? { set } : {}), ...(stroke.length ? { stroke } : {}) } }], { from: 0, to: pic(next.count - 1) });
-        if (last.current !== next || me !== asked.current || dragging.current || typeof got === "string" || !got.places.length) return;
+        const got = await c.findPlaces(n, [{ headAt: { picture: next.picture, x: b[0], y: b[1], w: b[2], h: b[3], ...(set.length ? { set } : {}), ...(whereRef.current ? { where: whereRef.current.where } : stroke.length ? { stroke } : {}) } }], { from: 0, to: pic(next.count - 1) });
+        if (last.current !== next || me !== asked.current || dragging.current) return;
+        if (whereRef.current && (typeof got === "string" || !got.places.some((q) => q[4] !== 0))) { setOnScene(whereRef.current.where === "scenery"); say("I found nothing there that it could move along with. Slide to a few frames and drag the blue box where it goes, or press Stays there."); return; }
+        if (typeof got === "string" || !got.places.length) return;
         if (got.places[0][0] === -1) { insteadRef.current(); return; }
+        setOnScene(got.places[0][0] === -2);
         const by = new Map(got.places.map((q) => [q[0], q] as const)), guide: Moves = {}, gone = new Set<number>();
         for (let f = 0; f < next.count; f += 1) { const q = f === next.frame ? undefined : by.get(pic(f)); if (q && q[4] === 0) gone.add(f); else if (q) guide[f] = [q[1], q[2], q[3] ?? 0, q[4] ?? 1]; }
         // (a frame he only moved it on takes its turn and size from what it rides on there)
@@ -1590,6 +1597,9 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
                 <button type="button" aria-pressed={Boolean(l.show)} disabled={off} onClick={() => { if (!l.show) setMyself(); }}>{l.full.draw ? "Add my drawing" : "Add this hole"}</button>
                 <button type="button" aria-pressed={!l.show} disabled={off} onClick={() => { if (l.show) findInstead(); }}>{l.full.draw ? "Recolour the thing" : "Take the thing off"}</button>
               </div>}
+              {has && l && !l.own && l.show && l.full.draw && onScene !== null && bar?.state !== "failed" && <div className="fxp-row fxp-kind" data-v1-fix-where="" role="group" aria-label="What does your drawing go with?">
+                {(["him", "scenery"] as const).map((w) => <button key={w} type="button" aria-pressed={(w === "scenery") === onScene} disabled={off || finding} title={w === "him" ? "It moves along with the figure or the thing it is on" : "It stays where it is. Who walks by goes in front of it"} onClick={() => { const now = last.current; if (!now || (w === "scenery") === onScene) return; whereRef.current = { frame: now.frame, where: w }; keysRef.current = new Set(); setMoves({}); rideRef.current(now); }}>{w === "him" ? "Moves along" : "Stays there"}</button>)}
+              </div>}
               {retimed && !has && !removing && bar?.state !== "failed" && <button type="button" data-hover="bright" className="fxb-primary" data-v1-fix-timing="" disabled={off} onClick={() => { const c = controller(), n = bridge().info()?.states?.length ?? 0; if (c?.canFix()) void c.timingBack(n).then(() => { timingSeen.current = { sig: "", changed: false }; setRetimed(false); kept.current = null; staleCanvas.current = null; say("The timing is back as it was made. The Undo arrow takes this back."); }); }}>Put the timing back</button>}
               {bar && bar.state === "failed" && <button type="button" data-hover="bright" className="fxb-primary" onClick={() => { setBar({ ...bar, state: "saving" }); void keep(); }}>Try again</button>}
               </div>
@@ -1605,7 +1615,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
                 <i>2</i>
                 <div><b>{l.own || l.show ? "Show where it goes" : !l.smart ? "Show me the thing" : "Check the blue box"}</b>
                   {l.show ? <span data-v1-fix-auto="" data-v1-fix-show="">{finding ? <><i className="fxb-spin" aria-hidden="true" /> Looking what it belongs to…{firstWait(n)}</>
-                    : Object.keys(guideRef.current).length ? <>It rides along: it is on <b>{n - unseen.length} of {n}</b> frames. Slide through. Where it's wrong, drag the <b>blue box</b> right, and I correct the frames around it. Grey frames are left alone.</>
+                    : Object.keys(guideRef.current).length ? <>{onScene ? "It stays there, and who walks by goes in front of it" : "It rides along"}: it is on <b>{n - unseen.length} of {n}</b> frames. Slide through. Where it's wrong, drag the <b>blue box</b> right, and I correct the frames around it. Grey frames are left alone.</>
                       : <>Slide to another frame and drag the <b>blue box</b> where it goes. Do that on a few frames: I fill in the ones in between. {keysRef.current.size ? <>It is on <b>{n - unseen.length} of {n}</b> frames now. Frames before your first and after your last one are left alone.</> : <>Nothing is set yet.</>}</>}</span>
                   : !l.smart && !l.own ? <span data-v1-fix-auto="" data-v1-fix-teach="">Put the <b>blue box</b> around the thing you want changed: drag it by its label, pull its sides to make it fit. I learn from your box and make the change myself on every frame. I never copy your drawing.</span>
                   : !live ? <span data-v1-fix-auto="">It goes in the same place on every frame you choose.</span>

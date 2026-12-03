@@ -18,7 +18,8 @@ import { flightLog } from "../../multiFrame/flightLog.ts";
 import { bodyAhead, bodyGuide, cleanOf, necksOf, strokeOnLimb, whatIsThere, whoIsRead } from "../../multiFrame/bodyGuide.ts";
 import { headGuide } from "../../multiFrame/headGuide.ts";
 import { lookGuide } from "../../multiFrame/lookGuide.ts";
-import { sceneGuide } from "../../multiFrame/sceneGuide.ts";
+import { sceneGuide, slidesOf } from "../../multiFrame/sceneGuide.ts";
+import { behindHim, isOnScenery, onScenery, type OnScenery } from "../../multiFrame/behindHim.ts";
 import { firstThis, keep } from "../../multiFrame/keep.ts";
 import { trackOn } from "../../multiFrame/trackServer.ts";
 import { areaPixels, fadeShape, followPieces, followShape, growShape, lineDistance, paintArea, piecesPixels, poseOf, removeShape, shapePixels, withOutline, type Piece } from "../../multiFrame/shapeFollow.ts";
@@ -52,6 +53,7 @@ export function readV1FixOps(raw: unknown, total: number, stage: readonly [numbe
     const op: V1FixOp = { picture: o.picture };
     if (o.tidy === true) op.tidy = true;
     if (whole(o.inkPart) && (o.inkPart as number) < total) op.inkPart = o.inkPart as number;
+    if (whole(o.scenery) && (o.scenery as number) >= 0 && (o.scenery as number) < total) op.scenery = o.scenery as number;
     if (o.copyOf !== undefined && o.copyOf !== null) {
       if (!whole(o.copyOf) || o.copyOf < 0 || o.copyOf >= total || o.copyOf === o.picture) return "A fix copies a picture that is not in this animation.";
       op.copyOf = o.copyOf;
@@ -741,12 +743,26 @@ export function applyRecolor(pic: Raw, rc: FixRecolor, flip: boolean, move: { dx
  *  leg or the body (bodyGuide.ts), or an object (lookGuide.ts). set = the places he put right himself ([picture, dx, dy, turned, size]): an arm or a leg
  *  is told again with them. Only looks, changes nothing. What was found is kept, so his next drag is answered at once. */
 const rideFound = keep("rides", () => new Map<string, Promise<{ body?: Awaited<ReturnType<typeof whatIsThere>>; places?: number[][] }>>());
-export async function headPlaces(dir: string, at: { picture: number; x: number; y: number; w: number; h: number }, set: readonly (readonly number[])[] = [], stroke: readonly number[] = []): Promise<number[][]> {
+export async function headPlaces(dir: string, at: { picture: number; x: number; y: number; w: number; h: number }, set: readonly (readonly number[])[] = [], stroke: readonly number[] = [], where?: "him" | "scenery"): Promise<number[][]> {
+  const names = pngNames(join(dir, "layers")); if (names.length < 2 || names.length > 800) return [];
+  // (it stays with the scenery: told with one place on picture -2, and kept, so that the change goes behind who walks in front of it)
+  let got = await ridePlaces(dir, at, set, stroke, where);
+  // (he said it moves along, and nobody is right beside it - a bird over his head, a cloud: it goes with the figure's head, at its distance, turned as he turns)
+  if (where === "him" && !got.some((q) => q[4] > 0)) {
+    const file = (i: number) => join(dir, "layers", names[i]), clean = cleanOf(file, names.length), him = await firstThis(() => whoIsRead(names.length, dirname(clean(0)), 60000)).catch(() => null), J = him?.J(at.picture);
+    if (him && J) { const sharp = (await import("sharp")).default, f = ((await sharp(clean(at.picture)).metadata()).width ?? him.wide) / him.wide, R = him.R * f, hx = J[0] * f, hy = J[1] * f, ox = at.x + at.w / 2 - hx, oy = at.y + at.h / 2 - hy, head = await firstThis(() => headGuide(sharp as never, clean, names.length, at.picture, { x: hx - R, y: hy - R, w: 2 * R, h: 2 * R })).catch(() => [] as number[][]);
+      got = head.map((q) => { if (!(q[4] > 0)) return q; const t = (q[3] * Math.PI) / 180, c = Math.cos(t) * q[4], s = Math.sin(t) * q[4]; return [q[0], Math.round(q[1] + c * ox - s * oy - ox), Math.round(q[2] + s * ox + c * oy - oy), q[3], q[4]]; }); }
+  }
+  return isOnScenery(got) ? [[-2, 0, 0, 0, 1], ...got] : got;
+}
+async function ridePlaces(dir: string, at: { picture: number; x: number; y: number; w: number; h: number }, set: readonly (readonly number[])[], stroke: readonly number[], where?: "him" | "scenery"): Promise<number[][]> {
   const sharp = (await import("sharp")).default as never, names = pngNames(join(dir, "layers")); if (names.length < 2 || names.length > 800) return [];
   const file = (i: number) => join(dir, "layers", names[i]);
-  const key = [dir, names.length, at.picture, at.x, at.y, at.w, at.h].join("|");
+  const key = [dir, names.length, at.picture, at.x, at.y, at.w, at.h, where ?? ""].join("|");
   // (Dec 3, his red line on the trampoline) scenery stands still: it goes only where the camera slides. What moves by itself is looked for
-  const ground = async (sure = false) => { const clean = cleanOf(file, names.length), home = dirname(clean(0)), him = await whoIsRead(names.length, home).catch(() => null); return sceneGuide(sharp, clean, names.length, at.picture, at, him, home, sure).catch(() => null); }, place = async () => await ground() ?? await lookGuide(sharp, file, names.length, at.picture, at);
+  const ground = async (sure = false) => { if (where === "him") return null; const clean = cleanOf(file, names.length), home = dirname(clean(0)), him = await whoIsRead(names.length, home).catch(() => null); const got = await sceneGuide(sharp, clean, names.length, at.picture, at, him, home, sure).catch(() => null); return got ? onScenery(got) : null; }, place = async () => await ground() ?? await lookGuide(sharp, file, names.length, at.picture, at);
+  // (Dec 3 night, rows 6b and 6c: a sun drawn over his head rode along like a hat, a line on the ground beside his foot rode on the foot) HE SAID it stays with the scenery: nobody is asked who is near
+  if (where === "scenery") { const still = await firstThis(() => ground()); if (still) return still; const clean = cleanOf(file, names.length), home = dirname(clean(0)), him = await whoIsRead(names.length, home).catch(() => null), cam = await firstThis(() => slidesOf(sharp, clean, names.length, at.picture, him, home)), got = cam.flatMap((s, i) => (i === at.picture ? [] : [s ? [i, Math.round(s.x), Math.round(s.y), 0, 1] : [i, 0, 0, 0, 0]])); return onScenery(got); }
   // (Dec 3) his paint runs along an arm, a leg or the body line: that limb is meant, not a drawing on top. Said with one place on picture -1.
   // (a doubtful head is only asked when the place does not stand still: a facet of a rock has no arms)
   if (stroke.length && !set.length && !rideFound.has(key)) { const on = await whatIsThere(sharp, file, at.picture, at).catch(() => null); if (on?.head && !(on.head.round < 0.8 && (await firstThis(() => ground(true)))) && await firstThis(() => strokeOnLimb(sharp, file, names.length, at.picture, { head: on.head!, colour: on.colour }, join(dir, "layers"), stroke)).catch(() => false)) return [[-1, 0, 0, 0, 1]]; }
@@ -928,6 +944,7 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
     };
     // (missedAt = the pictures a pointed-at thing could not be made out on; looked = what WAS found of a black / grey thing, per picture)
     const missedAt = new Set<number>(), looked = new Map<number, GreyFound>();
+    const sceneryJobs = new Map<number, Promise<OnScenery | null>>();
     const inkJobs = new Map<string, Promise<{ map: Map<number, Uint8Array>; colour: [number, number, number] | null }>>();
     const greyFull = (rc: FixRecolor) => (rc.max - 200) / (rc.grey?.many ? 1.4 : 1.8);
     const firstSource = (op: V1FixOp): string => {
@@ -1074,7 +1091,14 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
             // (he showed where the thing is on this picture himself, and it cannot be made out there: what is in his box goes)
             if (!n && !over && !op.recolor.track && op.rub?.length && op.recolor.to === null) { applyFix(raw, op.rub, null, flip, op.move, true); if (t === 0) missedAt.delete(op.picture); }
           }
-          applyFix(raw, op.erase ?? [], attachOp ? null : drawn, mine[t].shape && mirror, op.move, op.tidy === true);
+          // (Dec 3 night) a drawing on the scenery lies behind who walks in front of it (behindHim.ts)
+          let shown = drawn;
+          if (drawn && op.scenery !== undefined && op.picture !== op.scenery && !op.move?.rot && (op.move?.scale ?? 1) === 1 && !op.recolor && !op.erase?.length) {
+            const own = op.scenery, box = { x: drawn.x, y: drawn.y, w: drawn.width, h: drawn.height }; let job = sceneryJobs.get(own);
+            if (!job) { job = (async () => { const file = (i: number) => join(prevDir, "layers", names[i]), cl = cleanOf(file, names.length), home = dirname(cl(0)); await bodyAhead(sharp as never, cl, names.length, home).catch(() => undefined); const him = await whoIsRead(names.length, home, 90000).catch(() => null); return him ? { own, box, him, places: await ridePlaces(dirname(home), { picture: own, ...box }, [], [], "scenery") } : null; })().catch((e) => { console.error("[fix] who is in front could not be seen:", e); return null; }); sceneryJobs.set(own, job); }
+            const onIt = await job; if (onIt) shown = await behindHim(onIt, drawn, await readRaw(sharp, join(prevDir, from[0].rel)), op.picture, op.move ?? { dx: 0, dy: 0 }, (i) => readRaw(sharp, join(prevDir, "layers", names[i]))).catch((e) => { console.error("[fix] behind him:", e); return drawn; });
+          }
+          applyFix(raw, op.erase ?? [], attachOp ? null : shown, mine[t].shape && mirror, op.move, op.tidy === true);
           // (a picture the change left exactly as it was - the thing is not on it - is not stored again: it shares the bytes of
           // the version before. No disk used, no time spent.)
           if (!seen.back()) { linkSync(source, target); written.set(ino, target); continue; }

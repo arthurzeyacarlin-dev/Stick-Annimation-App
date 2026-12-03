@@ -90,6 +90,8 @@ export type V1FixOp = { picture: number; copyOf?: number | null; erase?: FixEras
   /** (Nov 30 12:30) a stick-figure part he rubbed out on THIS picture number: on the other pictures it is found along the figure's
    *  own lines (inkPart.ts) and only there taken off; his erase marks are never moved onto them */
   inkPart?: number;
+  /** (Dec 3 night) his drawing, made on that picture, stays with the scenery: on the others it lies behind who walks in front of it (behindHim.ts) */
+  scenery?: number;
   /** (Nov 30 17:25, with inkPart) what he PAINTED on his picture: the part is recoloured in his colour on the others */
   inkSeed?: { x: number; y: number; png: string };
   /** (Dec 1, Arthur's final plan) A MARK: on ANOTHER frame (picture) he painted over the thing (paint) or rubbed part of what the

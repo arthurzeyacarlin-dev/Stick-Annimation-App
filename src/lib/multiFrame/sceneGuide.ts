@@ -111,5 +111,7 @@ export async function sceneGuide(sharp: SharpLike, file: (i: number) => string, 
       [x, y] = best; put(i, x, y); if (i % 3 === 0) await breathe();
     }
   }
-  return (all && fits < (sure ? 0.96 : 0.7) * all) || (sure && (all < 5 || same < 0.96 * asked)) || (asked > 4 && same < 0.6 * asked) || !out.some((q) => q[4] > 0) ? null : out;
+  // (Dec 3 night: a sun in the empty sky dipped each time the mat far below it bent) nothing at all under his mark, only paper or plain wall: the camera alone says where it goes
+  const bare = !under.some((k) => T[k + 5] > 0.3), still = bare ? out.map((q) => { const s = cam[q[0]]; return s && q[4] ? [q[0], Math.round(s.x), Math.round(s.y), 0, 1] : q; }) : out;
+  return (all && fits < (sure ? 0.96 : 0.7) * all) || (sure && (all < 5 || same < 0.96 * asked)) || (asked > 4 && same < 0.6 * asked) || !out.some((q) => q[4] > 0) ? null : still;
 }

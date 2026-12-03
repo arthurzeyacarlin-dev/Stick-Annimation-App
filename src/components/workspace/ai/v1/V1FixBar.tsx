@@ -404,8 +404,14 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   /** (Dec 3, a backpack rubbed out, then Undo: "You added something") which versions are nothing but a change kept on ONE frame: version -> that picture */
   const keptOne = useRef(new Map<number, number>());
   const timingSeen = useRef({ sig: "", changed: false });
+  /** (Dec 3, Arthur's duplicate "flipped out") on which frames he really did something, and where last: the newest thing he did counts, and a difference nobody made never does */
+  const acted = useRef<{ frames: Set<number>; last: number }>({ frames: new Set(), last: -1 });
+  /** the canvas is not the AI's current version all over (an older one was saved): that version -> yes or no */
+  const staleCanvas = useRef<{ version: number; yes: boolean } | null>(null);
   /** (Dec 3, move / resize / turn) what he lifted with the Lasso or Select on which frame, and where it is now - told by the drawing tool (canvas pixels) */
   const liftRef = useRef<{ frame: number; layerId: string; version: number; detail: LiftTold; done: LiftPlace | null; seed: FixRecolor["track"] | null; /** the moves before this one on the same frame: Undo can bring any of them back */ past: { detail: LiftTold; done: LiftPlace | null; seed: FixRecolor["track"] | null }[] } | null>(null);
+  /** (a move made before another one: several Undos bring it back) the last move on each frame of each version */
+  const liftsBefore = useRef(new Map<string, NonNullable<typeof liftRef.current>>());
   useEffect(() => {
     const on = (event: Event) => {
       const d = (event as CustomEvent<LiftTold>).detail, info = bridge().info(); if (!d || !info) return; const was = liftRef.current, version = controller()?.current.snapshot?.current ?? 0, here = was && was.frame === info.frameIndex && was.layerId === info.layerId && was.version === version ? was : null;
@@ -414,6 +420,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       // (the same thing taken again: what was done before counts, too - if the new piece is taken where the old one was put)
       const p0 = here && !d.copy ? placeNow.current(here.detail) : null, sure = p0 && here ? Math.abs(d.from.cx - here.detail.to.cx) < 0.5 * here.detail.to.w && Math.abs(d.from.cy - here.detail.to.cy) < 0.5 * here.detail.to.h && isMoved(p0, here.detail.from.w, here.detail.from.h) : false;
       liftRef.current = { frame: info.frameIndex, layerId: info.layerId, version, detail: d, done: sure && p0 ? (here!.done ? afterAnother(here!.done, p0) : p0) : null, seed: sure ? here!.seed : null, past };
+      liftsBefore.current.set(`${version}|${info.frameIndex}|${info.layerId}`, liftRef.current); if (liftsBefore.current.size > 12) liftsBefore.current.delete(liftsBefore.current.keys().next().value!);
     };
     window.addEventListener("diamond:selection-moved", on); return () => window.removeEventListener("diamond:selection-moved", on);
   }, [bridge]);
@@ -436,7 +443,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   const downRef = useRef(false);   // a pointer is down on the canvas: a stroke may be under way
   useEffect(() => {
     // (before any stroke, button or key changes the frame: its drawing is remembered as it is - read as it is kept, nothing is touched)
-    const before = (event: Event) => { ownRemember(); if (event.type === "pointerdown" && event.target instanceof Element && event.target.closest("[data-workspace-canvas-host]")) downRef.current = true; };
+    const before = (event: Event) => { ownRemember(); if (event.type === "pointerdown" && event.target instanceof Element && event.target.closest("[data-workspace-canvas-host]")) { downRef.current = true; const f = bridge().info()?.frameIndex; if (f !== undefined) { acted.current.frames.add(f); acted.current.last = f; } } };
     const up = () => { downRef.current = false; };
     window.addEventListener("pointerdown", before, true); window.addEventListener("keydown", before, true);
     window.addEventListener("pointerup", up, true); window.addEventListener("pointercancel", up, true);
@@ -589,7 +596,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
     if (b.isPlaying?.() || (rangeRef.current && !liveRef.current)) return;
     // (Dec 2, found by testing in Chrome) while he sets his change himself he slides over the other frames: his change stays the one on HIS frame
     // (Dec 3: the app's Redo goes to another frame - whether it put a Multi-Frame change back is still looked at, else the AI's version stays behind)
-    if (!checkPlaced.current && last.current?.show && liveRef.current && info.frameIndex !== last.current.frame) return;
+    if (!checkPlaced.current && last.current?.show && liveRef.current && info.frameIndex !== last.current.frame && acted.current.last !== info.frameIndex) return;
     if (!c.canFix()) { why("the AI is busy, or the version on the canvas is not the current one: looked at again in a moment"); window.setTimeout(() => void look(), 1500); return; }
     looking.current = true;
     try {
@@ -652,7 +659,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
           }
         }
       }
-      if (last.current?.show && liveRef.current && frame !== last.current.frame) return;
+      if (last.current?.show && liveRef.current && frame !== last.current.frame && acted.current.last !== frame) return;
       // (the app's Undo on a frame whose change was already kept in a version of its own: the version goes back with it, and the frame is looked at against the one before)
       if (undone && keptOne.current.get(c.current.snapshot?.current ?? 0) === (placed ? placed[frame] : fixPictureOfFrame(frame, timing)) && !keeping.current && !flying.current.size) {
         const p = placed ? placed[frame] : fixPictureOfFrame(frame, timing), list = patches.current.get(p) ?? []; window.clearTimeout(keepTimer.current); queue.current.delete(p); last.current = null; setBar(null);
@@ -679,13 +686,18 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       const [PW, PH] = pics.stage, mine = strokes.current.get(frame) ?? [], inPicture = (st: { pts: number[] }) => st.pts.map((v, k) => (k % 2 === 0 ? PW / 2 + v * PH : v * PH));
       // (Dec 3, a backpack rubbed out: the eraser's soft edge on dark parts was taken for something he drew, and the panel did not know what he meant)
       const onlyRub = (d: ReturnType<typeof exampleDiff>) => (isBigRubOut(d, now) ? { ...d, added: null, addedMask: null } : d);
+      // (Dec 3, TEST 22: "Frame 157 changed: you added something" - nobody had) A CANVAS THAT SHOWS AN OLDER VERSION differs on many frames. Looked at once for a version, on a
+      // few frames he did nothing on; then a frame he did nothing on is no change of his, and how it looks now is what his next change there is measured against
+      if (staleCanvas.current?.version !== cur) { let off = 0, n2 = 0; const spots = [...Array.from({ length: 8 }, (_, k) => Math.round(((k + 0.5) * (count - 1)) / 8)), frame - 4, frame + 4, frame + 9].filter((f, k, all) => f >= 0 && f < count && f !== frame && !acted.current.frames.has(f) && all.indexOf(f) === k); for (const f of spots) { n2 += 1; const p2 = placed ? placed[f] : fixPictureOfFrame(f, timing), pic = await whole(pics, p2); if (!pic) continue; for (const st of patches.current.get(p2) ?? []) applyExample(pic, st); if (exampleDiff(pic as FixPicture, b.frameInk(f) as PageInk | null).changed > 60) off += 1; if (off >= 2) break; } staleCanvas.current = { version: cur, yes: off >= 2 }; if (off) why("the canvas is not this version on", { of: n2, off }); }
+      const older = staleCanvas.current.yes ? patches.current.get(picture) : undefined; if (older?.length) for (const st of older) applyExample(raw, st);
       const full = onlyRub(exampleDiff(raw as FixPicture, now, mine.map(inPicture)));   // everything he changed on this frame since the pictures were read
       // (Dec 3, Oliver: move, resize, turn) HE TOOK A THING WITH THE LASSO AND PUT IT ELSEWHERE, BIGGER OR TURNED: the drawing tool said exactly what he did. The
       // same is done with that thing on every frame, with its own pixels there (multiFrame/movePlace.ts)
       stageRef.current = pics.stage;
+      if (staleCanvas.current.yes && !undone && !acted.current.frames.has(frame) && !older?.length && full.changed >= 12) { patches.current.set(picture, [stepOf(full)]); why("a difference he did not make: not his change", { frame, changed: full.changed }); if (last.current?.frame === frame) { last.current = null; setBar(null); } return; }
       if (full.changed < 12) { tooBigSaid.current = ""; setDone((d) => (d && /^(That changed most of the drawing|One thing at a time)/.test(d.text) ? null : d)); }
       // (kept in mind per version, never thrown away: after Undo of the button his moved piece is on the frame again. Whether it really lies there is looked at, in its colours)
-      { const L = liftRef.current; if (L && L.frame === frame && L.layerId === info.layerId && L.version === (c.current.snapshot?.current ?? 0) && full.changed >= 12 && !removingRef.current) {
+      { const L0 = liftRef.current, v0 = c.current.snapshot?.current ?? 0, L = L0 && L0.frame === frame && L0.layerId === info.layerId && L0.version === v0 ? L0 : liftsBefore.current.get(`${v0}|${frame}|${info.layerId}`) ?? null; if (L && L.frame === frame && L.layerId === info.layerId && L.version === (c.current.snapshot?.current ?? 0) && full.changed >= 12 && !removingRef.current) {
         const map = b.pageMap(), k = 1080 / pics.stage[1], page = (a: number, d: ArrayLike<number>, i: number) => (d[i + a] * d[i + 3]) / 255 + 255 - d[i + 3];
         // (does it really lie there now? not moved and then deleted, not undone)
         const like = (sx: number, sy: number, x: number, y: number) => { if (!now) return false; const ix = Math.floor((960 + (x - pics.stage[0] / 2) * k - now.x0) * now.scale), iy = Math.floor((y * k - now.y0) * now.scale), o = ix >= 0 && iy >= 0 && ix < now.width && iy < now.height ? 4 * (iy * now.width + ix) : -1, r = 4 * (Math.min(raw.height - 1, Math.floor(sy)) * raw.width + Math.min(raw.width - 1, Math.floor(sx))); let e = 0; for (let a = 0; a < 3; a += 1) e += Math.abs((o < 0 ? 255 : page(a, now.data, o)) - page(a, raw.data, r)); return e < 150; };

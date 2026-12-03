@@ -1110,7 +1110,7 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
       writeFileSync(rp, JSON.stringify({ ...report, layersDir: join(knownAs, "layers"), frames: { edited: ops.length, added: 0, deleted: 0 } }, null, 1));
     }
     renameSync(part, newDir);
-    { const tk = input.ops.find((o) => o.recolor?.track)?.recolor?.track; if (tk) flightLog(prevDir, { kind: "put", seed: tk, ops: input.ops.length, moved: input.ops.filter((o) => o.move).map((o) => [o.picture, o.move!.dx, o.move!.dy]).slice(0, 400), changed: ops.length, missed }); }
+    { const tk = input.ops.find((o) => o.recolor?.track)?.recolor?.track; if (tk) flightLog(prevDir, { kind: "put", seed: tk, place: input.ops.find((o) => o.recolor?.place)?.recolor?.place ?? null, to: input.ops.find((o) => o.recolor)?.recolor?.to ?? null, ops: input.ops.length, moved: input.ops.filter((o) => o.move).map((o) => [o.picture, o.move!.dx, o.move!.dy]).slice(0, 400), changed: ops.length, missed }); }
     return { pictures: names.length, changed: ops.length, missed };
   } catch (error) {
     rmSync(part, { recursive: true, force: true });

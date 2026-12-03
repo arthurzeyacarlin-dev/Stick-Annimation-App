@@ -35,3 +35,9 @@ test("background: frames on the plain white page get no Background layer", () =>
   const white = () => { const d = new Uint8ClampedArray(W * H * 4); for (let y = 5; y < 15; y += 1) for (let x = 5; x < 9; x += 1) d[(y * W + x) * 4 + 3] = 255; for (let x = 0; x < W; x += 1) { d[(18 * W + x) * 4 + 3] = 255; d[(1 * W + x) * 4 + 3] = 255; } return { width: W, height: H, data: d }; };
   assert.equal(stillBackground([white(), white(), white()]), null);
 });
+
+test("background: in a dark cave the wall is the place, not the figure (it was painted over with streaks)", () => {
+  const cave = (x0: number) => { const d = new Uint8ClampedArray(W * H * 4); for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) { const i = (y * W + x) * 4, v = 50 + ((x * 7 + y * 13) % 5) * 4; d[i] = v; d[i + 1] = v; d[i + 2] = v + 4; d[i + 3] = 255; } for (let y = 5; y < 15; y += 1) for (let x = x0; x < x0 + 4; x += 1) { const i = (y * W + x) * 4; d[i] = 0; d[i + 1] = 0; d[i + 2] = 0; } return { width: W, height: H, data: d }; };
+  const frames = [cave(2), cave(10), cave(18), cave(26), cave(34)], still = stillBackground(frames)!; assert.ok(still);
+  for (const [x, y] of [[1, 1], [11, 10], [20, 18], [30, 3]]) { const i = (y * W + x) * 4, v = 50 + ((x * 7 + y * 13) % 5) * 4; assert.deepEqual([still[i], still[i + 1], still[i + 2]], [v, v, v + 4], `the wall at ${x}, ${y}`); }
+});

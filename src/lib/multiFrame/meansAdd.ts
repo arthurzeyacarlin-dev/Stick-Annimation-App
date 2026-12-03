@@ -64,8 +64,15 @@ export function meansAdd(seen: FixPicture, added: FixPatch | null, rubbed: reado
     // the flat area it lies in, as far as it goes: how much of it did he cover?
     const w = W >> 1, h = H >> 1, got = new Uint8Array(w * h), st: number[] = [], like = (g: number) => { const c = colour(2 * (g % w), 2 * ((g / w) | 0)); return Math.abs(c[0] - main.c[0]) + Math.abs(c[1] - main.c[1]) + Math.abs(c[2] - main.c[2]) < 110; };
     for (let y = 0; y < added.h; y += 2) for (let x = 0; x < added.w; x += 2) { const g = ((added.y + y) >> 1) * w + ((added.x + x) >> 1); if (on(x, y) && added.x + x >= 0 && added.y + y >= 0 && (added.x + x) >> 1 < w && (added.y + y) >> 1 < h && !got[g] && like(g)) { got[g] = 1; st.push(g); } }
-    const covered = st.length; let area = 0; while (st.length && area < covered * 4) { const g = st.pop()!, x = g % w, y = (g / w) | 0; area += 1; for (const q of [x ? g - 1 : -1, x < w - 1 ? g + 1 : -1, y ? g - w : -1, y < h - 1 ? g + w : -1]) if (q >= 0 && !got[q] && like(q)) { got[q] = 1; st.push(q); } }
-    return covered < 0.72 * area;
+    const covered = st.length, mine = got.slice(); let area = 0; while (st.length && area < covered * 4) { const g = st.pop()!, x = g % w, y = (g / w) | 0; area += 1; for (const q of [x ? g - 1 : -1, x < w - 1 ? g + 1 : -1, y ? g - w : -1, y < h - 1 ? g + w : -1]) if (q >= 0 && !got[q] && like(q)) { got[q] = 1; st.push(q); } }
+    if (covered >= 0.72 * area) return false;
+    // (Dec 3, Arthur painted a head orange: "it almost added like a paint on top of it") a black head hangs on black lines: only what is SOLID counts - and of that he painted
+    // most, with a margin all round left over: he means the head, not a patch on it. Eyes, a stripe, a badge cover little of it.
+    if (covered < 250 || area >= covered * 4) return true;
+    const e = Math.max(4, Math.round(0.22 * Math.sqrt(covered))), D = new Float32Array(w * h).fill(1e6); for (let q = 0; q < D.length; q += 1) if (!got[q]) D[q] = 0;
+    const two = (m: Float32Array) => { for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) { const q = y * w + x; let v = m[q]; if (x) v = Math.min(v, m[q - 1] + 1); if (y) { v = Math.min(v, m[q - w] + 1); if (x) v = Math.min(v, m[q - w - 1] + 1.4); if (x < w - 1) v = Math.min(v, m[q - w + 1] + 1.4); } m[q] = v; } for (let y = h - 1; y >= 0; y -= 1) for (let x = w - 1; x >= 0; x -= 1) { const q = y * w + x; let v = m[q]; if (x < w - 1) v = Math.min(v, m[q + 1] + 1); if (y < h - 1) { v = Math.min(v, m[q + w] + 1); if (x < w - 1) v = Math.min(v, m[q + w + 1] + 1.4); if (x) v = Math.min(v, m[q + w - 1] + 1.4); } m[q] = v; } }; two(D);
+    const B = new Float32Array(w * h).fill(1e6); for (let q = 0; q < B.length; q += 1) if (D[q] > e) B[q] = 0; two(B); let solid = 0, his = 0; for (let q = 0; q < B.length; q += 1) if (got[q] && B[q] <= e + 1) { solid += 1; if (mine[q]) his += 1; }
+    return !(solid >= 250 && his >= 0.5 * solid && his >= 0.9 * covered);
   }
   if (!added && rubbed.length) {
     // (he rubbed along a line for its whole length - an arm against the sky: that line goes)

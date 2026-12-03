@@ -27,13 +27,18 @@ export function stillBackground(frames: readonly Pic[]): Uint8ClampedArray | nul
   const { width: W, height: H } = use[0]; if (use.some((p) => p.width !== W || p.height !== H)) return null;
   const n = use.length, out = new Uint8ClampedArray(W * H * 4), r = new Float64Array(n), g = new Float64Array(n), b = new Float64Array(n), keep: number[] = [];
   let filled = 0;
+  // (Dec 3, Arthur: "when I play the animation, I see something totally different") A DARK SCENE - a cave, a night: dark is not the stick figure there. The whole wall
+  // was "painted over" and the Background layer was streaks, which shone through while playing. There the place is the plain middle value, and only real black ink is closed.
+  let darkOn = 0, drawnOn = 0; for (let q = 0; q < W * H; q += 7) { const i = q * 4; for (let k = 0; k < n; k += 1) { if (!use[k].data[i + 3]) continue; const R = seen(use[k].data, i, 0), G = seen(use[k].data, i, 1), B = seen(use[k].data, i, 2), hi = Math.max(R, G, B); if (R + G + B > 720) continue; drawnOn += 1; if (hi < 90 || (hi < 150 && hi - Math.min(R, G, B) < 60)) darkOn += 1; } }
+  // (and it fills the page: a dark trampoline on white paper is no night)
+  const night = darkOn > 0.3 * Math.max(1, drawnOn) && drawnOn > 0.45 * n * Math.ceil((W * H) / 7);
   for (let q = 0; q < W * H; q += 1) {
     const i = q * 4;
     let top = -1;
     for (let k = 0; k < n; k += 1) { r[k] = seen(use[k].data, i, 0); g[k] = seen(use[k].data, i, 1); b[k] = seen(use[k].data, i, 2); top = Math.max(top, r[k] + g[k] + b[k]); }
     // (the frames where something darker passes over this pixel - the figure, its soft edge - are left out: the place is what is
     // seen there the rest of the time; of those, the middle one)
-    keep.length = 0; for (let k = 0; k < n; k += 1) if (r[k] + g[k] + b[k] >= top - 60) keep.push(k);
+    keep.length = 0; for (let k = 0; k < n; k += 1) if (night || r[k] + g[k] + b[k] >= top - 60) keep.push(k);
     keep.sort((p, q2) => r[p] + g[p] + b[p] - (r[q2] + g[q2] + b[q2]));
     const m = keep[keep.length >> 1];
     // (outside the page - nothing drawn there on any frame - stays empty)
@@ -47,8 +52,9 @@ export function stillBackground(frames: readonly Pic[]): Uint8ClampedArray | nul
   let x0 = W, y0 = H, x1 = -1, y1 = -1;
   for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) if (out[(y * W + x) * 4 + 3]) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
   const page = x1 < x0 ? 0 : (x1 - x0 + 1) * (y1 - y0 + 1);
-  if (filled < 0.3 * Math.max(1, page)) return null;   // (less than a third of the page is a place: it is the white page with a few things)
-  fillDark(out, W, H);
+  // (Dec 3: two trampolines low on white paper fill the strip round them, but not the page: no place either)
+  if (filled < 0.3 * Math.max(1, page) || filled < 0.22 * W * H) return null;   // (less than a third of the page is a place: it is the white page with a few things)
+  fillDark(out, W, H, night);
   return out;
 }
 
@@ -57,11 +63,11 @@ export function stillBackground(frames: readonly Pic[]): Uint8ClampedArray | nul
  *  the AI's layer anyway (placeMask), so the picture always looks exactly as the AI made it. */
 // (a half-dark, greyish pixel: the figure's soft edge mixed into the place)
 const isGhost = (px: Uint8ClampedArray, i: number) => { const r = px[i], g = px[i + 1], b = px[i + 2], hi = Math.max(r, g, b), lo = Math.min(r, g, b); return hi < 150 && hi - lo < 60; };
-function fillDark(px: Uint8ClampedArray, W: number, H: number) {
+function fillDark(px: Uint8ClampedArray, W: number, H: number, night = false) {
   const dark = new Uint8Array(W * H);
-  for (let q = 0; q < W * H; q += 1) { const i = q * 4; if (px[i + 3] && (Math.max(px[i], px[i + 1], px[i + 2]) < 90 || isGhost(px, i))) dark[q] = 1; }
+  for (let q = 0; q < W * H; q += 1) { const i = q * 4; if (px[i + 3] && (night ? Math.max(px[i], px[i + 1], px[i + 2]) < 14 : Math.max(px[i], px[i + 1], px[i + 2]) < 90 || isGhost(px, i))) dark[q] = 1; }
   // (its soft edge: 3 pixels around it)
-  const hole = new Uint8Array(W * H), R = 4;
+  const hole = new Uint8Array(W * H), R = night ? 3 : 4;
   for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) if (dark[y * W + x]) for (let dy = -R; dy <= R; dy += 1) { const yy = y + dy; if (yy < 0 || yy >= H) continue; for (let dx = -R; dx <= R; dx += 1) { const xx = x + dx; if (xx >= 0 && xx < W) hole[yy * W + xx] = 1; } }
   const across = new Float32Array(W * H * 3), down = new Float32Array(W * H * 3), hasA = new Uint8Array(W * H), hasD = new Uint8Array(W * H);
   const fill = (n: number, at: (k: number) => number, into: Float32Array, has: Uint8Array) => {

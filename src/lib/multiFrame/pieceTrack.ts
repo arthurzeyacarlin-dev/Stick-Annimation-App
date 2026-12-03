@@ -861,6 +861,8 @@ export function paintInk(pic: Pic & { data: Uint8ClampedArray | Uint8Array }, hm
     // (taking a line off never takes another line's own ink - where it crosses or joins another line, that line stays whole)
     if (inBand(q)) continue;
     if (hm.keep && (to || fade) && !part[q] && keepAt(q) && kOf(q) >= 0.25) continue;
+    // (Dec 3: the middle of a big black head in a dark cave - nothing to compare it with within 80 pixels - stayed a black dot) deep inside it, in its own ink: simply his colour
+    if (to && !fade && part[q] && !has[q]) { const i = at(q); if (look(i, 0) + look(i, 1) + look(i, 2) <= L0 + 90) { for (let c = 0; c < 3; c += 1) d[i + c] = Math.round(to[c]); d[i + 3] = 255; n += 1; } continue; }
     const k = to || fade ? kOf(q) : 1; if (k < 0.04) continue;
     const i = at(q), a = d[i + 3];
     // (new colour: as much his colour as it was line; taken off: what is behind it - nothing, on an empty page; see-through: the line,

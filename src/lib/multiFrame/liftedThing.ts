@@ -24,8 +24,10 @@ export const isMoved = (p: LiftPlace, w: number, h: number): boolean => Math.hyp
 
 /** the piece's own drawn pixels on his picture (before he moved it): inside what he lifted, and drawn on the AI's picture */
 export function liftSeed(own: number, from: Rect, lifted: (x: number, y: number) => boolean, pic: { width: number; height: number; data: ArrayLike<number> }): { own: number; x: number; y: number; w: number; h: number; bits: string } | null {
-  const X0 = Math.max(0, Math.floor(from.cx - from.w / 2)), Y0 = Math.max(0, Math.floor(from.cy - from.h / 2)), X1 = Math.min(pic.width - 1, Math.ceil(from.cx + from.w / 2)), Y1 = Math.min(pic.height - 1, Math.ceil(from.cy + from.h / 2)), dots: number[] = [];
-  for (let y = Y0; y <= Y1; y += 1) for (let x = X0; x <= X1; x += 1) { const i = 4 * (y * pic.width + x), a = pic.data[i + 3]; if (a < 24 || (pic.data[i] * a) / 255 + 255 - a > 235 && (pic.data[i + 1] * a) / 255 + 255 - a > 235 && (pic.data[i + 2] * a) / 255 + 255 - a > 235 || !lifted((x + 0.5 - (from.cx - from.w / 2)) / from.w, (y + 0.5 - (from.cy - from.h / 2)) / from.h)) continue; dots.push(x, y); }
+  const X0 = Math.max(0, Math.floor(from.cx - from.w / 2)), Y0 = Math.max(0, Math.floor(from.cy - from.h / 2)), X1 = Math.min(pic.width - 1, Math.ceil(from.cx + from.w / 2)), Y1 = Math.min(pic.height - 1, Math.ceil(from.cy + from.h / 2)), dots: number[] = [], blank: number[] = [];
+  for (let y = Y0; y <= Y1; y += 1) for (let x = X0; x <= X1; x += 1) { const i = 4 * (y * pic.width + x), a = pic.data[i + 3]; if (!lifted((x + 0.5 - (from.cx - from.w / 2)) / from.w, (y + 0.5 - (from.cy - from.h / 2)) / from.h)) continue; (a < 24 || ((pic.data[i] * a) / 255 + 255 - a > 235 && (pic.data[i + 1] * a) / 255 + 255 - a > 235 && (pic.data[i + 2] * a) / 255 + 255 - a > 235) ? blank : dots).push(x, y); }
+  // (a full-colour scene: the white tips of a crystal are no empty paper)
+  if (blank.length && blank.length < 0.18 * (dots.length + blank.length)) for (const v of blank) dots.push(v);
   if (dots.length < 80) return null;
   let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1; for (let k = 0; k < dots.length; k += 2) { x0 = Math.min(x0, dots[k]); x1 = Math.max(x1, dots[k]); y0 = Math.min(y0, dots[k + 1]); y1 = Math.max(y1, dots[k + 1]); }
   const w = x1 - x0 + 1, h = y1 - y0 + 1, bytes = new Uint8Array(Math.ceil((w * h) / 8)); for (let k = 0; k < dots.length; k += 2) { const i = (dots[k + 1] - y0) * w + dots[k] - x0; bytes[i >> 3] |= 128 >> (i & 7); }

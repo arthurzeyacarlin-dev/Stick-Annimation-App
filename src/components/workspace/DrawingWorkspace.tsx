@@ -718,6 +718,18 @@ const whitePageFor = (width: number, height: number): ImageData | null => {
   if (whitePageCache && whitePageCache.width === width && whitePageCache.height === height) return whitePageCache;
   try { const page = new ImageData(width, height); page.data.fill(255); whitePageCache = page; return page; } catch { return null; }
 };
+// (Dec 3, Arthur: "If I'm in one layer, I only edit that layer... I erased the stick figure and background") the white page lies only under what is still drawn on his
+// AI frame: where he erased, the Background layer is seen at once, as while playing
+let plateOf: { bitmap: WeakRef<ImageData>; page: ImageData | null } | null = null;   // (only the last one: a page is 8 MB)
+const whitePlateFor = (bitmap: ImageData): ImageData | null => {
+  if (plateOf && plateOf.bitmap.deref() === bitmap) return plateOf.page;
+  const usable = getUsableBitmap(bitmap); if (!usable) return whitePageFor(bitmap.width, bitmap.height);
+  try { const page = new ImageData(usable.width, usable.height), from = new Uint32Array(usable.data.buffer, usable.data.byteOffset, usable.width * usable.height), to = new Uint32Array(page.data.buffer); let empty = 0;
+    for (let q = 0; q < from.length; q += 1) if (from[q] >>> 24) to[q] = 0xffffffff; else empty += 1;
+    // (the eraser's soft edge, half there: over white it was a light line round the spot. No white within 3 pixels of an empty one)
+    if (empty) { const W = usable.width, H = usable.height, R = 3, row = new Uint8Array(from.length); for (let y = 0; y < H; y += 1) { let l = -99; for (let x = 0; x < W + R; x += 1) { if (x < W && !(from[y * W + x] >>> 24)) l = x; if (x >= R && x - l <= 2 * R) row[y * W + x - R] = 1; } } for (let x = 0; x < W; x += 1) { let l = -99; for (let y = 0; y < H + R; y += 1) { if (y < H && row[y * W + x]) l = y; if (y >= R && y - l <= 2 * R) to[(y - R) * W + x] = 0; } } }
+    const made = empty === from.length ? null : page; plateOf = { bitmap: new WeakRef(bitmap), page: made }; return made; } catch { return whitePageFor(bitmap.width, bitmap.height); }
+};
 const isAiLayerName = (name: string) => name.startsWith("AI:");
 
 const invalidateBitmapRenderCaches = (bitmap: ImageData | null) => {
@@ -5356,7 +5368,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
         .map(otherLayerResolution)
         .reverse()
         .filter((resolution): resolution is PausedLayerResolution => resolution !== null);
-      if (activeBitmap && cutOn.value && (activeLayerForRender.id === aiLayerForBackground() || isAiLayerName(activeLayerForRender.name))) { const page = whitePageFor(activeBitmap.width, activeBitmap.height); if (page) belowLayers.push({ bitmap: page, textObjects: [], symbolInstances: undefined }); }
+      if (activeBitmap && cutOn.value && (activeLayerForRender.id === aiLayerForBackground() || isAiLayerName(activeLayerForRender.name))) { const page = whitePlateFor(activeBitmap); if (page) belowLayers.push({ bitmap: page, textObjects: [], symbolInstances: undefined }); }
       renderPausedLayersToTargetCanvas(getBackgroundCanvas(), belowLayers);
       renderPausedLayersToTargetCanvas(getForegroundCanvas(), aboveLayers);
       const alreadyPresented = debugCaller === "useEffect:paused-render-sync" && drawingCanvasRef.current?.takePresentedRasterCommit(activeBitmap);
@@ -10285,6 +10297,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
         let still: Uint8ClampedArray | null = null; try { still = picks.length >= 3 ? stillBackground(picks) : null; } catch (error) { console.warn("[background] still failed", error); still = null; }
         stills.push(still);
       }
+      const before = stillsRef.current;
       stillsRef.current = { frames, shots, stills, size, origin, space };
       const total = Math.max(1, ...layersRef.current.filter((layer) => layer.name !== BACKGROUND_LAYER_NAME).map((layer) => layer.timelineFrames.length));
       const old = layersRef.current.find((layer) => layer.name === BACKGROUND_LAYER_NAME) ?? null;
@@ -10294,9 +10307,20 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
       let same = false;
       // (Dec 3) a saved project keeps the layer's picture cropped to what is painted: it is compared where it lies, not only when it has the very same size
       if (firstOld) { const u = getUsableBitmap(firstOld), box = u ? rasterBoxInSpace(firstOld, space) : null; if (u && box && Math.abs(box.width - u.width) <= 0.5 && Math.abs(box.height - u.height) <= 0.5 && u.width * u.height > 0.2 * gw * gh) { const L = Math.round(box.left) - gx, T = Math.round(box.top) - gy; let off = 0, n = 0; for (let y = 3; y < u.height; y += 9) for (let x = 3; x < u.width; x += 11) { const X = x + L, Y = y + T; if (X < 0 || Y < 0 || X >= gw || Y >= gh) continue; const i = 4 * (y * u.width + x), j = 4 * (Y * gw + X); n += 1; if (Math.abs(u.data[i] - first[j]) + Math.abs(u.data[i + 1] - first[j + 1]) + Math.abs(u.data[i + 2] - first[j + 2]) > 60) off += 1; } same = n > 200 && off < 0.15 * n; } }
-      if (same && old && old.timelineFrames.length === total) { setCutTick((n) => n + 1); return; }
+      // (Dec 3, teal crumbs on the rock while playing: the crystal had been made bigger, the layer still showed the place from before) the AI's pictures changed: the
+      // layer is brought up to date - but whatever HE drew on it (what is not the place as it was) stays
+      const was = before && before.size[0] === gw && before.size[1] === gh && before.origin[0] === gx && before.origin[1] === gy && before.stills.length === stills.length ? before.stills : null;
+      const fresh = (bm: ImageData, prev: Uint8ClampedArray, next: Uint8ClampedArray): ImageData | null => {
+        let news = 0; for (let i = 0; i < next.length; i += 4) if (Math.abs(prev[i] - next[i]) + Math.abs(prev[i + 1] - next[i + 1]) + Math.abs(prev[i + 2] - next[i + 2]) > 30) news += 1; if (news < 40) return null;
+        const u = getUsableBitmap(bm), box = u ? rasterBoxInSpace(bm, space) : null; if (!u || !box || Math.abs(box.width - u.width) > 0.5 || Math.abs(box.height - u.height) > 0.5) return null;
+        const out = new ImageData(new Uint8ClampedArray(next), gw, gh), L = Math.round(box.left) - gx, T = Math.round(box.top) - gy;
+        for (let y = 0; y < u.height; y += 1) { const sy = y + T; if (sy < 0 || sy >= gh) continue; for (let x = 0; x < u.width; x += 1) { const sx = x + L; if (sx < 0 || sx >= gw) continue; const i = 4 * (y * u.width + x), j = 4 * (sy * gw + sx); if (Math.abs(u.data[i] - prev[j]) + Math.abs(u.data[i + 1] - prev[j + 1]) + Math.abs(u.data[i + 2] - prev[j + 2]) <= 36 && Math.abs(u.data[i + 3] - prev[j + 3]) < 40) continue; for (let c = 0; c < 4; c += 1) out.data[j + c] = u.data[i + c]; } }
+        return out;
+      };
+      const keptOld = same && old ? old.timelineFrames.filter((frame) => frame.cellType === "keyframe" && frame.bitmap).map((frame) => frame.bitmap as ImageData) : [], renewed = keptOld.map((bm, k) => (was?.[k] && stills[k] ? fresh(bm, was[k]!, stills[k]!) : null));
+      if (same && old && old.timelineFrames.length === total && !renewed.some(Boolean)) { setCutTick((n) => n + 1); return; }
       const pictures = stills.map((still) => (still ? new ImageData(new Uint8ClampedArray(still), size[0], size[1]) : null));
-      if (same && old) { const kept = old.timelineFrames.filter((frame) => frame.cellType === "keyframe" && frame.bitmap).map((frame) => frame.bitmap as ImageData); pictures.forEach((_, k) => { if (kept[k]) pictures[k] = kept[k]; }); }
+      if (same && old) { pictures.forEach((_, k) => { if (keptOld[k]) pictures[k] = renewed[k] ?? keptOld[k]; }); }
       layoutBackground(pictures, shots, total);
       setCutTick((n) => n + 1);
       } catch (error) { console.warn("[background] failed", error); }

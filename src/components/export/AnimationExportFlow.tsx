@@ -44,11 +44,12 @@ import {
   writeSaveTarget,
 } from "@/src/lib/export/exportImages";
 import { createMemoryFileHandle, type MemoryFileHandle } from "@/src/lib/export/exportMemoryFile";
+import { createProjectLibraryController } from "@/src/lib/project-library/projectLibraryController";
 import styles from "./animationExport.module.css";
 import { BackButton } from "@/src/components/ui/BackButton";
 
 type Props = { origin: "home" | "workspace"; onBack: () => void; /** From the editor: open this project straight away. */ preferredProjectId?: string | null };
-type SnapshotState = { status: "loading" } | { status: "ready"; snapshot: ExportProjectSnapshot } | { status: "failed"; message: string };
+type SnapshotState = { status: "loading" } | { status: "ready"; snapshot: ExportProjectSnapshot; posterFrameIndex: number } | { status: "failed"; message: string };
 
 const errorMessage = (error: unknown) => {
   const code = error instanceof Error ? error.message : "storage_read_failed";
@@ -63,16 +64,16 @@ const formatUpdatedAt = (updatedAt: string | null) => {
   return Number.isNaN(value.getTime()) ? "Saved" : `Edited ${value.toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`;
 };
 
-function ExportThumbnail({ snapshot }: { snapshot: ExportProjectSnapshot }) {
+function ExportThumbnail({ snapshot, frame }: { snapshot: ExportProjectSnapshot; frame: number }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || snapshot.frameCount === 0) return;
     let active = true;
-    void renderCanonicalExportFrame(canvas, snapshot.project, 0).catch(() => { if (active) setFailed(true); });
+    void renderCanonicalExportFrame(canvas, snapshot.project, frame).catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
-  }, [snapshot]);
+  }, [frame, snapshot]);
   if (snapshot.frameCount === 0 || failed) return <div className={styles.thumbNote}>No preview</div>;
   return <canvas ref={canvasRef} width={240} height={135} aria-label={`${snapshot.project.title} thumbnail`} className={styles.thumbCanvas} />;
 }
@@ -489,48 +490,39 @@ export function AnimationExportFlow({ origin, onBack, preferredProjectId = null 
   const [query, setQuery] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const collectionGenerationRef = useRef(0);
+  // From the editor (SPEC-0020 Phase 5): skip the list and open the project you were working on.
+  const autoOpenedRef = useRef(false);
 
+  // (Dec 3 night: the tab went from 500 MB to 13 GB and crashed) This page opened EVERY project of the account whole, four at a time, and kept them all - for the small pictures,
+  // also when it was opened for one animation from the editor. Now: the small pictures the light way (like Open Project, projectLibraryController.ts), and only the chosen
+  // animation is opened whole.
+  const preferredRef = useRef(preferredProjectId);
   const loadCollection = useCallback(() => {
     const generation = collectionGenerationRef.current + 1;
     collectionGenerationRef.current = generation;
+    const isCurrent = () => collectionGenerationRef.current === generation, library = createProjectLibraryController(createReader);
     setLoading(true); setCollectionError(false); setMessage(null);
-    void listProjectCollection(createReader()).then(collection => {
-      if (collectionGenerationRef.current !== generation) return;
-      setEntries(collection); setLoading(false);
+    void listProjectCollection(createReader()).then(async collection => {
+      if (!isCurrent()) return;
       const available = collection.filter(candidate => candidate.classification !== "invalid");
+      // (from the editor: straight to the animation he was working on; the list is only filled when he goes to it)
+      const wanted = preferredRef.current ? available.find(entry => entry.id === preferredRef.current || entry.sourceId === preferredRef.current || entry.locator === preferredRef.current) : undefined;
+      preferredRef.current = null;
+      if (wanted) {
+        try {
+          const snapshot = await loadExportProjectSnapshot(createReader(), wanted);
+          if (!isCurrent()) return;
+          if (snapshot.frameCount > 0) { autoOpenedRef.current = true; setEntries(collection); setLoading(false); setSelectedId(wanted.id); setWatching(snapshot); return; }
+        } catch { if (!isCurrent()) return; }   // (then the list, which says what is wrong with it)
+      }
+      setEntries(collection); setLoading(false);
       setSnapshots(Object.fromEntries(available.map(entry => [entry.id, { status: "loading" } satisfies SnapshotState])));
-      let nextIndex = 0;
-      const worker = async () => {
-        while (nextIndex < available.length) {
-          const entry = available[nextIndex++];
-          try {
-            const snapshot = await loadExportProjectSnapshot(createReader(), entry);
-            if (collectionGenerationRef.current !== generation) return;
-            setSnapshots(current => ({ ...current, [entry.id]: { status: "ready", snapshot } }));
-          } catch (error) {
-            if (collectionGenerationRef.current !== generation) return;
-            setSnapshots(current => ({ ...current, [entry.id]: { status: "failed", message: errorMessage(error) } }));
-          }
-        }
-      };
-      void Promise.all(Array.from({ length: Math.min(4, available.length) }, worker));
-    }).catch(() => { if (collectionGenerationRef.current === generation) { setLoading(false); setCollectionError(true); } });
+      for (const entry of available) library.enqueueVisible(entry, (_entry, result) => setSnapshots(current => ({ ...current, [entry.id]: "project" in result ? { status: "ready", snapshot: result.project.snapshot, posterFrameIndex: result.project.posterFrameIndex } : { status: "failed", message: errorMessage(result.error) } })), isCurrent);
+    }).catch(() => { if (isCurrent()) { setLoading(false); setCollectionError(true); } });
   }, [createReader]);
 
   useEffect(loadCollection, [loadCollection]);
 
-  // From the editor (SPEC-0020 Phase 5): skip the list and open the project you were working on.
-  const autoOpenedRef = useRef(false);
-  const preferredEntryId = preferredProjectId
-    ? entries.find(entry => entry.id === preferredProjectId || entry.sourceId === preferredProjectId || entry.locator === preferredProjectId)?.id ?? null
-    : null;
-  const preferredState = preferredEntryId ? snapshots[preferredEntryId] : null;
-  useEffect(() => {
-    if (autoOpenedRef.current || !preferredEntryId || preferredState?.status !== "ready" || preferredState.snapshot.frameCount === 0) return;
-    autoOpenedRef.current = true;
-    setSelectedId(preferredEntryId);
-    setWatching(preferredState.snapshot);
-  }, [preferredEntryId, preferredState]);
   if (watching && ownerId) {
     const backToEditor = origin === "workspace" && autoOpenedRef.current;
     return <ExportAnimationPlayer snapshot={watching} ownerId={ownerId} changeLabel={backToEditor ? "Back to your animation" : "Choose another animation"} onChange={() => {
@@ -578,7 +570,7 @@ export function AnimationExportFlow({ origin, onBack, preferredProjectId = null 
               const selected = selectedId === entry.id;
               const snapshot = state?.status === "ready" ? state.snapshot : null;
               return <button key={entry.id} type="button" aria-busy={selected && busy} disabled={invalid || !snapshot?.frameCount || busy} onClick={() => void openAnimation(entry.id)} className={styles.card} aria-label={`Export ${entry.title}`}>
-                <div className={styles.cardThumb}>{snapshot ? <ExportThumbnail snapshot={snapshot} /> : state?.status === "loading" ? <span className={styles.thumbNote}>Loading preview</span> : <span className={styles.thumbNote}>Unavailable</span>}</div>
+                <div className={styles.cardThumb}>{snapshot ? <ExportThumbnail snapshot={snapshot} frame={state?.status === "ready" ? state.posterFrameIndex : 0} /> : state?.status === "loading" ? <span className={styles.thumbNote}>Loading preview</span> : <span className={styles.thumbNote}>Unavailable</span>}</div>
                 <div className={styles.cardBody}><div className={styles.cardTitle}>{entry.title}</div><div className={styles.cardMeta}>{formatUpdatedAt(entry.updatedAt)}</div><div className={snapshot?.frameCount ? styles.cardMetaReady : styles.cardMeta}>{invalid ? state?.status === "failed" ? state.message : "Unavailable" : snapshot ? snapshot.frameCount === 0 ? "Nothing drawn yet" : `${formatExportDuration(snapshot.durationSeconds)} · ${snapshot.project.document.fps} fps` : "Loading"}</div></div>
               </button>;
             })}

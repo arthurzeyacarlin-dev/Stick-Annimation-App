@@ -115,3 +115,14 @@
 :global(html[data-device="phone"]) .ticketRow { padding: 14px 12px; }
 :global(html[data-device="phone"]) .messages p, :global(html[data-device="phone"]) .textarea { font-size: 16px; }
 :global(html[data-device="tablet"]) .panel { bottom: calc(76px + max(var(--phone-tabbar-space, 0px), var(--phone-safe-bottom, 0px))); }
+
+/* (Dec 4, 19:01) Help me as a small chat */
+.chat { gap: 10px; }
+.chatLog { display: flex; flex-direction: column; gap: 8px; }
+.aiMsg { align-self: flex-start; max-width: 100%; }
+.who { font-size: 11px; font-weight: 700; color: var(--da-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.meMsg { align-self: flex-end; max-width: 85%; padding: 8px 12px; border-radius: 12px 12px 4px 12px; background: var(--da-accent, #2563eb); }
+.meMsg p { margin: 0; color: #fff; font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chatForm { display: flex; gap: 8px; align-items: flex-end; position: sticky; bottom: 0; background: inherit; }
+.chatForm .textarea { flex: 1; resize: none; min-height: 40px; max-height: 120px; }
+.chatForm .button { min-height: 40px; }

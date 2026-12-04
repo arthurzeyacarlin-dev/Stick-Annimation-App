@@ -137,27 +137,38 @@ function Tab({ view, current, onPick, children }: { view: View; current: View; o
   return <button type="button" role="tab" aria-selected={view === current} className={styles.tab} onClick={() => onPick(view)}>{children}</button>;
 }
 
-/** Help me: the next step for this screen (instant, free), "Show me", and a question box a cheap AI answers knowing the screen. */
+/** (Dec 4, 19:01, Arthur: "I want like an AI chat session... in a tiny card from the pop-up of Help me") Help me is a small chat: the
+ *  assistant's first message is the next step for this screen (instant, free, with Show me), then he talks to the cheap Help assistant
+ *  (the same /api/help-me: one question at a time, the screen note and the last turns go with it). The chat stays for the visit. */
+type Turn = { who: "me" | "ai"; text: string; error?: boolean };
+let chatLog: Turn[] = [];
 function HelpNow({ answer, focusAsk, onClose, onPerson }: { answer: Answer | null; focusAsk: number; onClose: () => void; onPerson: () => void }) {
   const [question, setQuestion] = useState("");
-  const [reply, setReply] = useState<{ text?: string; error?: string; left?: number } | null>(null);
+  const [turns, setTurns] = useState<Turn[]>(chatLog);
+  const [left, setLeft] = useState<number | undefined>(undefined);
   const [asking, setAsking] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
   const inputId = useId();
-  useEffect(() => { if (focusAsk) inputRef.current?.focus(); }, [focusAsk]);
+  useEffect(() => { inputRef.current?.focus(); }, [focusAsk]);
+  useEffect(() => { chatLog = turns; endRef.current?.scrollIntoView({ block: "end" }); }, [turns, asking]);
   const send = async (event: FormEvent) => {
     event.preventDefault();
     const q = question.trim(); if (!q || asking) return;
-    setAsking(true); setReply(null);
+    const before = turns, mine: Turn[] = [...turns, { who: "me", text: q }];
+    setTurns(mine); setQuestion(""); setAsking(true);
+    let next: Turn;
     try {
       const v = readView(window.location.pathname);
-      const screen = currentBrain()?.stateNote(v) ?? `On the ${v.place} screen.`;
+      const note = currentBrain()?.stateNote(v) ?? `On the ${v.place} screen.`;
+      const earlier = before.filter((t) => !t.error).slice(-4).map((t) => `${t.who === "me" ? "He asked" : "You answered"}: ${t.text.replace(/\s+/g, " ").slice(0, 110)}`).join(" | ");
+      const screen = earlier ? `${note} Earlier in this chat: ${earlier}`.slice(0, HELP_ASK.noteChars) : note;
       const response = await fetch("/api/help-me", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: q, screen }) });
       const body = await response.json().catch(() => null) as { answer?: string; error?: string; left?: number } | null;
-      if (response.ok && body?.answer) setQuestion("");
-      setReply(response.ok && body?.answer ? { text: body.answer, left: body.left } : { error: body?.error ?? "No answer came back. Try again, or talk to a person.", left: body?.left });
-    } catch { setReply({ error: "No answer came back. Try again, or talk to a person." }); }
-    setAsking(false);
+      setLeft(body?.left);
+      next = response.ok && body?.answer ? { who: "ai", text: body.answer } : { who: "ai", text: body?.error ?? "No answer came back. Try again, or talk to a person.", error: true };
+    } catch { next = { who: "ai", text: "No answer came back. Try again, or talk to a person.", error: true }; }
+    setTurns([...mine, next]); setAsking(false);
   };
   const act = (a: NonNullable<Answer["actions"]>[number]) => {
     onClose();
@@ -170,27 +181,34 @@ function HelpNow({ answer, focusAsk, onClose, onPerson }: { answer: Answer | nul
   };
   const canShow = answer?.showMe ? Boolean(findTarget(answer.showMe)) : false;
   return (
-    <div className={styles.now}>
-      {answer && (
-        <div className={styles.answer} data-help-answer="">
-          <strong>{answer.title}</strong>
-          <p>{answer.text}</p>
-          {answer.steps && answer.steps.length > 0 && <ol>{answer.steps.map((s) => <li key={s}>{s}</li>)}</ol>}
-          <div className={styles.answerGo}>
-            {canShow && <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => { onClose(); showMe(answer.showMe!); }}>Show me</button>}
-            {answer.actions?.map((a) => <button key={a.label} type="button" className={styles.button} onClick={() => act(a)}>{a.label}</button>)}
+    <div className={`${styles.now} ${styles.chat}`}>
+      <div className={styles.chatLog} aria-live="polite">
+        {answer && (
+          <div className={`${styles.answer} ${styles.aiMsg}`} data-help-answer="">
+            <span className={styles.who}>Assistant</span>
+            <strong>{answer.title}</strong>
+            <p>{answer.text}</p>
+            {answer.steps && answer.steps.length > 0 && <ol>{answer.steps.map((s) => <li key={s}>{s}</li>)}</ol>}
+            <div className={styles.answerGo}>
+              {canShow && <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => { onClose(); showMe(answer.showMe!); }}>Show me</button>}
+              {answer.actions?.map((a) => <button key={a.label} type="button" className={styles.button} onClick={() => act(a)}>{a.label}</button>)}
+            </div>
           </div>
-        </div>
-      )}
-      <form className={styles.askForm} onSubmit={(event) => void send(event)}>
-        <label htmlFor={inputId} className={styles.askLabel}>Ask anything</label>
-        <textarea id={inputId} ref={inputRef} className={styles.textarea} rows={2} maxLength={HELP_ASK.questionChars} value={question} placeholder="Like: how do I change his shirt colour?"
+        )}
+        {turns.map((t, i) => t.who === "me"
+          ? <div key={i} className={styles.meMsg}><p>{t.text}</p></div>
+          : <div key={i} className={`${styles.reply} ${styles.aiMsg}`} role={t.error ? "alert" : undefined}><span className={styles.who}>Assistant</span><p className={t.error ? styles.error : undefined}>{t.text}</p></div>)}
+        {asking && <div className={`${styles.reply} ${styles.aiMsg}`}><span className={styles.who}>Assistant</span><p>Thinking…</p></div>}
+        <div ref={endRef} />
+      </div>
+      <form className={styles.chatForm} onSubmit={(event) => void send(event)}>
+        <label htmlFor={inputId} className={styles.srOnly}>Ask the assistant</label>
+        <textarea id={inputId} ref={inputRef} className={styles.textarea} rows={1} maxLength={HELP_ASK.questionChars} value={question} placeholder="Ask the assistant anything…"
           onChange={(event) => setQuestion(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void send(event); } }} />
-        <button type="submit" className={`${styles.button} ${styles.primary}`} disabled={asking || !question.trim()}>{asking ? "Thinking…" : "Ask"}</button>
+        <button type="submit" className={`${styles.button} ${styles.primary}`} disabled={asking || !question.trim()} aria-label="Send">Send</button>
       </form>
-      {reply && (reply.text ? <div className={styles.reply} role="status"><p>{reply.text}</p></div> : <p role="alert" className={styles.error}>{reply.error}</p>)}
       <p className={styles.askFoot}>
-        {reply?.left !== undefined ? `Free: ${reply.left} of ${HELP_ASK.perDay} questions left today.` : `Free: ${HELP_ASK.perDay} questions a day.`}{" "}
+        {left !== undefined ? `Free: ${left} of ${HELP_ASK.perDay} questions left today.` : `Free: ${HELP_ASK.perDay} questions a day.`}{" "}
         <button type="button" className={styles.linkButton} onClick={onPerson}>Talk to a person</button>
         {" · "}<Link href="/assistant" className={styles.link}>Full Help chat</Link>
       </p>
@@ -315,10 +333,10 @@ function TicketThread({ ticket, onBack, onSent }: { ticket: MyTicket; onBack: ()
 function HelpIcon() {
   return (
     <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      {/* (Dec 4, Arthur: "I don't like the icon... choose a better icon") a life ring: the sign for help */}
+      {/* (Dec 4, 19:01, Arthur: "maybe a question mark, for simplest form") */}
       <circle cx="12" cy="12" r="9.5" />
-      <circle cx="12" cy="12" r="4" />
-      <path d="m5.3 5.3 3.9 3.9M14.8 14.8l3.9 3.9M14.8 9.2l3.9-3.9M9.2 14.8l-3.9 3.9" />
+      <path d="M9.4 9.3a2.7 2.7 0 0 1 5.2 1c0 1.8-2.6 2.3-2.6 3.8" />
+      <path d="M12 17.2h.01" />
     </svg>
   );
 }

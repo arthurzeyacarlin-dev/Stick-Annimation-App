@@ -10,7 +10,7 @@
 // Design: docs/FABLE_REVIEW_GUIDED_SETUP_DEC4.md. It never acts for him, never touches drawing, the AI, saving or money.
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { currentTutorial, subscribeTeach, tutorialContinue, tutorialDo } from "@/src/lib/learn/teach";
 import { cardStyles, readView } from "@/src/components/learn/HelpCard";
 import type { Coach } from "@/src/lib/learn/tutorial";
@@ -27,6 +27,7 @@ const rectOf = (el: HTMLElement): Rect => { const r = el.getBoundingClientRect()
 
 export function Tutorial() {
   const pathname = usePathname() ?? "/";
+  const router = useRouter();
   const [, setTick] = useState(0);
   const [ring, setRing] = useState<Rect | null>(null);
   const [leaving, setLeaving] = useState(false);
@@ -92,6 +93,20 @@ export function Tutorial() {
     </div>);
 
   if (!t.active || !coach) return null;
+  // (Dec 4, 20:43: the Home card followed him into the editor) on another screen than the step's: one quiet line and a way back, no ring
+  if (coach.where !== "any" && coach.where !== place && place !== "other") {
+    const back = () => {
+      if (coach.where === "home") { router.push("/"); return; }
+      if (coach.where === "editor") { const open = document.querySelector<HTMLElement>('[data-tour="recent"] button, [data-tour="open-project"]'); if (open) open.click(); else router.push("/"); }
+    };
+    return box(
+      <div className="hcard tut-coach tut-paused" data-phone={phone ? "" : undefined} role="status">
+        <span>Tutorial · step {coach.n} of {coach.of} · paused{coach.where === "home" && place === "editor" ? " · to go on: File → Back to Home" : ""}</span>
+        {coach.where !== "export" && !(coach.where === "home" && place === "editor") && <button type="button" className="hcard-main" onClick={back}>{coach.where === "home" ? "Back to Home" : place === "home" ? "Open my animation" : "Back to it"}</button>}
+        <button type="button" className="tut-quiet" onClick={() => setLeaving(true)}>Leave</button>
+        {leaving && <span className="tut-confirm">Leave the tutorial? <button type="button" className="hcard-plain" onClick={() => { setLeaving(false); tutorialDo("leave"); }}>Leave</button> <button type="button" className="hcard-main" onClick={() => setLeaving(false)}>Keep going</button></span>}
+      </div>);
+  }
   // (anchored: bottom centre; top centre only when the lit button would be under the card)
   // (in the editor the bottom holds the timeline: the card sits at the top there, unless the lit button is up there)
   const top = place === "editor" ? !(ring && ring.top < 200) : Boolean(ring && ring.top + ring.height > window.innerHeight - 230);
@@ -100,7 +115,7 @@ export function Tutorial() {
   const canvasMid = cv && cv.width > 300 ? Math.max(200, cv.left + cv.width / 2) : null;
   const act = (b: Coach["buttons"][number]) => {
     if (b.do === "idea") { const input = document.querySelector<HTMLTextAreaElement | HTMLInputElement>('[data-tour="animate-home"] textarea, [data-tour="animate-home"] input'); if (input) { const proto = Object.getPrototypeOf(input) as object, set = Object.getOwnPropertyDescriptor(proto, "value")?.set; set?.call(input, IDEAS[Math.floor(Math.random() * IDEAS.length)]); input.dispatchEvent(new Event("input", { bubbles: true })); input.focus(); } return; }
-    tutorialDo(b.do === "next" ? "next" : b.do === "skip" ? "skip" : "done");
+    tutorialDo(b.do);
   };
   return box(<>
     {ring && coach.dim && <div className="tut-dim" aria-hidden="true" style={ring} />}
@@ -147,5 +162,7 @@ const tutorialStyles = `
 @keyframes tut-pulse { 0%, 100% { box-shadow: 0 0 0 2px var(--da-accent, #0066ff), 0 0 18px rgba(0, 102, 255, .45); } 50% { box-shadow: 0 0 0 3px var(--da-accent, #0066ff), 0 0 30px rgba(0, 102, 255, .7); } }
 @media (prefers-reduced-motion: reduce) { .tut-ring { animation: none; } }
 .hcard.tut-continue { bottom: auto; top: 76px; padding: 8px 44px 8px 8px; }
+.hcard.tut-paused { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; width: auto; max-width: calc(100vw - 24px); color: var(--da-muted, #8a8a94); font-size: 13px; font-weight: 600; }
+.tut-confirm { display: flex; align-items: center; gap: 8px; color: var(--da-text-2, #d2d2d7); }
 .hcard.tut-continue[data-phone] { top: auto; bottom: 76px; }
 `;

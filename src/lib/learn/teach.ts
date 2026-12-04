@@ -51,7 +51,7 @@ function saveTutorial(next: TutorialRecord) {
   });
 }
 /** the tutorial's buttons (Tutorial.tsx) */
-export function tutorialDo(what: "start" | "leave" | "close" | "next" | "skip" | "done") {
+export function tutorialDo(what: "start" | "leave" | "close" | "next" | "skip" | "done" | "mf" | "ai") {
   if (!tutorial) return;
   if (what === "start") tutorial.start(); else if (what === "leave") tutorial.leave(); else if (what === "close") tutorial.close();
   else tutorial.press(what);
@@ -123,7 +123,7 @@ async function loadTutorial(accountId: string) {
   tutorial.onRecord = (next) => {
     saveTutorial(next);
     // (the two must-reads ARE tutorial steps 2 and 5: never taught twice)
-    const n = tutorial?.number ?? 0, want = [...(n >= 3 || next.state === "done" && next.step === "end" ? ["gate-price"] : []), ...(n >= 6 || next.step === "end" ? ["two-ways"] : [])];
+    const n = tutorial?.number ?? 0, want = [...(n >= 3 || next.step === "end" ? ["gate-price"] : []), ...(n >= 5 || next.step === "end" ? ["two-ways"] : [])];
     if (brain && next.state !== "new" && want.some((id) => !brain!.record.seen.includes(id))) { brain.record = { ...brain.record, seen: [...new Set([...brain.record.seen, ...want])] }; save(brain.record, true); }
     tell();
   };

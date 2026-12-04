@@ -2,6 +2,7 @@
 // as it is (a mask, not a click), to Meta's SAM 2.1 (sam-test/serve.py, free, on this computer), which finds that WHOLE thing on every picture of
 // the clip. It hands back the same thing the old followers did - a mask per picture at half size - so the painting code stays as it was.
 // Proven on Arthur's own clip (axe 156/156, tree 26/26, background 26/26; docs/AI_TRACKER_PROOF_DEC4.md).
+import { statSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Half, HalfMask } from "./pieceTrack.ts";
 
@@ -17,25 +18,89 @@ export async function samReady(): Promise<boolean> {
   try { const r = await fetch(URL + "/", { signal: AbortSignal.timeout(1500) }); return r.ok; } catch { return false; }
 }
 
-/** the thing he marked on picture `own` (a half-size mask), found on every picture. more = his corrections on other pictures. null = no tracker / it failed */
-export async function samTrack(file: (i: number) => string, count: number, own: number, mark: HalfMask, hw: number, hh: number, more: { picture: number; mask: HalfMask }[] = []): Promise<Map<number, HalfMask> | null> {
-  return (await samAsk(file, count, own, mark, hw, hh, more, false))?.masks ?? null;
+/** (Dec 4, 20:30 review: one edit asked Meta two to five times over the whole clip, the asks queued and none was ever stopped) ONE RUN per mark.
+ *  It starts at once and fills in as Meta sends picture after picture (his picture first, then outwards both ways). In the same pass Meta
+ *  follows his mark, the whole thing round it (when the model finds one 3x his mark or more) and his mark filled in (when `filled` is given).
+ *  Kept per clip + picture + mark: a second asker for the same mark waits on the same run. The newest run of a clip wins on the service:
+ *  an older one stops within a picture (it then ends with `stopped`, and is forgotten here so a later ask starts it again). */
+export type SamRun = {
+  key: string; clip: string; of: number; own: number;
+  masks: Map<number, HalfMask>; wholeMasks: Map<number, HalfMask>; filledMasks: Map<number, HalfMask>;
+  scores: Map<number, number>; wholeScores: Map<number, number>; filledScores: Map<number, number>;
+  whole: HalfMask | null; grid: number; groups: string[]; sPerPicture: number; frames: number; started: number;
+  /** pictures answered so far (found or not there) */ found(): number;
+  /** answered when every picture a..b is in (or the run ended) */ wait(a: number, b: number): Promise<void>;
+  /** true = every picture answered; false = it failed, was stopped or there is no service */ done: Promise<boolean>;
+  ok: boolean; stopped: boolean; ended: boolean; cancel(): void;
+};
+const runs = ((globalThis as { samRuns?: SamRun[] }).samRuns ??= []);   // (kept on the server itself: Next loads the code again, the runs stay)
+const hashOf = (m: HalfMask | null | undefined): string => { if (!m) return "-"; let h = 2166136261; for (let i = 0; i < m.m.length; i += 1) if (m.m[i]) { h ^= i; h = Math.imul(h, 16777619); } return `${m.x0},${m.y0},${m.w}x${m.h},${m.count},${(h >>> 0).toString(36)}`; };
+const stampOf = (file0: string): string => { try { return `${dirname(file0)}|${statSync(dirname(file0)).mtimeMs}`; } catch { return dirname(file0); } };
+
+export function samRun(file: (i: number) => string, count: number, own: number, mark: HalfMask, hw: number, hh: number, opt: { more?: { picture: number; mask: HalfMask }[]; filled?: HalfMask | null; box?: [number, number, number, number]; whole?: boolean } = {}): SamRun {
+  const clip = dirname(file(0)), stamp = stampOf(file(0)), more = opt.more ?? [], wantWhole = opt.whole !== false && !opt.box && !more.length;
+  const base = `${stamp}|${count}|${own}|${hw}x${hh}|${hashOf(mark)}|${opt.box?.join(",") ?? ""}|${more.map((x) => `${x.picture}:${hashOf(x.mask)}`).join(";")}`;
+  // (a run that already follows more than is asked is as good: the filled shape or the whole thing are extra objects of the same pass)
+  const hit = runs.find((r) => r.key.startsWith(base + "|") && !r.stopped && (r.ok || !r.ended) && (!opt.filled || r.key.endsWith("|filled")) && (!wantWhole || !r.key.includes("|nowhole")));
+  if (hit) return hit;
+  // (the clip was built again: its old runs say nothing any more; 8 kept per clip)
+  for (let i = runs.length - 1; i >= 0; i -= 1) if (runs[i].clip === clip && !runs[i].key.startsWith(stamp + "|")) runs.splice(i, 1);
+  const key = `${base}|${wantWhole ? "whole" : "nowhole"}|${opt.filled ? "filled" : "plain"}`;
+  const seen = new Set<number>(), waiters: { a: number; b: number; go: () => void }[] = [], ctl = new AbortController(), job = Math.random().toString(36).slice(2, 10);
+  let finish: (v: boolean) => void = () => undefined;
+  const run: SamRun = { key, clip, of: count, own, masks: new Map(), wholeMasks: new Map(), filledMasks: new Map(), scores: new Map(), wholeScores: new Map(), filledScores: new Map(),
+    whole: null, grid: 0, groups: [], sPerPicture: 0, frames: 0, started: performance.now(), found: () => seen.size,
+    wait: (a, b) => new Promise<void>((go) => { const a2 = Math.max(0, a), b2 = Math.min(count - 1, b); let all = true; for (let i = a2; i <= b2 && all; i += 1) if (!seen.has(i)) all = false; if (all || run.ended) go(); else waiters.push({ a: a2, b: b2, go }); }),
+    done: new Promise<boolean>((go) => { finish = go; }), ok: false, stopped: false, ended: false,
+    cancel: () => { if (run.ended) return; ctl.abort(); void fetch(URL + "/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ clip, job }), signal: AbortSignal.timeout(3000) }).catch(() => undefined); } };
+  const end = (ok: boolean) => { if (run.ended) return; run.ended = true; run.ok = ok; for (const w of waiters.splice(0)) w.go(); if (!ok) { const k = runs.indexOf(run); if (k >= 0) runs.splice(k, 1); } finish(ok); };
+  const tell = () => { for (let k = waiters.length - 1; k >= 0; k -= 1) { const w = waiters[k]; let all = true; for (let i = w.a; i <= w.b && all; i += 1) if (!seen.has(i)) all = false; if (all) { waiters.splice(k, 1); w.go(); } } };
+  runs.push(run); { const mine = runs.filter((r) => r.clip === clip); for (const r of mine.slice(0, Math.max(0, mine.length - 8))) runs.splice(runs.indexOf(r), 1); } while (runs.length > 24) runs.shift();
+  void (async () => {
+    if (!(await samReady())) return end(false);
+    try {
+      // (streamed: the reply starts at once, so Node's own 300 s "no answer" give-up can never hit; the lines come as Meta finds them)
+      const r = await fetch(URL + "/track", { method: "POST", headers: { "Content-Type": "application/json" }, signal: ctl.signal,
+        body: JSON.stringify({ stream: true, clip, job, layers: clip, count, own, hw, hh, whole: wantWhole, ...(opt.box ? { box: opt.box } : {}), mask: pack(mark), ...(opt.filled ? { filled: pack(opt.filled) } : {}), more: more.map((x) => ({ picture: x.picture, ...pack(x.mask) })) }) });
+      if (!r.ok || !r.body) { console.error("[multi-frame] AI tracker:", r.status, await r.text().catch(() => "")); return end(false); }
+      const dec = new TextDecoder(); let buf = "", fin = false;
+      type Line = { grid?: number; of?: number; groups?: string[]; whole?: Packed; k?: number; s?: number; done?: boolean; stopped?: boolean; why?: string; error?: string; frames_s?: number; track_s?: number; mask?: Packed | null; mask_score?: number; filled?: Packed | null; filled_score?: number } & Record<string, unknown>;
+      const take = (j: Line) => {
+        if (j.grid !== undefined) { run.grid = j.grid; run.groups = j.groups ?? []; run.whole = j.whole ? unpack(j.whole) : null; run.frames = j.frames_s ?? 0; return; }
+        if (j.k !== undefined) { const k = j.k;
+          for (const [g, M, S] of [["mask", run.masks, run.scores], ["whole", run.wholeMasks, run.wholeScores], ["filled", run.filledMasks, run.filledScores]] as const) {
+            if (!(g in j)) continue; const p = j[g] as Packed | null; if (p) { const m = unpack(p); if (m.count >= 4) M.set(k, m); } S.set(k, j[`${g}_score`] as number); }
+          if (j.s) run.sPerPicture = j.s; seen.add(k); tell(); return; }
+        if (j.done) { fin = true; console.log(`[multi-frame] AI tracker: found on ${run.masks.size} of ${count} in ${((performance.now() - run.started) / 1000).toFixed(1)} s (frames ${j.frames_s} s, tracking ${j.track_s} s, one pass: ${run.groups.join(" + ")})${run.whole ? `, the whole thing ${run.whole.count} px for his ${mark.count}` : ""}`); return; }
+        if (j.stopped) { run.stopped = true; console.log(`[multi-frame] AI tracker: stopped after ${seen.size} of ${count} pictures (${j.why === "newer" ? "a newer mark on this clip" : j.why ?? "cancelled"})`); return; }
+        if (j.error) console.error("[multi-frame] AI tracker:", j.error);
+      };
+      for await (const chunk of r.body as unknown as AsyncIterable<Uint8Array>) {
+        buf += dec.decode(chunk, { stream: true }); let nl: number;
+        while ((nl = buf.indexOf("\n")) >= 0) { const line = buf.slice(0, nl); buf = buf.slice(nl + 1); if (line.trim()) take(JSON.parse(line) as Line); }
+      }
+      if (buf.trim()) take(JSON.parse(buf) as Line);
+      end(fin && !run.stopped);
+    } catch (e) { if (!ctl.signal.aborted) console.error("[multi-frame] AI tracker failed:", e); else console.log("[multi-frame] AI tracker: stopped (the asker is gone)"); run.stopped = ctl.signal.aborted; end(false); }
+  })();
+  return run;
 }
 
-/** (Dec 4) whole = true: the model first picks the WHOLE thing his mark is on (on his picture) and follows that; it is handed back as `whole` */
+/** how far the newest run of this clip (layers folder) is: for the page's counter ("Finding it… 64 of 242") */
+export function samProgress(layers: string): { found: number; of: number; sPerPicture: number; done: boolean } | null {
+  const r = [...runs].reverse().find((x) => x.clip === layers); return r ? { found: r.found(), of: r.of, sPerPicture: r.sPerPicture, done: r.ended } : null;
+}
+
+/** the thing he marked on picture `own` (a half-size mask), found on every picture. more = his corrections on other pictures. null = no tracker / it failed */
+export async function samTrack(file: (i: number) => string, count: number, own: number, mark: HalfMask, hw: number, hh: number, more: { picture: number; mask: HalfMask }[] = []): Promise<Map<number, HalfMask> | null> {
+  const run = samRun(file, count, own, mark, hw, hh, { more }); return (await run.done) ? run.masks : null;
+}
+
+/** (Dec 4) whole = true: the WHOLE thing his mark is on (picked by the model on his picture) is followed; it is handed back as `whole`.
+ *  (Dec 4 one pass: read from the same run as samTrack - the whole thing is one more object of that pass) */
 export async function samAsk(file: (i: number) => string, count: number, own: number, mark: HalfMask, hw: number, hh: number, more: { picture: number; mask: HalfMask }[], whole: boolean, box?: [number, number, number, number]): Promise<{ masks: Map<number, HalfMask>; whole: HalfMask | null; scores: Map<number, number> } | null> {
-  if (!(await samReady())) return null;
-  const t = performance.now();
-  try {
-    const r = await fetch(URL + "/track", { method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(15 * 60_000),
-      body: JSON.stringify({ layers: dirname(file(0)), count, own, hw, hh, whole, ...(box ? { box } : {}), mask: pack(mark), more: more.map((x) => ({ picture: x.picture, ...pack(x.mask) })) }) });
-    const j = (await r.json()) as { masks?: Record<string, Packed>; whole?: Packed; scores?: Record<string, number>; error?: string; frames_s?: number; track_s?: number };
-    if (!r.ok || !j.masks) { console.error("[multi-frame] AI tracker:", j.error ?? r.status); return null; }
-    const out = new Map<number, HalfMask>(); for (const [k, p] of Object.entries(j.masks)) { const m = unpack(p); if (m.count >= 4) out.set(Number(k), m); }
-    console.log(`[multi-frame] AI tracker: found on ${out.size} of ${count} in ${((performance.now() - t) / 1000).toFixed(1)} s (frames ${j.frames_s} s, tracking ${j.track_s} s)${j.whole ? `, the whole thing ${j.whole.count} px for his ${mark.count}` : ""}`);
-    const scores = new Map<number, number>(); for (const [k, v] of Object.entries(j.scores ?? {})) scores.set(Number(k), v);
-    return { masks: out, whole: j.whole ? unpack(j.whole) : null, scores };
-  } catch (e) { console.error("[multi-frame] AI tracker failed:", e); return null; }
+  const run = samRun(file, count, own, mark, hw, hh, { more, ...(box ? { box } : {}) }); if (!(await run.done)) return null;
+  return whole && run.whole && run.groups.includes("whole") ? { masks: run.wholeMasks, whole: run.whole, scores: run.wholeScores } : { masks: run.masks, whole: null, scores: run.scores };
 }
 
 /** how much of a lies inside b (0..1) */

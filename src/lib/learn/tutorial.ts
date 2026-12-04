@@ -7,18 +7,22 @@
 import type { Note, Place } from "./brain.ts";
 
 export type TutorialState = "new" | "active" | "left" | "done";
-export type StepId = "ask" | "plan" | "making" | "watch" | "mf-on" | "mf-change" | "mf-go" | "ai-way" | "longer" | "longer-wait" | "export-open" | "export-go" | "end";
+// (Dec 4, 20:39, Arthur: "shows them the main interface, shows them the editor, edit your video with Multi-Frame or the AI animator, make it
+// longer. Export comes when the video is fully done") the order of the steps
+export type StepId = "home" | "ask" | "plan" | "making" | "editor" | "watch" | "edit-pick" | "mf-on" | "mf-change" | "mf-go" | "ai-edit" | "ai-edit-wait" | "longer" | "longer-wait" | "export-open" | "export-go" | "end";
 export type TutorialRecord = { state: TutorialState; step: StepId; startedAt: number };
 /** what the screen needs to know to draw the coach card: the words, the real button to ring (a CSS selector, tried in order), the buttons */
-export type Coach = { id: StepId; n: number; of: number; title: string; text: string; lit: string[]; dim: boolean;
-  buttons: { label: string; do: "next" | "skip" | "idea" | "done"; main?: boolean }[] };
+/** where: the screen the step happens on. Somewhere else = the card shrinks to one line with a way back (Tutorial.tsx); it never nags */
+export type Coach = { id: StepId; n: number; of: number; title: string; text: string; lit: string[]; dim: boolean; where: "home" | "editor" | "export" | "any";
+  buttons: { label: string; do: "next" | "skip" | "idea" | "done" | "mf" | "ai"; main?: boolean }[] };
 
 export const STEPS = 7;
-export const ORDER: StepId[] = ["ask", "plan", "making", "watch", "mf-on", "mf-change", "mf-go", "ai-way", "longer", "longer-wait", "export-open", "export-go", "end"];
-const NUMBER: Record<StepId, number> = { ask: 1, plan: 2, making: 3, watch: 4, "mf-on": 5, "mf-change": 5, "mf-go": 5, "ai-way": 5, longer: 6, "longer-wait": 6, "export-open": 7, "export-go": 7, end: 7 };
+export const ORDER: StepId[] = ["home", "ask", "plan", "making", "editor", "watch", "edit-pick", "mf-on", "mf-change", "mf-go", "ai-edit", "ai-edit-wait", "longer", "longer-wait", "export-open", "export-go", "end"];
+// 1 the main interface · 2 make it with the AI (ask, plan, making) · 3 the editor (tour, watch) · 4 edit it (Multi-Frame or the AI) · 5 make it longer · 6 export · 7 done
+const NUMBER: Record<StepId, number> = { home: 1, ask: 2, plan: 2, making: 2, editor: 3, watch: 3, "edit-pick": 4, "mf-on": 4, "mf-change": 4, "mf-go": 4, "ai-edit": 4, "ai-edit-wait": 4, longer: 5, "longer-wait": 5, "export-open": 6, "export-go": 6, end: 7 };
 /** a NEW account: no teach record and no projects (the same rule as brain.ts startRecord) */
 export function startTutorial(input: { hadRecord: boolean; projects: number; now: number }): TutorialRecord {
-  return { state: !input.hadRecord && input.projects === 0 ? "new" : "done", step: "ask", startedAt: input.now };
+  return { state: !input.hadRecord && input.projects === 0 ? "new" : "done", step: "home", startedAt: input.now };
 }
 export function readTutorial(value: unknown): TutorialRecord | null {
   if (!value || typeof value !== "object") return null;
@@ -47,19 +51,20 @@ export class Tutorial {
   /** "I'll look around first" on the welcome, or Leave → Leave */
   leave() { if (this.record.state !== "done") this.set({ state: "left" }); }
   /** Home's Continue button. steps 4 to 7 need his animation: hasAnimation false = back to step 1 */
-  continue(hasAnimation: boolean) { this.set({ state: "active", ...(!hasAnimation && NUMBER[this.record.step] >= 4 ? { step: "ask" as StepId } : {}) }); }
+  continue(hasAnimation: boolean) { this.set({ state: "active", ...(!hasAnimation && NUMBER[this.record.step] >= 3 ? { step: "ask" as StepId } : {}) }); }
   /** the X on Home's Continue button, or Done on the end card: never by itself again (Settings → Help restarts it) */
   close() { this.set({ state: "done" }); }
   /** (development only: a test account becomes a brand-new one again, to click the welcome through) */
-  reset(now: number) { this.failed = false; this.cant = 0; this.set({ state: "new", step: "ask", startedAt: now }); }
-  restart(now: number) { this.failed = false; this.cant = 0; this.set({ state: "active", step: "ask", startedAt: now }); }
+  reset(now: number) { this.failed = false; this.cant = 0; this.set({ state: "new", step: "home", startedAt: now }); }
+  restart(now: number) { this.failed = false; this.cant = 0; this.set({ state: "active", step: "home", startedAt: now }); }
   /** a button on the coach card */
-  press(what: "next" | "skip" | "done") {
+  press(what: "next" | "skip" | "done" | "mf" | "ai") {
     if (!this.active) return;
     const s = this.record.step;
     if (what === "done" && s === "end") { this.close(); return; }
-    if (what === "next" && s === "ai-way") { this.go("longer"); return; }
-    if (what === "skip") { if (NUMBER[s] === 5) this.go("longer"); else if (NUMBER[s] === 6) this.go("export-open"); }
+    if (what === "next") { if (s === "home") this.go("ask"); else if (s === "editor") this.go("watch"); return; }
+    if (s === "edit-pick" && (what === "mf" || what === "ai")) { this.go(what === "mf" ? "mf-on" : "ai-edit"); return; }
+    if (what === "skip") { if (NUMBER[s] === 4) this.go("longer"); else if (NUMBER[s] === 5) this.go("export-open"); }
   }
 
   /** what happened (the same notes the struggle detector hears) */
@@ -71,11 +76,14 @@ export class Tutorial {
     switch (s) {
       case "ask": if ((n.kind === "animate" && n.from === "home") || n.kind === "ai-sent") this.go("plan"); return;
       case "plan": if (n.kind === "animate" && n.from === "plan") this.go("making"); return;
-      case "making": if (n.kind === "landed") this.go("watch"); return;
-      case "watch": if (n.kind === "watched") this.go("mf-on"); return;
+      case "making": if (n.kind === "landed") this.go("editor"); return;
+      case "watch": if (n.kind === "watched") this.go("edit-pick"); return;
+      case "edit-pick": if (n.kind === "mf-on") this.go("mf-change"); else if (n.kind === "ai-sent") this.go("ai-edit-wait"); return;
       case "mf-on": if (n.kind === "mf-on") this.go("mf-change"); return;
       case "mf-change": if (n.kind === "mf-change-waiting") this.go("mf-go"); else if (n.kind === "mf-cant") this.cant += 1; return;
-      case "mf-go": if (n.kind === "mf-done") this.go("ai-way"); else if (n.kind === "mf-cant") { this.cant += 1; this.set({ step: "mf-change" }); } return;
+      case "ai-edit": if (n.kind === "ai-sent") this.go("ai-edit-wait"); return;
+      case "ai-edit-wait": if (n.kind === "landed") this.go("longer"); return;
+      case "mf-go": if (n.kind === "mf-done") this.go("longer"); else if (n.kind === "mf-cant") { this.cant += 1; this.set({ step: "mf-change" }); } return;
       case "longer": if (n.kind === "ai-sent") this.go("longer-wait"); return;
       case "longer-wait": if (n.kind === "landed") this.go("export-open"); return;
       case "export-open": if (n.kind === "place" && n.place === "export") this.go("export-go"); return;
@@ -87,10 +95,13 @@ export class Tutorial {
   /** the coach card for the step he is on (null = nothing to show: not active, or the welcome/end cards, which the screen draws itself) */
   coach(v: { place: Place; phone: boolean; aiOpen: boolean; planCard: boolean; hasAnimation: boolean }): Coach | null {
     if (!this.active || this.record.step === "end") return null;
-    const s = this.record.step, n = NUMBER[s], c = (title: string, text: string, lit: string[], buttons: Coach["buttons"] = [], dim = false): Coach => ({ id: s, n, of: STEPS, title, text, lit, dim, buttons });
+    const s = this.record.step, n = NUMBER[s], where: Coach["where"] = s === "home" ? "home" : s === "ask" ? (v.place === "editor" && v.aiOpen ? "editor" : "home") : s === "plan" || s === "making" ? "any" : s === "export-go" ? "export" : "editor";
+    const c = (title: string, text: string, lit: string[], buttons: Coach["buttons"] = [], dim = false): Coach => ({ id: s, n, of: STEPS, title, text, lit, dim, where, buttons });
     const skip = { label: "Skip this step", do: "skip" as const };
     const twoCant = this.cant >= 2;
     switch (s) {
+      case "home":
+        return c("This is Home", "Start a new animation in the box at the top. Your saved animations are below it, and your credits are at the top right. Let's make one now.", ['[data-tour="animate-home"]'], [{ label: "Next", do: "next", main: true }]);
       case "ask":
         if (v.place === "editor" && v.aiOpen) return c("Tell the AI what happens", "Type anything, like 'a stick figure does a backflip', then send it. Nothing is made yet: you see a plan and its price first.", ['form[aria-label="AI Animator message composer"]', ".ai-top-field"], [], true);
         return c("Tell the AI what happens", "Type anything, like 'a stick figure does a backflip', then press Animate. Nothing is made yet: you see a plan and its price first.", ['[data-tour="animate-home"]'], [{ label: "Give me an idea", do: "idea" }], true);
@@ -101,23 +112,29 @@ export class Tutorial {
       case "making":
         if (this.failed) return c("That didn't work, and no credits were used", "Press Try again, or say it a bit differently.", ['form[aria-label="AI Animator message composer"]']);
         return c("Your animation is being made", "This takes a minute or two. The whole way, so you know what comes next: Animate → Watch → Change it → Make it longer → Export.", []);
+      case "editor":
+        return c("This is the editor", "Your animation is on the canvas. Each frame is one picture in the timeline at the bottom, your tools are on the left, and the AI box is at the top.", ['[data-tour="timeline"]', '[data-tour="canvas"]'], [{ label: "Next", do: "next", main: true }]);
+      case "edit-pick":
+        return c("Now edit your video", "Two ways: Multi-Frame (free) - change one thing on ONE frame and it does it on every frame. Or ask the AI - say what to change; you see the price first.", ['[data-tour="fix-frames"]', ".ai-top-field"], [{ label: "Multi-Frame", do: "mf", main: true }, { label: "Ask the AI", do: "ai" }, skip]);
+      case "ai-edit":
+        return c("Ask the AI to change it", "Type what to change, like 'make him jump higher', and send it. You see the plan and its price before anything is made.", [".ai-top-field", 'form[aria-label="AI Animator message composer"]', '[data-pe-tab="ai"]'], [skip]);
+      case "ai-edit-wait":
+        return c("The AI is on it", "Check the plan and its price, then press Animate. Your changed animation lands on the canvas.", ["[data-v1-gate] [data-v1-animate]", "[data-v1-gate]"], [skip]);
       case "watch":
         return c("It's yours. Watch it.", "These are real frames on your canvas. Press Play (or Space).", [".ai-landed-primary", '[data-tour="play"]']);
       case "mf-on":
-        return c("Now change something", "Multi-Frame is free: change one thing on ONE frame and it does the same change on every frame. Turn it on.", ['[data-tour="fix-frames"]', ...(v.phone ? [".pe-draw-tab"] : [])], [skip]);
+        return c("Turn on Multi-Frame", "Press the Multi-Frame button. Then change one thing on ONE frame, and it does the same change on every frame.", ['[data-tour="fix-frames"]', ...(v.phone ? [".pe-draw-tab"] : [])], [skip]);
       case "mf-change":
         if (twoCant) return c("Multi-Frame needs ONE change", "Press Undo and change just one thing. Or skip this step: you can try it any time later.", ['[data-tour="undo"]'], [{ ...skip, main: true }]);
         return c("Change ONE thing on this frame", "For example: pick Fill, pick a colour, click the thing. Or rub something out.", ['[data-workspace-tool="fill"]', '[data-tour="canvas"]'], [skip]);
       case "mf-go":
         return c("Now put it on every frame", "Check the blue box is on your thing, then press the blue button.", ["[data-v1-fix-range-go]"], [skip]);
-      case "ai-way":
-        return c("Done on every frame. The other way: ask the AI", "Type something like 'make him jump higher' in the AI box at the top. You always see the price first.", [".ai-top-field", '[data-pe-tab="ai"]'], [{ label: "Next", do: "next", main: true }]);
       case "longer":
-        return c("Make it longer", "Press here and say what happens next, like 'Then he bows'. You see the price before anything is made.", ['[data-tour="longer"]', ".ai-top-field", '[data-pe-tab="ai"]'], [skip]);
+        return c("Make it longer", "Now press here and say what happens next, like 'Then he bows'. You see the price before anything is made.", ['[data-tour="longer"]', ".ai-top-field", '[data-pe-tab="ai"]'], [skip]);
       case "longer-wait":
         return c("Making the next part…", "It is added to the end of your animation. This takes a minute or two.", []);
       case "export-open":
-        return c("Last step: export", "Exporting is free. Press Export.", ['[data-tour="editor-export"]']);
+        return c("Your video is done: export it", "Exporting is free. Press Export.", ['[data-tour="editor-export"]']);
       case "export-go":
         return c("Pick Video, then press Export", "The file goes to your Downloads.", ['[data-tour="export-go"]']);
       default: return null;

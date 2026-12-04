@@ -664,6 +664,12 @@ function manGoes(pic: { width: number; height: number; data: Uint8ClampedArray |
 }
 
 export type Still = { data: Uint8ClampedArray; ok: Uint8Array; width: number; height: number };
+/** (Dec 4, cameraShift.ts) the clean place of HIS picture, slid onto a picture where the camera moved by sx, sy (full pixels). Not seen there = 0 in ok */
+export function slideStill(st: Still, sx: number, sy: number): Still {
+  const W = st.width, H = st.height, data = new Uint8ClampedArray(W * H * 4), ok = new Uint8Array(W * H), dx = Math.round(sx), dy = Math.round(sy);
+  for (let y = 0; y < H; y += 1) { const Y = y - dy; if (Y < 0 || Y >= H) continue; const x0 = Math.max(0, dx), x1 = Math.min(W, W + dx); if (x1 <= x0) continue; data.set(st.data.subarray(4 * (Y * W + x0 - dx), 4 * (Y * W + x1 - dx)), 4 * (y * W + x0)); ok.set(st.ok.subarray(Y * W + x0 - dx, Y * W + x1 - dx), y * W + x0); }
+  return { width: W, height: H, data, ok };
+}
 /** Is it a black or grey LINE (an arm), coloured as a line - or an area? (Dec 3, Arthur's claw joint: a grey disc, 24 pixels wide, was taken for a grey
  *  line because of its colour; the line painter found no line in it on some frames and it stayed grey.) */
 export function isInk(tr: { /** (a black head) */ ink?: boolean; limb?: unknown; graph?: unknown; body?: unknown; label?: { dark: boolean } | null; mid: number }, own: HalfMask | null | undefined): boolean {
@@ -891,6 +897,7 @@ export function paintInk(pic: Pic & { data: Uint8ClampedArray | Uint8Array }, hm
     if (process.env.INK_DEBUG) { let kc = 0, pc = 0; for (let q = 0; q < N; q += 1) { if (keepAt(q)) kc += 1; if (part[q]) pc += 1; } console.log("paintInk keep", { hm: hm.count, box: [hm.x0, hm.y0, hm.w, hm.h], lines: hm.lines?.length, keepPx: kc, part: pc, seeds: QK.length, cutL: Math.round(cutL), L0: Math.round(L0), D }); }
     const isSeed = new Uint8Array(N); for (const q of QK) isSeed[q] = 1; const dk3 = chamfer((q) => isSeed[q] === 1); for (let q = 0; q < N; q += 1) dKeep3[q] = dk3[q]; }
   const other = new Uint8Array(N); for (let q = 0; q < N; q += 1) if (!part[q] && dist[q] > (to ? 0 : 2) && kOf(q) >= 0.6) other[q] = 1;
+  const inner = to ? chamfer((q) => part[q] !== 1) : new Uint16Array(N);   // (how deep inside the thing, x3)
   let n = 0;
   for (let q = 0; q < N; q += 1) {
     if (dist[q] > D) continue;
@@ -901,13 +908,21 @@ export function paintInk(pic: Pic & { data: Uint8ClampedArray | Uint8Array }, hm
     if (inBand(q)) continue;
     if (hm.keep && (to || fade) && !part[q] && keepAt(q) && kOf(q) >= 0.25) continue;
     // (Dec 3: the middle of a big black head in a dark cave - nothing to compare it with within 80 pixels - stayed a black dot) deep inside it, in its own ink: simply his colour
-    if (to && !fade && part[q] && !has[q]) { const i = at(q); if (look(i, 0) + look(i, 1) + look(i, 2) <= L0 + 90) { for (let c = 0; c < 3; c += 1) d[i + c] = Math.round(to[c]); d[i + 3] = 255; n += 1; } continue; }
+    if (to && !fade && part[q] && !has[q]) { const i = at(q); if (look(i, 0) + look(i, 1) + look(i, 2) <= L0 + (inner[q] <= 9 ? 45 : 90)) { for (let c = 0; c < 3; c += 1) d[i + c] = Math.round(to[c]); d[i + 3] = 255; n += 1; } continue; }
     const k = to || fade ? kOf(q) : 1; if (k < 0.04) continue;
     const i = at(q), a = d[i + 3];
     // (new colour: as much his colour as it was line; taken off: what is behind it - nothing, on an empty page; see-through: the line,
     // that much fainter)
     const T = to ?? ink, kk = to ? k * (1 - fade) : k * fade;
     if (!has[q]) continue;   // (what is behind it is not known: left exactly as it is - never a hole)
+    // (Dec 4, Arthur: "it changes the surroundings of it". A head in a dark cave got red specks on the rock round it: the rock's own darker
+    // spots looked like a bit of the line. Outside the thing itself only its soft edge gets the colour - 2 pixels - and only where what is
+    // behind is clearly lighter than the line; in a dark place its edge simply stays as it was.)
+    if (to && !part[q]) { const e0 = ink[0] - bg[q * 3], e1 = ink[1] - bg[q * 3 + 1], e2 = ink[2] - bg[q * 3 + 2]; if (dist[q] > 2 || e0 * e0 + e1 * e1 + e2 * e2 < 120 * 120) continue; }
+    // (the same at the thing's own rim, which is only known to 2 pixels: a rim pixel that does not look like the line - the rock it
+    // took in - stays as it was, unless it is the line's soft edge against something clearly lighter)
+    if (to && part[q] && inner[q] <= 9) { const i2 = at(q), c0 = look(i2, 0) - ink[0], c1 = look(i2, 1) - ink[1], c2 = look(i2, 2) - ink[2], e0 = ink[0] - bg[q * 3], e1 = ink[1] - bg[q * 3 + 1], e2 = ink[2] - bg[q * 3 + 2];
+      if (c0 * c0 + c1 * c1 + c2 * c2 > 45 * 45 && e0 * e0 + e1 * e1 + e2 * e2 < 120 * 120) continue; }
     if (bgA[q] < 128) { if (kk <= 0.004) { d[i] = 0; d[i + 1] = 0; d[i + 2] = 0; d[i + 3] = 0; } else { d[i] = Math.round(T[0]); d[i + 1] = Math.round(T[1]); d[i + 2] = Math.round(T[2]); d[i + 3] = Math.round(255 * kk); } }
     else { for (let c = 0; c < 3; c += 1) d[i + c] = Math.round(bg[q * 3 + c] + kk * (T[c] - bg[q * 3 + c])); d[i + 3] = 255; }
     n += 1; cut[q] = 1;

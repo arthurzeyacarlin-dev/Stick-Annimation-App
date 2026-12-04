@@ -6,7 +6,9 @@ import Link from "next/link";
 import { ReportProblemForm } from "@/src/components/chrome/ReportProblemDialog";
 import { CloseButton } from "@/src/components/ui/CloseButton";
 import { cleanTicketMessage, OPEN_HELP_EVENT, ticketAreaLabel, TICKET_MESSAGE_MAX } from "@/src/lib/support/supportRules";
-import { brainSay, currentBrain, subscribeTeach } from "@/src/lib/learn/teach";
+import { brainSay, currentBrain, currentTutorial, subscribeTeach } from "@/src/lib/learn/teach";
+// (Dec 4, Fable review) one thing asking for attention at a time: no Help me over the tutorial's welcome or end card
+const tutorialCard = () => { const t = currentTutorial(); return Boolean(t && (t.welcome || (t.active && t.record.step === "end"))); };
 import { readView, showMe, findTarget, openAi } from "@/src/components/learn/HelpCard";
 import type { Answer } from "@/src/lib/learn/brain";
 import { HELP_ASK } from "@/src/lib/learn/helpAsk";
@@ -110,12 +112,15 @@ export function HelpBubble() {
 
   return (
     <>
+      {/* (Dec 4, 20:14, Arthur: "why is there a help button inside the editor? They can just talk to the animator") not in the editor */}
+      {!corner && !tutorialCard() && (
       <button ref={buttonRef} type="button" className={styles.bubble} data-open={open ? "true" : "false"} data-help-me="" data-in-editor={corner ? "" : undefined} aria-expanded={open} aria-controls={panelId}
         style={corner ? { right: corner.right, bottom: corner.bottom } : undefined}
         aria-label={unread > 0 ? "Help me — you have a new reply" : "Help me"} title="Help me: your next step, or ask anything" onClick={toggle}>
         {open ? <CloseIcon /> : <HelpIcon />}<span className={styles.label}>Help me</span>
-        {unread > 0 && !open ? <span className={styles.dot} aria-hidden="true" /> : dot && !open ? <span className={styles.quietDot} aria-hidden="true" /> : null}
+        {unread > 0 && !open ? <span className={styles.dot} aria-hidden="true" /> : null}
       </button>
+      )}
       {everOpened && (
         <section id={panelId} className={styles.panel} hidden={!open} aria-label="Help">
           <header className={styles.head}>

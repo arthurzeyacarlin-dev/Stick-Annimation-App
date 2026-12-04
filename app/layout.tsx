@@ -16,6 +16,7 @@ import { ChunkReloadGuard } from "@/src/components/chrome/ChunkReloadGuard";
 import { PageLoadingMark } from "@/src/components/chrome/PageLoadingMark";
 import { ChoicePills } from "@/src/components/chrome/ChoicePills";
 import { HelpCard } from "@/src/components/learn/HelpCard";
+import { Tutorial } from "@/src/components/learn/Tutorial";
 import { IconNames } from "@/src/components/chrome/IconNames";
 import { DEVICE_MODE_SCRIPT } from "@/src/components/phone/deviceMode";
 import { PhoneTabBar } from "@/src/components/phone/PhoneTabBar";
@@ -91,6 +92,8 @@ export default async function RootLayout({
             {/* (Dec 4 evening, Arthur: "only help when I'm genuinely stuck... I like the old card") the ONE help card: only on a real
                 struggle with a known cause, plus two must-reads (src/lib/learn/brain.ts). Help me (the bubble below) answers any time. */}
             {inApp && <HelpCard />}
+            {/* (Dec 4, 20:16, Arthur: "a tutorial always pops up... it needs to be freaking guided") the guided tutorial */}
+            {inApp && <Tutorial />}
             {inApp && <PhoneTabBar />}
             {/* SPEC-0027 + Dec 4: Help me (the next step, ask anything, then "Talk to a person") on every signed-in page, the editor too. */}
             {inApp && <HelpBubble />}

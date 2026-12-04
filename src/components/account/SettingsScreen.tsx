@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { useAccountSession } from "@/src/components/account/AccountSessionProvider";
 import { NEW_PROJECT_FPS_CHOICES, saveAppSettings, useAppSettings, type AppSettingsV1, type NotificationVolume } from "@/src/lib/account/appSettings";
 import { playNotificationDing } from "@/src/lib/notifications/notificationSound";
-import { loadTeach, setTeachLevel, showFirstCardsAgain, subscribeTeach, teachLevel, type TeachLevel } from "@/src/lib/learn/teach";
+import { loadTeach, setTeachLevel, showFirstCardsAgain, subscribeTeach, teachLevel, tutorialRestart, type TeachLevel } from "@/src/lib/learn/teach";
+import { useRouter } from "next/navigation";
 import { BackButton } from "@/src/components/ui/BackButton";
 import styles from "./SettingsScreen.module.css";
 
@@ -92,10 +93,20 @@ export function SettingsScreen() {
             <span className={styles.text}><strong>Show the first cards again</strong><small>{taught ? "Done: the first cards can come again, and cards you closed too." : "The plan's price before Animate, the two ways after your first animation, and any card you closed."}</small></span>
             <button type="button" className="da-plain-button" onClick={() => { showFirstCardsAgain(); setTaught(true); }}>Show again</button>
           </div>
+          {/* (Dec 4, 20:16, Arthur: "it needs to be freaking guided") the guided tutorial, again, for anyone */}
+          <div className={`${styles.row} ${styles.choiceRow}`}>
+            <span className={styles.text}><strong>Start the tutorial</strong><small>Make an animation step by step with the app showing you each button (about 10 minutes).</small></span>
+            <TutorialRestartButton />
+          </div>
         </section>
 
         {status && <p role={status.kind === "error" ? "alert" : "status"} className={status.kind === "error" ? styles.error : styles.ok}>{status.text}</p>}
       </div>
     </main>
   );
+}
+
+function TutorialRestartButton() {
+  const router = useRouter();
+  return <button type="button" className="da-plain-button" onClick={() => { tutorialRestart(); router.push("/"); }}>Start</button>;
 }

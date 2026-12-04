@@ -90,7 +90,7 @@ export type Note =
   | { kind: "frame-add" } | { kind: "canvas-tap-no-tool" } | { kind: "menu-closed"; key: string; chose: boolean } | { kind: "dead-clicks" }
   | { kind: "mf-on" } | { kind: "mf-change-waiting" } | { kind: "mf-go" } | { kind: "mf-done" } | { kind: "mf-cant" }
   | { kind: "card-up"; id: string } | { kind: "card-down"; id: string }
-  | { kind: "help-opened" }
+  | { kind: "help-opened" } | { kind: "exported" }
   | { kind: "closed"; id: string; how: "x" | "not-now" | "got-it" | "action" | "left" };
 
 // ---- the numbers (proved by the scenario tests in brain.test.ts) ----
@@ -169,7 +169,9 @@ export class Brain {
 
   private save(next: TeachRecord, urgent = false) { this.record = next; this.onRecord(next, urgent); }
   /** cards are on, and he has not said "enough" this visit */
-  private cardsOn = () => this.record.cards === "on" && !this.silent;
+  /** (Dec 4, 20:20) the guided tutorial is on the screen: one teacher at a time, the brain shows nothing (teach.ts sets it) */
+  quiet: () => boolean = () => false;
+  private cardsOn = () => this.record.cards === "on" && !this.silent && !this.quiet();
 
   /** n times within ms (each sign's own count); true = it just reached n (the count starts again) */
   private sign(id: string, n: number, within: number): boolean {
@@ -323,11 +325,8 @@ export class Brain {
       const idle = this.lastActAt <= this.failAt; this.failAt = -Infinity;
       if (idle) this.help("ai-failed");
     }
-    // (Dec 4, 18:57) going here and there, or hunting through the tools: the "Looking for something?" card, with Help me's own next
-    // step for the screen he is on. The usual limits hold: one card per 3 minutes, closed once = never again, not while he is busy.
-    if (!this.pending && !this.current && (this.dotFor === "wander" || this.dotFor === "find") && this.cardsOn() && !this.record.closed.includes("lost") && t - this.lastCardAt >= RULES.betweenCards && t - this.lostAt >= RULES.betweenCards) {
-      const a = this.answer(v); this.pending = { card: { id: "lost", kind: "help", title: "Looking for something?", text: `${a.title}: ${a.text}`, steps: a.steps, actions: a.actions?.length ? a.actions : [ASK_AI] }, at: t };
-    }
+    // (Dec 4, 20:20, Fable review) no "Looking for something?" card: a card with no known cause guides him when he is not stuck; the
+    // guided tutorial teaches the way now. Wandering only leaves Help me's answer ready (where things are).
     const p = this.pending;
     if (!p) return null;
     if (t - p.at > RULES.waitFree) { this.pending = null; this.dot(p.card.id); return null; }

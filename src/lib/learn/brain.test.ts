@@ -173,19 +173,17 @@ test("23. wants to change the motion, tries a few tools: no sign fires; a typed 
   const msg = helpMessage("how do I make him jump higher", note);
   assert.match(msg, /jump higher/); assert.match(msg, /at most 3 short numbered steps/);
 });
-test("24. (Dec 4, 18:57) opens and closes Layers 3 times without choosing: 'Looking for something?' with where things are", () => {
+test("24. (Dec 4, 20:20, Fable review) opens and closes Layers 3 times: no card (no known cause); Help me says where things are", () => {
   const s = visit();
   for (let i = 0; i < 3; i++) s.say({ kind: "menu-closed", key: "Layers", chose: false }, CLIP());
-  s.wait(1_000, CLIP()); assert.deepEqual(s.shown, ["lost"]); assert.match(s.b.showing()!.text, /^Where things are/);
+  s.wait(1_000, CLIP()); assert.deepEqual(s.shown, []);
+  assert.equal(s.b.answer(CLIP()).title, "Where things are");
 });
-test("25. (Dec 4, 18:57) Home → editor → Home → editor → Export → editor: 'Looking for something?' once; closed = never again", () => {
+test("25. (Dec 4, 20:20, Fable review) Home → editor → Home → editor → Export → editor: no card (the guided tutorial teaches the way)", () => {
   const s = visit();
   for (const p of ["home", "editor", "home", "editor", "export", "editor"] as const) s.say({ kind: "place", place: p }, p === "editor" ? ED() : V({ place: p }));
-  s.wait(1_000, ED()); assert.deepEqual(s.shown, ["lost"]);
-  s.say({ kind: "closed", id: "lost", how: "x" }, ED());
-  s.wait(4 * 60_000, ED());
-  for (const p of ["home", "editor", "home", "editor", "export", "editor"] as const) s.say({ kind: "place", place: p }, p === "editor" ? ED() : V({ place: p }));
-  s.wait(10_000, ED()); assert.deepEqual(s.shown, ["lost"], "closed once = never again");
+  s.wait(10_000, ED()); assert.deepEqual(s.shown, []);
+  assert.equal(s.b.answer(ED()).title, "Where things are");
 });
 test("26. drawing on a layer twice with nothing failing: nothing (this app has no locked layers, so there is no lock card)", () => {
   const s = visit(); s.say([{ kind: "stroke", onAi: false }, { kind: "stroke", onAi: false }], ED()); s.wait(15_000, ED());
@@ -241,13 +239,13 @@ test("33. reloads right after closing a card: it stays closed (saved at once, th
   const after = visit(merged); after.say(fills(9), ED()); after.wait(5_000, ED());
   assert.deepEqual(after.shown, []); assert.equal(after.b.hasDot(), true);
 });
-test("34. (Dec 4, 18:57) Arthur confused on purpose: wandering = 'Looking for something?'; then the first thing that can't work = the exact card", () => {
+test("34. Arthur confused on purpose: wandering = no card; the first thing that can't work = the exact card", () => {
   const s = visit();
   for (const p of ["home", "editor", "settings", "editor", "home", "editor"] as const) s.say({ kind: "place", place: p }, p === "editor" ? ED() : V({ place: p }));
   for (let i = 0; i < 10; i++) s.say({ kind: "press" }, ED());
-  assert.deepEqual(s.shown, ["lost"]);
+  assert.deepEqual(s.shown, []);
   s.say([{ kind: "pressed-off", key: "go", why: "Change one thing on the frame first" }, { kind: "pressed-off", key: "go", why: "Change one thing on the frame first" }], ED());
-  assert.deepEqual(s.shown, ["lost", "off:go"]);
+  assert.deepEqual(s.shown, ["off:go"]);
 });
 test("35. idle 25 s right after 'That didn't work': the card; any action in between: nothing", () => {
   const s = visit(); s.say({ kind: "ai-failed" }, ED({ aiOpen: true })); s.wait(20_000); assert.deepEqual(s.shown, []);

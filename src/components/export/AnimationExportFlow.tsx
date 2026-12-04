@@ -1,5 +1,6 @@
 "use client";
 
+import { brainSay } from "@/src/lib/learn/teach";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CanonicalProjectPlayer, type CanonicalProjectPlayerHandle } from "../project-player/CanonicalProjectPlayer";
 import { listProjectCollection, type ProjectCollectionEntry } from "@/src/lib/animation/unifiedProjectCollection";
@@ -327,6 +328,7 @@ export function ExportAnimationPlayer({ snapshot, onChange, ownerId, changeLabel
       if (format !== "pictures") setVideoDone(true);
       setProgress(null);
       setMessage(downloadedRef.current ? `Downloaded “${result}” — it's in your Downloads folder.` : `Saved “${result}”.`);
+      brainSay({ kind: "exported" });   // (Dec 4) the guided tutorial's last step
       // Follow-up emails (SPEC-0030): a finished video or GIF is a happy moment. Tells the server once; never waits, never fails the export.
       if (format === "video" || format === "gif") void fetch("/api/account/email-signal", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ signal: "Exported Video" }) }).catch(() => undefined);
     } catch (error) {
@@ -468,7 +470,7 @@ export function ExportAnimationPlayer({ snapshot, onChange, ownerId, changeLabel
             <div className={styles.actions}>
               {runState === "working" || runState === "cancelling"
                 ? <button type="button" onClick={cancelExport} disabled={runState === "cancelling"} className={styles.button}>{runState === "cancelling" ? "Stopping" : "Stop"}</button>
-                : <button type="button" disabled={Boolean(customDimensionError) || snapshot.frameCount === 0} onClick={() => void runExport()} className={`${styles.primaryButton} ${styles.exportButton}`}>{exportLabel}</button>}
+                : <button type="button" disabled={Boolean(customDimensionError) || snapshot.frameCount === 0} onClick={() => void runExport()} data-tour="export-go" className={`${styles.primaryButton} ${styles.exportButton}`}>{exportLabel}</button>}
             </div>
             <div className={styles.footnote}>Exporting is free: it uses no credits.</div>
           </div>

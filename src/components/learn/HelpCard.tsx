@@ -173,29 +173,29 @@ export function HelpCard() {
       const brain = currentBrain();
       if (!brain || !userId) { if (cardRef.current) setCard(null); return; }
       const v = readView(pathRef.current);
-      if (v.place !== was.place && v.place !== "other") { was.place = v.place; brain.note({ kind: "place", place: v.place }); }
+      if (v.place !== was.place && v.place !== "other") { was.place = v.place; brainSay({ kind: "place", place: v.place }); }
       // Multi-Frame's own moments, heard from its panel's tags (V1FixBar.tsx is not changed for it)
       const waiting = Boolean(document.querySelector("[data-v1-fix-range-go]"));
       const done = Boolean(document.querySelector(".fxp-done, [data-v1-fix-done]"));
       const cant = /can't tell which thing you mean/i.test(document.querySelector("[data-multi-frame-steps]")?.textContent ?? "");
-      if (v.multiFrame && !was.mfOn) brain.note({ kind: "mf-on" });
-      if (waiting && !was.waiting) brain.note({ kind: "mf-change-waiting" });
-      if (done && !was.done) brain.note({ kind: "mf-done" });
-      if (cant && !was.cant) brain.note({ kind: "mf-cant" });
+      if (v.multiFrame && !was.mfOn) brainSay({ kind: "mf-on" });
+      if (waiting && !was.waiting) brainSay({ kind: "mf-change-waiting" });
+      if (done && !was.done) brainSay({ kind: "mf-done" });
+      if (cant && !was.cant) brainSay({ kind: "mf-cant" });
       was.mfOn = v.multiFrame; was.waiting = waiting; was.done = done; was.cant = cant;
       // Export of a project with nothing drawn: the export screen says so itself (data-export-empty); trying again = the card
       const empty = Boolean(document.querySelector("[data-export-empty]"));
-      if (empty && !was.empty) brain.note({ kind: "export-open", empty: true });
+      if (empty && !was.empty) brainSay({ kind: "export-open", empty: true });
       was.empty = empty;
       // he WATCHED it: about 10 s of play (a clip that loops never ends by itself), or he stopped it after it ran a bit
       const playedFor = playingSince ? Date.now() - playingSince : 0;
-      if (!was.watched && ((v.playing && playedFor >= 10_000) || (!v.playing && was.playedFor >= 2_000))) { brain.note({ kind: "watched" }); was.watched = true; }
+      if (!was.watched && ((v.playing && playedFor >= 10_000) || (!v.playing && was.playedFor >= 2_000))) { brainSay({ kind: "watched" }); was.watched = true; }
       if (!v.playing) was.watched = false;
       was.playedFor = playedFor;
       // a menu opened and closed with nothing chosen in it
       const menu = document.querySelector('[role="menu"]');
       const menuKey = menu ? (menu.getAttribute("aria-label") ?? document.querySelector('[aria-expanded="true"]')?.textContent?.trim().slice(0, 30) ?? "menu") : null;
-      if (was.menu && !menuKey) brain.note({ kind: "menu-closed", key: was.menu, chose: menuChose });
+      if (was.menu && !menuKey) brainSay({ kind: "menu-closed", key: was.menu, chose: menuChose });
       if (menuKey && menuKey !== was.menu) menuChose = false;
       was.menu = menuKey;
       const next = brain.tick(v);
@@ -281,7 +281,7 @@ export function HelpCard() {
 let menuChose = false;
 
 // the old card's look (Dec 4, Arthur liked it): calm, bottom centre, a title and a full sentence; must-read = the blue glow
-const cardStyles = `
+export const cardStyles = `
 @keyframes hcard-in { from { opacity: 0; transform: translate(-50%, 6px); } to { opacity: 1; transform: translate(-50%, 0); } }
 .hcard { position: fixed; left: 50%; transform: translateX(-50%); z-index: 1350; box-sizing: border-box; width: min(380px, calc(100vw - 24px)); padding: 14px 40px 14px 16px; border-radius: 12px; background: #111113; border: 1px solid var(--da-border, #2c2c32); box-shadow: var(--da-shadow-pop, 0 12px 32px rgba(0, 0, 0, .5)); color: #f5f5f6; font: 500 13.5px/1.5 var(--font-geist-sans), system-ui, sans-serif; animation: hcard-in 140ms ease-out; }
 .hcard[data-kind="must"] { border-color: var(--da-accent, #0066ff); box-shadow: 0 0 0 2px var(--da-accent, #0066ff), 0 0 26px rgba(0, 102, 255, .5), 0 12px 32px rgba(0, 0, 0, .5); }

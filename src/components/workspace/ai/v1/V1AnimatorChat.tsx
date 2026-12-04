@@ -10,8 +10,7 @@ import { decodeEnginePictures } from "@/src/lib/ai/engineBlocks/engineBlockScene
 import { WorkspaceAiPanelShell } from "../WorkspaceAiPanelShell";
 import type { EngineDrawingBridge } from "../engineDrawingBridge";
 import { V1AnimatorController, emptyV1PanelState, readV1Effort, saveV1Effort, type V1ChatLine, type V1PanelState } from "./v1AnimatorController.ts";
-import { teach } from "@/src/lib/learn/guidance";
-import { FIX_FRAMES_EVENT } from "@/src/lib/ai/v1Animator/v1FixEvent";
+import { brainSay } from "@/src/lib/learn/teach";
 // (a request about how something LOOKS: its colour, size, shape, or taking it away)
 const LOOK_WORDS = /\b(colou?rs?|red|blue|green|yellow|orange|purple|pink|black|white|grey|gray|brown|gold|silver|bigger|smaller|larger|size|thicker|thinner|wider|taller|shorter|remove|erase|delete|get rid|take (?:it )?(?:off|away|out)|darker|lighter|shape|looks?)\b/i;
 import { V1FixBar } from "./V1FixBar";
@@ -71,7 +70,9 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
   const { status: plan } = useAccountPlan();
   // (dad, Nov 26) while an animation is being made the card says it WILL finish; a trial account with the beta code sees its beta price here
   const { saved: savedOffer } = useSavedOffer();
-  const outOfCredits = v1OutOfCreditsView(plan, { making: Boolean(state.progress), betaCode: savedOffer?.offer === "first50" ? savedOffer.code : null });
+  // (Dec 4) a refusal for credits shows the card at once, with its buttons, even above one chat message's cost (no dead end)
+  const [refused, setRefused] = useState(false);
+  const outOfCredits = v1OutOfCreditsView(plan, { making: Boolean(state.progress), betaCode: savedOffer?.offer === "first50" ? savedOffer.code : null, short: refused });
   // (Nov 2 final round, owner) the SAME Effort picker as the Help assistant; the chosen level is remembered per project
   const [effort, setEffort] = useState<ChatEffort>("auto");
   useEffect(() => { setEffort(readV1Effort(effortStorage(), projectId)); }, [projectId]);
@@ -127,7 +128,7 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
       // The pictures themselves are read exactly as before.
       picture: async (limits, aiLayerId) => { await shownOnScreen(); return picture(limits, aiLayerId); },
       sheet: async (limits) => { await shownOnScreen(); return sheet(limits); },
-      ground, onChange: setState, onCreditsRefused: () => announceAccountPlanChanged(),
+      ground, onChange: setState, onCreditsRefused: () => { announceAccountPlanChanged(); setRefused(true); },
       live: { everyMs: 600 } });   // (Nov 17, Part 2) his words show as he writes them
     controllerRef.current = controller;
     setState(controller.current);
@@ -174,15 +175,28 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
     const cant = /how things look stays the same/i.test(said) || (LOOK_WORDS.test(asked) && /\b(can['’]?t|cannot|can not|not able|isn['’]?t possible)\b/i.test(said));
     if (!cant && !(fix && fix.recommend === "hand" && !fix.remake)) return;
     sentAfter.current = null;
-    teach({ id: "multi-frame-when-ai-cant", step: 2, stuck: true,
-      text: "The AI can't change how something looks once it's animated. Multi-Frame can, free: change it on ONE frame (fill it with a new colour, rub it out, or drag it bigger) and Multi-Frame does the same on every frame. Then press Play: the blue box should stay on it the whole way.",
-      action: { label: "Show me", event: FIX_FRAMES_EVENT, detail: fix && fix.fromFrame !== null && fix.toFrame !== null ? { fromFrame: fix.fromFrame, toFrame: fix.toFrame } : {} } });
+    brainSay({ kind: "ai-cant", fromFrame: fix?.fromFrame ?? null, toFrame: fix?.toFrame ?? null });
   }, [state.lines]);
+  // (Dec 4) a red line after something he asked: the teaching brain says what to do (money is never a puzzle: the exact number)
+  const heardUpTo = useRef<number | null>(null);
+  useEffect(() => {
+    const from = heardUpTo.current; if (from === null) return;
+    for (const l of state.lines) {
+      if (l.id <= from || l.kind !== "ai" || l.tone !== "error") continue;
+      heardUpTo.current = l.id;
+      const cost = /costs ([\d,]+) credits?\b.*?([\d,]+) credits? left/i.exec(l.text);
+      if (cost) brainSay({ kind: "credits-short", need: Number(cost[1].replace(/,/g, "")) - Number(cost[2].replace(/,/g, "")) });
+      else if (/confirm your email/i.test(l.text)) brainSay({ kind: "confirm-email" });
+      else if (!/trial has ended|plan has ended|payment|today's limit|free trial|already had/i.test(l.text)) brainSay({ kind: "ai-failed" });
+    }
+  }, [state.lines]);
+  const heardFromNow = () => { heardUpTo.current = state.lines.reduce((top, l) => Math.max(top, l.id), 0); setRefused(false); };
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const message = input.trim();
     if (!message || aiBusy || readOnly || waiting) return;
     sentAfter.current = state.lines.reduce((top, l) => Math.max(top, l.id), 0);
+    heardFromNow(); brainSay({ kind: "ai-sent", text: message });
     onInputChange(""); onSent();
     if (state.busy) { setWaiting(message); return; }
     void controllerRef.current?.send(message, effort);
@@ -218,6 +232,7 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
         return;
       }
       now.onInputChange(""); now.onSent();
+      heardUpTo.current = 0; brainSay({ kind: "ai-sent", text });
       void controller.send(text, now.effort);
     })();
   }, [onInputChange, composerRef]));
@@ -241,8 +256,9 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
             <div className="drawing-ai-empty">
               <span className="drawing-ai-logo" aria-hidden="true"><DiamondLogo size={48} /></span>
               <strong>Type it. Watch it come to life.</strong>
-              {/* (Nov 23, Arthur: "whatever you say here, it's able to be animated ... except backgrounds and effects") */}
-              <span className="drawing-ai-empty-text">Say it in plain words: a move, a stunt, a whole story. The AI animates it for real, frame by frame, and puts it on your canvas. Then every frame is yours to change. Anything except backgrounds and effects.</span>
+              {/* (Dec 4, decision 1 waits for Arthur; until then the screen says only what the AI really does today: its rule book now makes
+                  places too (v1LunaBook.ts), so "except backgrounds and effects" was wrong and kept people from trying) */}
+              <span className="drawing-ai-empty-text">Say it in plain words: a move, a stunt, a whole story, even the place it happens. The AI animates it for real, frame by frame, and puts it on your canvas. Then every frame is yours to change.</span>
               <div className="drawing-ai-examples" role="group" aria-label="Try an example">
                 {ideas.map((text) => (
                   <button key={text} type="button" disabled={readOnly} onClick={() => { onInputChange(text); composerRef.current?.focus(); }}>{text}</button>
@@ -261,8 +277,8 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
             onUndo={() => void controllerRef.current?.step("undo")}
             onRedo={() => void controllerRef.current?.step("redo")}
             // (Nov 11, Arthur) no cancel X while animating: the gate card is where the user says no; a cancel left H3 paid for and the user not
-            onAnimate={(lineId) => void controllerRef.current?.animate(lineId)}
-            onChangePlan={() => composerRef.current?.focus()}
+            onAnimate={(lineId) => { heardFromNow(); brainSay({ kind: "animate", from: "plan" }); void controllerRef.current?.animate(lineId); }}
+            onChangePlan={() => { brainSay({ kind: "gate-change" }); composerRef.current?.focus(); }}
             onShowPicture={(lineId) => controllerRef.current?.showGatePicture(lineId)}
             onAnswer={(answers) => {   // (Nov 11) the question card: an FPS answer sets the project's FPS now; all answers go back as one message
               const fps = answers.map((a) => /(\d{1,2})\s*fps/i.exec(a)).find(Boolean); if (fps) bridgeRef.current.setFps?.(Number(fps[1]));

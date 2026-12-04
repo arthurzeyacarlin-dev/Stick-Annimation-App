@@ -11,13 +11,12 @@ import {
   applyExample, cellsNear, exampleDiff, fixFrameCount, fixPictureOfFrame, fixPicturesOfFrames, markToErase, recolorOf, understand, type Understood,
   type ExampleStep, type FixPatch, type FixRecolor, type FixPicture, type FixTiming, type PageInk, type V1FixOp,
 } from "@/src/lib/ai/v1Animator/v1FixFrames";
-import { FIX_COACH_KEY as COACH_KEY, FIX_FRAMES_EVENT, type FixFramesRequest } from "@/src/lib/ai/v1Animator/v1FixEvent";
+import { FIX_FRAMES_EVENT, type FixFramesRequest } from "@/src/lib/ai/v1Animator/v1FixEvent";
 import { applyOwnStep, ownDiff, type OwnPic } from "@/src/lib/multiFrame/ownFrames";
 import { MultiFrameIcon } from "@/src/components/ui/ToolIcons";
 import type { EngineDrawingBridge } from "../engineDrawingBridge";
 import { setStuckAiLayer } from "@/src/lib/learn/stuckWatch";
 import { CloseButton } from "@/src/components/ui/CloseButton";
-import { lessonWanted, markLessonSeen, subscribeGuidance } from "@/src/lib/learn/guidance";
 import { setAiLayerForBackground } from "@/src/lib/background/h3Background";
 import type { V1AnimatorController, V1VersionPictures } from "./v1AnimatorController.ts";
 
@@ -366,7 +365,6 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   const tintRef = useRef(false);
   const [span, setSpan] = useState<[number, number] | null>(null);   // (the Properties panel) the frames he chose for the change
   const [panelHost, setPanelHost] = useState<HTMLElement | null>(null);   // where the Multi-Frame panel sits: the top of the Properties panel
-  const [wait, setWait] = useState(0);                   // the teaching card can't be skipped for a few seconds: he has to see it
   // (Arthur, Nov 28 18:33: "I like how it was in the past: choose the direction it's moving, and I can move it where the drawing is")
   // HOW the change goes onto the other frames is HIS choice, never guessed: it stays in place / he shows where it goes with the
   // blue box (move, turn, size - the app does the frames in between) / the app follows the drawing for him (only when he asks).
@@ -1349,24 +1347,8 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
     const ai = l.own ? Number(controller()?.current.snapshot?.layerCount ?? 0) : 0;
     setSpan(ai > 0 && l.frame >= ai ? [l.frame, l.count - 1] : [0, l.count - 1]);
   }, [barFrame, controller]);
-  // (the teaching card is something he HAS to know: its buttons wait a few seconds, so it can't be skipped through)
-  useEffect(() => {
-    if (!coach) { setWait(0); return; }
-    setWait(5);
-    const t = window.setInterval(() => setWait((w) => (w > 0 ? w - 1 : 0)), 1000);
-    return () => window.clearInterval(t);
-  }, [coach]);
-  // (Arthur, Dec 4: "Multi-Frame will teach you how to use the tool, step by step") THE COACH: once per account (Settings: Start guided
-  // tour shows it again), it says only the NEXT step, and moves on by itself when he does it. No list to read, nothing waits, X closes it.
-  const [coachGone, setCoachGone] = useState(true);
-  // (only for a new account: the first-animation guide or Settings opened it - an account that used Multi-Frame before never sees it)
-  useEffect(() => { const look = () => { let ok = false; try { ok = window.localStorage.getItem("da-mf-coach-ok") === "1"; } catch { /* no storage */ } setCoachGone(!ok || !lessonWanted({ id: "multi-frame-coach", text: "" }, false)); }; look(); const t = window.setInterval(look, 2000); const off = subscribeGuidance(look); return () => { window.clearInterval(t); off(); }; }, []);
-  const coachStep: 1 | 2 | 3 | null = coachGone || !mode || busy || noAi || guideUp ? null : done ? 3 : bar && bar.state !== "failed" ? 2 : 1;
-  const coachEnd = () => { setCoachGone(true); try { window.localStorage.removeItem("da-mf-coach-ok"); } catch { /* the lesson is marked seen anyway */ } void markLessonSeen("multi-frame-coach"); };
-  // ---- (Nov 29, Arthur: "step 1, grab the pencil tool. Step 2, do this. No... they're just going to be skipping and skipping")
-  // The teaching card NO LONGER comes by itself. The flow row over the canvas (FlowStrip.tsx) has "Change it: by hand" lit as soon
-  // as an animation is there, that button turns Multi-Frame on, and its panel says in one line what to do. (The card's own
-  // code is kept below, but nothing opens it now.)
+  // (Dec 4) Multi-Frame's first-time teaching is the teaching brain's must-read now (src/lib/learn/brain.ts: mf-step1, mf-step2,
+  // mf-check). The panel's own steps below ("1 Change this frame", "2 Check the blue box", the blue button, Undo) are unchanged.
 
   // (measured after every draw of the bar - its words change its width; it only sets when the width really changed, so it settles at once)
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1461,14 +1443,6 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       {noAi && !busy && <div className="fxb-card" role="status" style={low} data-v1-fix-noai="">
         <div className="fxb-words"><strong>Multi-Frame needs an animation on the canvas.</strong><span>Make one first: type what you want to see in the AI box at the top.</span></div>
         <div className="fxb-actions"><button type="button" className="fxb-x" aria-label="Close" onClick={() => setNoAi(false)}>×</button></div>
-      </div>}
-      {coachStep && !quiet && <div className="fxb-coach fxb-step" role="status" aria-label={`Multi-Frame, step ${coachStep} of 3`} data-v1-fix-coach={coachStep}
-        style={phone ? { left: 12, right: 12, top: 64, width: "auto" } : { left: Math.max(72, (area?.left ?? 0) + 12), top: (area?.top ?? 48) + 64, width: 290 }}>
-        <strong><FixIcon size={18} />Multi-Frame · step {coachStep} of 3</strong>
-        <div>{coachStep === 1 ? <>Change <b>one thing on one frame</b>: pour <b>Fill</b> on it for a new colour, rub it out with the <b>Eraser</b>, or draw something new with the <b>Pencil</b>.</>
-          : coachStep === 2 ? <>Now press the <b>blue button</b> in the Multi-Frame panel{phone ? "" : " on the right"}. I&apos;ll do the same on every frame, in the shape the thing has there.</>
-          : <>Done! <b>Slide through the frames</b> to check it. One frame not right? Fix just that frame by hand. <b>Undo</b> takes the whole change back.</>}</div>
-        {coachStep === 3 && <div className="fxb-actions"><button type="button" className="fxb-primary" onClick={coachEnd}>Got it</button></div>}
       </div>}
       {showBarNow && <div className="fxb-card" role="status" style={low} data-v1-fix-bar="" data-state={bar?.state ?? "ready"}>
         {!bar && ownLayer && !OWN_LAYERS ? <>

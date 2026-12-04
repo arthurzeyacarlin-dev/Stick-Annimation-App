@@ -28,10 +28,12 @@ const creditsWord = (count: number) => `${creditsText(count)} left`;
 /** The card's words, or null when it must not show (balance unknown, enough for a chat message, or the account is locked).
  *  (Dad, Nov 26: at 95% of his animation the card made him think it had failed) `making` = an animation is being made right now: the
  *  card then says plainly that it WILL finish. `betaCode` = the account's saved first-50 code (only shown while the trial runs). */
-export function v1OutOfCreditsView(status: AccountPlanStatus | null, extra: { making?: boolean; betaCode?: string | null; now?: number } = {}): V1OutOfCreditsView | null {
+export function v1OutOfCreditsView(status: AccountPlanStatus | null, extra: { making?: boolean; betaCode?: string | null; now?: number; short?: boolean } = {}): V1OutOfCreditsView | null {
   if (!status || status.locked || status.aiLocked || status.emailConfirmNeeded) return null;
   const left = Math.max(0, Math.floor(status.creditsLeft));
-  if (left >= AI_ACTION_CREDITS.chat) return null;
+  // (Dec 4, root cause of a dead end: with 50 credits left, an 86-credit Animate was refused with red words and no button, because
+  // this card only came under one chat message's cost) short = the server just refused something for credits: the card shows too
+  if (left >= AI_ACTION_CREDITS.chat && !extra.short) return null;
   const trial = status.plan === "trial";
   const trialEndsAt = status.trialEndsAt ?? status.windowEnd;
   const beta = trial && extra.betaCode ? { ...betaReservedCopy(trialEndsAt, extra.now), href: `/plans?code=${encodeURIComponent(extra.betaCode)}` } : null;

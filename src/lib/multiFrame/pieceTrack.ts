@@ -799,6 +799,22 @@ function zoneOf(pic: { width: number; height: number }, hm: HalfMask, flip: bool
   return { x0, y0, w, h, mask };
 }
 
+/** (NOT USED - Dec 4 15:10: too strict, it measured the thing's own edge; kept for a later, wider ring) (Dec 4, an unseen clip: boxes carried by a man who bends - the place "behind" them, made from other pictures, showed his head there)
+ *  Does the still place show what THIS picture shows right round the thing (2 to 8 pixels off it)? Only then is it believed for the
+ *  whole hole; else the careful way (applyTracked's own check, tile by tile, and a smooth close). */
+function stillFits(pic: { width: number; height: number; data: Uint8ClampedArray | Uint8Array }, hm: HalfMask, flip: boolean, still: Still): boolean {
+  const W = pic.width, H = pic.height, d = pic.data, R = 4, inH = (u: number, v: number) => u >= 0 && v >= 0 && u < hm.w && v < hm.h && hm.m[v * hm.w + u] === 1;
+  let n = 0, ok = 0;
+  for (let v = -R; v < hm.h + R; v += 1) for (let u = -R; u < hm.w + R; u += 1) {
+    if (inH(u, v)) continue; let near = false; for (let b = -R; b <= R && !near; b += 1) for (let a = -R; a <= R; a += 1) if (Math.abs(a) + Math.abs(b) >= 1 && inH(u + a, v + b)) { near = true; break; }
+    if (!near) continue; const LX = 2 * (hm.x0 + u), Y = 2 * (hm.y0 + v); if (LX < 0 || Y < 0 || LX >= W || Y >= H) continue;
+    const k = Y * W + LX, i = 4 * (Y * W + (flip ? W - 1 - LX : LX)); if (!still.ok[k]) continue;
+    const at = (p: Uint8ClampedArray | Uint8Array, j: number, c: number) => (p[j + c] * p[j + 3]) / 255 + 255 - p[j + 3];
+    let e = 0, light = 0; for (let c = 0; c < 3; c += 1) { const x = at(still.data, 4 * k, c), y = at(d, i, c); e += Math.abs(x - y); light = Math.max(light, 255 - Math.min(x, y)); }
+    if (light < 10) continue; n += 1; if (e < 45) ok += 1; }
+  return n < 20 || ok >= 0.85 * n;
+}
+
 /** THE EDIT on one picture, on the thing's own pixels there (hm = where it is on this frame). to = new colour (mid = its middle
  *  lightness on his frame, its light and dark kept); fade = more see-through by that much; grow = [times, ax, ay]; none = it goes.
  *  What is behind it comes from the still place where that is seen, else is closed smoothly from around it. -> pixels changed */

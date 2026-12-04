@@ -7,6 +7,7 @@ import { landedCount, queueAnimateStart } from "@/src/components/workspace/ai/ai
 import { useTypedPlaceholder } from "@/src/components/workspace/ai/useTypedExample";
 import { TYPED_EXAMPLES } from "@/src/components/workspace/ai/aiStart";
 import { AppHeader } from "./AppHeader";
+import { brainSay } from "@/src/lib/learn/teach";
 import styles from "./MainScreen.module.css";
 
 // Redesign Phase 2 (Arthur 2026-10-26): the main screen after logging in. It only draws; every action is passed in
@@ -99,6 +100,7 @@ export function MainScreen(props: Props) {
     event.preventDefault();
     if (props.creating) return;
     queueAnimateStart(idea.trim());
+    if (idea.trim()) brainSay({ kind: "animate", from: "home" });   // (Dec 4: he found the way in himself: the Home tip is learned)
     props.onNewProject();
   };
   // a blank project still opens the animate window for someone who has never made an animation (Esc closes it)
@@ -141,9 +143,9 @@ export function MainScreen(props: Props) {
             <section className={styles.actions} aria-label="Start">
               <button ref={newProjectButtonRef} type="button" data-tour="new-project" className={`${styles.action} ${styles.actionPrimary}`} onClick={newProject} disabled={props.creating}>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-                <span className={styles.actionText}><strong>{props.creating ? "Creating your project…" : "New project"}</strong><small>Start with a blank canvas</small></span>
+                <span className={styles.actionText}><strong>{props.creating ? "Creating your project…" : "New project"}</strong><small>{V1_ANIMATOR_UI_ENABLED && landedCount(accountId) === 0 ? "The AI helps you start, or draw it yourself" : "Start with a blank canvas"}</small></span>
               </button>
-              <button ref={openProjectButtonRef} type="button" data-tour="open-project" className={styles.action} onClick={props.onOpenProjects}>
+              <button ref={openProjectButtonRef} type="button" data-tour="open-project" className={styles.action} onClick={() => { brainSay({ kind: "project-open" }); props.onOpenProjects(); }}>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" /></svg>
                 <span className={styles.actionText}><strong>Open project</strong><small>All your saved animations</small></span>
               </button>
@@ -154,7 +156,7 @@ export function MainScreen(props: Props) {
             <section aria-labelledby="recent-heading" data-tour="recent">
               <h2 id="recent-heading" className={styles.srOnly}>{firstVisit ? "Your latest animation" : "Pick up where you left off"}</h2>
               {recent.status === "ready" ? (
-                <button ref={recentButtonRef} type="button" className={styles.recent} onClick={props.onContinueRecent} aria-label={`Continue ${recent.title}`}>
+                <button ref={recentButtonRef} type="button" className={styles.recent} onClick={() => { brainSay({ kind: "project-open" }); props.onContinueRecent(); }} aria-label={`Continue ${recent.title}`}>
                   <span className={styles.poster}>{recent.poster ?? <span className={styles.posterNote}>{recent.previewFailed ? "No preview" : "Loading"}</span>}</span>
                   <span className={styles.recentInfo}>
                     <span className={styles.recentEyebrow} aria-hidden="true">{firstVisit ? "Your latest animation" : "Pick up where you left off"}</span>

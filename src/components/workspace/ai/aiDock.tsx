@@ -6,7 +6,7 @@
 // ONLY WHERE THE AI ANIMATOR SITS CHANGES: the same AI panel (DrawingAiPanel / V1AnimatorChat: its chat, card, picture, Animate,
 // progress) is moved with a React portal into ONE host element, so it is never made again and nothing it does changes.
 // Phones (<= 640 px) keep the bottom sheet's "AI" tab exactly as before.
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { DiamondLogo } from "@/src/components/chrome/DiamondLogo";
 import { CloseButton } from "@/src/components/ui/CloseButton";
@@ -17,10 +17,9 @@ import { noteLanded, takeAnimateStart } from "./aiStart";
 import { useAccountSession } from "@/src/components/account/AccountSessionProvider";
 import { ShowcaseReel } from "@/src/components/auth/AuthShowcase";
 import { TestimonialAsk } from "@/src/components/testimonials/TestimonialAsk";
-import { FirstAnimationGuide } from "@/src/components/learn/FirstAnimationGuide";
-import { getGuidePhase, subscribeGuidePhase } from "@/src/components/learn/firstAnimationGuideRules";
+import { brainSay } from "@/src/lib/learn/teach";
 import { FIX_FRAMES_EVENT, openFixFrames } from "@/src/lib/ai/v1Animator/v1FixEvent";
-import { FlowStrip, WORKFLOW_OPEN_EVENT } from "./FlowStrip";
+import { FlowStrip } from "./FlowStrip";
 
 export type AiLayout = "panel" | "spot";
 const DOCK_EVENT = "diamond-ai-dock";
@@ -91,7 +90,7 @@ function useLandingWatch(status: AiStatus | null, userId: string | null) {
     if (startPlaced.current === undefined || status.busy) return;
     const landed = status.placed != null && status.placed !== startPlaced.current;
     startPlaced.current = undefined;
-    if (landed) window.dispatchEvent(new CustomEvent(LANDED_EVENT, { detail: { count: noteLanded(userId), ask: status.ask ?? null } }));
+    if (landed) { window.dispatchEvent(new CustomEvent(LANDED_EVENT, { detail: { count: noteLanded(userId), ask: status.ask ?? null } })); brainSay({ kind: "landed" }); }
   }, [status, userId]);
 }
 function useLanded(): { count: number; at: number } {
@@ -218,6 +217,15 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
     if (open && pressedAnimate.current && (status?.busy === "running" || status?.busy === "finishing")) { pressedAnimate.current = false; setOpen(false); }
   }, [open, status]);
   useEffect(() => { if (!open) pressedAnimate.current = false; }, [open]);
+  // (Dec 4) the teaching brain hears when the window opens and closes; closing it without a word = "I want to draw"
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (open === wasOpen.current) return;
+    wasOpen.current = open;
+    if (open) { brainSay({ kind: "ai-open" }); return; }
+    const box = aiPanelHost()?.querySelector("textarea") as HTMLTextAreaElement | null;
+    brainSay({ kind: "ai-close", typed: (window as AiWindow).__diamondAiStatus?.fresh === false || Boolean(box?.value.trim()) });
+  }, [open]);
   // closing gives the keyboard back to where it was before (the canvas, a tool)
   useEffect(() => {
     if (!open) return;
@@ -231,23 +239,38 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
     if (layout !== "spot" || started.current) return;
     started.current = true;
     const start = takeAnimateStart();
-    if (!start || document.querySelector(".da-learn-bar")) return;   // (the guided tour shows the editor first)
+    if (!start) return;
     const t = window.setTimeout(() => { if (start.text) prefillAiAnimator(start.text); openAiAnimator(); }, 450);
     return () => window.clearTimeout(t);
   }, [layout]);
+  // (Dec 4, root cause: the hand-off above only ran in the computer layout, so on a phone the words typed on Home were lost)
+  // on a phone the same words go to the same AI box, in the bottom sheet's AI tab
+  const phoneStarted = useRef(false);
+  useEffect(() => {
+    if (!mounted || layout === "spot" || phoneStarted.current) return;
+    phoneStarted.current = true;
+    const start = takeAnimateStart();
+    if (!start) return;
+    const t = window.setTimeout(() => {
+      if (start.text) prefillAiAnimator(start.text);
+      // (tapping the AI tab opens the sheet; on a phone, tapping it when it is already the chosen tab keeps it open)
+      document.querySelector<HTMLElement>('[data-pe-tab="ai"]')?.click();
+    }, 450);
+    return () => window.clearTimeout(t);
+  }, [layout, mounted]);
   // (Nov 23) after a new animation lands: "It's yours" and what to do next (the first three animations only)
   useLandingWatch(status, useAccountSession()?.id ?? null);
   const landed = useLanded();
   const [card, setCard] = useState(false);
   useEffect(() => { if (landed.at && landed.count <= 3) setCard(true); }, [landed.at, landed.count]);
   useEffect(() => { if (open) setCard(false); }, [open]);
+  // (Dec 4) never two cards at once: the teaching tip waits while "It's yours" is up (its Watch it button IS the tip)
+  const cardUp = card && !open;
+  useEffect(() => { if (!cardUp) return; brainSay({ kind: "card-up", id: "its-yours" }); return () => brainSay({ kind: "card-down", id: "its-yours" }); }, [cardUp]);
   // (SPEC-0029, dad Nov 26) the testimonial ask rides on this card; its X counts as one skip. Phones have no card, so there
   // a small card shows only when the ask is due.
   const askSkip = useRef<(() => void) | null>(null);
   const [phoneAsk, setPhoneAsk] = useState(false);
-  // (Arthur, Dec 4) the "It's yours" card goes FIRST; the after-first-animation guide waits until it is gone (and he watched).
-  // The card only waits the moment the guide is deciding (at most 5 s) or showing.
-  const guideIdle = useSyncExternalStore(subscribeGuidePhase, () => getGuidePhase() === "idle" || getGuidePhase() === "waiting", () => true);
   useEffect(() => {
     if (layout === "spot" || !landed.at || landed.count > 3) return;
     let alive = true;
@@ -264,16 +287,19 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
   if (!mounted || layout !== "spot") return (
     <>
       <style>{aiDockStyles}</style>
-      {mounted && <FirstAnimationGuide landedEvent={LANDED_EVENT} />}
-      {mounted && phoneAsk && guideIdle && createPortal(
+      {/* (Dec 4) the phone gets "It's yours" with Watch it too (the first three animations), like a computer */}
+      {mounted && (phoneAsk || cardUp) && createPortal(
         <div className={workspaceThemeStyles.workspace} style={{ display: "contents" }}>
           <div className="ai-landed" role="status" data-workspace-theme-exempt="">
             <span className="ai-landed-check" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 12 12"><path d="M2.5 6.2 5 8.6l4.6-5" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg></span>
             <div className="ai-landed-text">
               <strong>It&apos;s yours.</strong>
-              <TestimonialAsk where="animation" checked skipRef={askSkip} onGone={() => setPhoneAsk(false)} />
+              {cardUp && <span>It&apos;s on your canvas as real frames.</span>}
+              {cardUp && onPlay && <div className="ai-landed-actions"><button type="button" className="ai-landed-primary" onClick={() => { setCard(false); onPlay(); }}>
+                <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12"><path d="M3 1.8v8.4L10 6Z" fill="currentColor" /></svg>Watch it</button></div>}
+              {phoneAsk && <TestimonialAsk where="animation" checked skipRef={askSkip} onGone={() => setPhoneAsk(false)} />}
             </div>
-            <CloseButton label="Close" onClick={() => { askSkip.current?.(); setPhoneAsk(false); }} className="ai-landed-close" />
+            <CloseButton label="Close" onClick={() => { askSkip.current?.(); setPhoneAsk(false); setCard(false); }} className="ai-landed-close" />
           </div>
         </div>,
         document.body,
@@ -283,8 +309,6 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
   return (
     <>
       <style>{aiDockStyles}</style>
-      {/* (Dec 4, root cause: the guide was only on the page in the phone layout, so on a computer it never showed) */}
-      {mounted && <FirstAnimationGuide landedEvent={LANDED_EVENT} />}
       {/* (Nov 29, Arthur: "I still don't know the flow") the flow, always on the screen, as the buttons that do it */}
       {mounted && <FlowStrip hasAnimation={Boolean(status?.hasAnimation)} busy={Boolean(status?.busy)} hidden={open}
         onAnimate={openAiAnimator} onByHand={() => openFixFrames()} onLonger={() => { prefillAiAnimator("Then "); openAiAnimator(); }} onExport={onExport}/>}
@@ -310,7 +334,7 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
               </footer>
             </section>
           </div>
-          {card && !open && guideIdle && (
+          {cardUp && (
             <div className="ai-landed" role="status" data-workspace-theme-exempt="">
               <span className="ai-landed-check" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 12 12"><path d="M2.5 6.2 5 8.6l4.6-5" stroke="currentColor" strokeWidth="1.8" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg></span>
               <div className="ai-landed-text">
@@ -319,9 +343,7 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
                 <div className="ai-landed-actions">
                   {onPlay && <button type="button" className="ai-landed-primary" onClick={() => { setCard(false); onPlay(); }}>
                     <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12"><path d="M3 1.8v8.4L10 6Z" fill="currentColor" /></svg>Watch it</button>}
-                  {/* (Nov 29: one teacher) what comes next is shown by the Workflow row, not told here again */}
-                  {/* (Dec 4, Arthur: "it only teaches me once... it tries to reteach me again") the hint only after the very first animation */}
-                  {landed.count <= 1 && <button type="button" onClick={() => { setCard(false); window.dispatchEvent(new Event(WORKFLOW_OPEN_EVENT)); }}>What&apos;s next?</button>}
+                  {/* (Dec 4) what comes next is the teaching brain's must-read, right after this card (never two cards at once) */}
                 </div>
                 <TestimonialAsk where="animation" skipRef={askSkip} />
               </div>
@@ -331,8 +353,6 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
         </div>,
         document.body,
       )}
-      {/* (Nov 29, Arthur: "only one thing teaching the user, not multiple things") on a computer the Workflow row above the canvas
-          is the one teacher; the after-first-animation guide is not shown there (on a phone, which has no row, it still is) */}
     </>
   );
 }
@@ -478,11 +498,11 @@ const aiDockStyles = `
 .ai-landed-text strong { font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
 .ai-landed-text > span { font-size: 13px; line-height: 1.45; color: var(--da-muted, #a3a3ab); }
 .ai-landed-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
-.ai-landed-actions button { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 13px; border-radius: 9px; border: 1px solid var(--da-border, #2c2c32);
+.ai-landed-actions button { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 14px; border-radius: var(--da-radius-control, 10px); border: 1px solid var(--da-border, #2c2c32);
   background: var(--da-page, #111113); color: var(--da-text-2, #d2d2d7); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: none; }
 .ai-landed-actions button:hover { background: var(--da-hover, #3a3a41); border-color: var(--da-hover, #3a3a41); color: #fff; box-shadow: var(--da-glow-hover); }
 .ai-landed-actions .ai-landed-primary { background: var(--da-accent, #0066ff); border-color: var(--da-accent, #0066ff); color: #fff; }
-.ai-landed-actions .ai-landed-primary:hover { background: var(--da-accent-hover, #1a75ff); border-color: var(--da-accent-hover, #1a75ff); box-shadow: none; }
+.ai-landed-actions .ai-landed-primary:hover { background: var(--da-accent-hover, #1f7aff); border-color: var(--da-accent-hover, #1f7aff); box-shadow: var(--da-glow-primary-hover); }
 .ai-landed-actions button:focus-visible { outline: 2px solid var(--da-focus, #4d94ff); outline-offset: 2px; }
 .ai-landed .ai-landed-close { margin-top: -6px; }
 /* the project name beside "Saved" gives way to the animate field on smaller windows (it was drawn on top of it) */

@@ -10,6 +10,7 @@ import { readAccountJson, writeAccountJson } from "@/src/lib/account/accountData
 import { CloseButton } from "@/src/components/ui/CloseButton";
 import { useSavedOffer } from "./offerCode";
 import { SavedCodeLine } from "./SalesRecap";
+import { brainSay } from "@/src/lib/learn/teach";
 import { ACCOUNT_PLAN_CHANGED_EVENT } from "./useAccountPlan";
 import styles from "./TrialNudge.module.css";
 
@@ -73,6 +74,10 @@ export function TrialNudge() {
     })();
     return () => { alive = false; };
   }, [status, shown]);
+
+  // (Dec 4) never two cards at once: the teaching tip waits while this card is up
+  const nudgeUp = Boolean(shown && status && !HIDDEN_ON.some((path) => pathname.startsWith(path)) && !pathname.startsWith("/plans"));
+  useEffect(() => { if (!nudgeUp) return; brainSay({ kind: "card-up", id: "trial" }); return () => brainSay({ kind: "card-down", id: "trial" }); }, [nudgeUp]);
 
   if (!status || HIDDEN_ON.some((path) => pathname.startsWith(path))) return null;
   // the trial cards are never shown on Plans (that page already is the answer); only the beta banner is

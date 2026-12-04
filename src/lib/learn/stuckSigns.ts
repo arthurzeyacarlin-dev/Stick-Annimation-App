@@ -1,5 +1,6 @@
 // (Nov 29) THE STUCK SIGNS: what he did -> a lesson, or null. The pure part of the stuck watcher (stuckWatch.ts explains it).
-import type { Lesson } from "./guidance";
+/** a stuck moment's words (told to the teaching brain, brain.ts, as Stuck help) */
+export type Lesson = { id: string; text: string; step?: 1 | 2 | 3 | 4; action?: { label: string; event: string; detail?: unknown }; stuck?: boolean };
 
 export type Clock = () => number;
 export type Sign = { lesson: Lesson; at: number };
@@ -29,7 +30,7 @@ export class StuckSigns {
     if (this.frames.length < 6) return null;   // (Dec 4, Arthur: it thought he was struggling when he wasn't: fixing a few frames one by one is normal, six is a pattern)
     this.frames = [];
     return { at: now, lesson: { id: "stuck-same-fix-many-frames", step: 2, stuck: true,
-      text: "Fixing the same thing on frame after frame? Turn on Multi-Frame: change it on one frame and it's done on every frame.",
+      text: "Looks like you're fixing frame by frame. Multi-Frame does every frame at once.",
       action: { label: "Turn on Multi-Frame", event: "diamond:multi-frame-toggle" } } };
   }
   /** the app's Undo was used */
@@ -41,7 +42,7 @@ export class StuckSigns {
     if (this.fills.length < 3) return null;   // (Dec 4: trying two colours is not being stuck)
     this.fills = [];
     return { at: now, lesson: { id: "stuck-fill-spills", stuck: true,
-      text: "Fill spilling out? It runs out through any gap in the outline. Close the gap with the Pencil first, or turn Tolerance down in Fill's settings." } };
+      text: "Fill spilling out? Close the gap with the Pencil first, then fill." } };
   }
   private leaks: number[] = [];
   /** a Fill did nothing: the shape's outline has a gap, so the paint would have run out over the whole page */
@@ -51,7 +52,7 @@ export class StuckSigns {
     if (this.leaks.length < 2) return null;
     this.leaks = [];
     return { at: now, lesson: { id: "stuck-fill-gap", stuck: true,
-      text: "Fill doing nothing? The shape's outline has a gap, so the paint would run out over the whole page. Close the gap with the Pencil, then fill." } };
+      text: "That shape has a gap, so Fill can't pour. Close it with the Pencil." } };
   }
   /** he pressed something that is off; why = what the button itself says about it */
   pressedOff(key: string, why: string): Sign | null {
@@ -59,7 +60,7 @@ export class StuckSigns {
     const times = (this.presses.get(key) ?? []).filter((t) => now - t <= 6_000); times.push(now); this.presses.set(key, times);
     if (times.length < 3) return null;   // (Dec 4: one double-click is no struggle)
     this.presses.delete(key);
-    return { at: now, lesson: { id: `stuck-off-${key}`, stuck: true, text: `That button is off right now: ${why.replace(/\.?$/, ".")}` } };
+    return { at: now, lesson: { id: `stuck-off-${key}`, stuck: true, text: `That's off right now: ${why.replace(/\.?$/, ".")}` } };
   }
   /** an empty editor and he is looking around (moving the pointer) without doing anything */
   lookingAround(emptyEditor: boolean, pointerMovedRecently: boolean): Sign | null {
@@ -67,7 +68,7 @@ export class StuckSigns {
     if (!emptyEditor || !pointerMovedRecently || now - this.lastActionAt < 90_000) return null;   // (Dec 4: thinking about what to draw is not being stuck)
     this.lastActionAt = now;   // (asked once; again only after another long look around)
     return { at: now, lesson: { id: "stuck-where-to-start", step: 1, stuck: true,
-      text: "Not sure where to start? Press Animate with AI and type what should happen, or pick the Pencil on the left and draw." } };
+      text: "Not sure where to start? Tell the AI what happens up top, or pick the Pencil and draw." } };
   }
 }
 

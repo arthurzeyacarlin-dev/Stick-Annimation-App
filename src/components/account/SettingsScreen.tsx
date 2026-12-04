@@ -2,13 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { useAccountSession } from "@/src/components/account/AccountSessionProvider";
-import { useRouter } from "next/navigation";
 import { NEW_PROJECT_FPS_CHOICES, saveAppSettings, useAppSettings, type AppSettingsV1, type NotificationVolume } from "@/src/lib/account/appSettings";
 import { playNotificationDing } from "@/src/lib/notifications/notificationSound";
-import { startLearnMode } from "@/src/components/learn/LearnMode";
-import { showFixGuideAgain } from "@/src/lib/ai/v1Animator/v1FixEvent";
-import { showWorkflowAgain } from "@/src/components/workspace/ai/FlowStrip";
-import { guidance, loadGuidance, resetGuidance, setGuidanceLevel, subscribeGuidance, type GuidanceLevel } from "@/src/lib/learn/guidance";
+import { loadTeach, setTeachLevel, subscribeTeach, teachLevel, teachMeAgain, type TeachLevel } from "@/src/lib/learn/teach";
 import { BackButton } from "@/src/components/ui/BackButton";
 import styles from "./SettingsScreen.module.css";
 
@@ -18,13 +14,13 @@ const VOLUMES: { value: NotificationVolume; label: string }[] = [{ value: "quiet
 const FPS_HINT: Record<number, string> = { 12: "the classic hand-drawn look", 24: "smooth, like movies", 30: "extra smooth, like videos" };
 
 export function SettingsScreen() {
-  const router = useRouter();
   const { settings, ready } = useAppSettings();
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const accountId = useAccountSession()?.id ?? null;
-  const [guide, setGuide] = useState<GuidanceLevel>(guidance().level);
-  useEffect(() => { void loadGuidance(accountId); return subscribeGuidance(() => setGuide(guidance().level)); }, [accountId]);
+  const [guide, setGuide] = useState<TeachLevel>(teachLevel());
+  const [taught, setTaught] = useState(false);
+  useEffect(() => { void loadTeach(accountId); return subscribeTeach(() => setGuide(teachLevel())); }, [accountId]);
 
   const save = async (patch: Partial<Omit<AppSettingsV1, "schema">>, after?: (next: AppSettingsV1) => void) => {
     setBusy(true);
@@ -83,18 +79,17 @@ export function SettingsScreen() {
 
         <section className={styles.section} aria-labelledby="settings-learn">
           <h2 id="settings-learn" className={styles.sectionTitle}>Help</h2>
-          {/* (Arthur, Nov 28 19:04: "there was 2 guided setups. No, there's only 1 guided setup.") ONE row: the tour of Home starts, and
-              the editor's own Multi-Frame teaching shows again the next time an animation is opened */}
+          {/* (Dec 4) no tour any more: the app teaches one tip at a time, when it helps. This brings every tip back from the start. */}
           <div className={`${styles.row} ${styles.choiceRow}`}>
-            <span className={styles.text}><strong>Guided tour</strong><small>A short walk through the app, from the start. The editor shows you Multi-Frame again too.</small></span>
-            <button type="button" className="da-plain-button" onClick={() => { showFixGuideAgain(); try { window.localStorage.setItem("da-first-guide-again", "1"); window.localStorage.setItem("da-mf-coach-ok", "1"); } catch { /* not remembered */ } void showWorkflowAgain(); void resetGuidance(); startLearnMode(); router.push("/"); }}>Start guided tour</button>
+            <span className={styles.text}><strong>Teach me again</strong><small>{taught ? "Done: the tips start again, one at a time, when they help." : "Every tip comes back from the start, one at a time, right where you need it."}</small></span>
+            <button type="button" className="da-plain-button" onClick={() => { teachMeAgain(); setTaught(true); }}>Teach me again</button>
           </div>
           {/* (Nov 29, Arthur: "if I've been using Diamond Animator for a year, I want to hide it. No more guidance") how much the app guides */}
           <div className={`${styles.row} ${styles.choiceRow}`}>
-            <span className={styles.text}><strong>Tips and Workflow</strong><small>{guide === "full" ? "The app shows you each step once, and helps whenever you get stuck." : guide === "less" ? "Only when you get stuck (like asking the AI for something it can't do)." : "Hidden: no Workflow button and no tips."}</small></span>
+            <span className={styles.text}><strong>Tips and Workflow</strong><small>{guide === "full" ? "One short tip when it helps, and help whenever you get stuck." : guide === "less" ? "Only when you get stuck (like asking the AI for something it can't do)." : "Hidden: no Workflow button and no tips. \"What do I do now?\" in Help still works."}</small></span>
             <div className={styles.segmented} role="group" aria-label="How much the app guides you">
               {([["full", "Guide me"], ["less", "Only when stuck"], ["off", "Off"]] as const).map(([value, label]) => (
-                <button key={value} type="button" aria-pressed={guide === value} onClick={() => void setGuidanceLevel(value)}>{label}</button>
+                <button key={value} type="button" aria-pressed={guide === value} onClick={() => setTeachLevel(value)}>{label}</button>
               ))}
             </div>
           </div>

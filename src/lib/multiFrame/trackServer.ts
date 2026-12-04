@@ -252,6 +252,22 @@ const halfReader = (sharp: SharpLike, file: (i: number) => string, hw: number, h
 export async function readAhead(sharp: SharpLike, file: (i: number) => string, count: number): Promise<void> { const meta = await sharp(file(0)).metadata(); void samPrepare(file, count, Math.floor((meta.width ?? 2) / 2), Math.floor((meta.height ?? 2) / 2));
   // (Dec 4, Arthur: "it's a little laggy and slow") the old motion read-ahead took up to 80 s and fought the AI tracker for the computer: with the AI tracker there it is only made when an old follower really needs it
   if (await samReady()) return; await jumpMapOf(stampOf(file(0)), count, halfReader(sharp, file, Math.floor((meta.width ?? 2) / 2), Math.floor((meta.height ?? 2) / 2))); }
+/** (Dec 4, an unseen clip: boxes drawn as black outlines on white - Meta gives the outlines, his rub took the white faces too, so only 41%
+ *  of what he rubbed was "inside" Meta's answer and it was thrown away) the mask with every hole in it filled: a pixel the outside of the
+ *  mask's box cannot reach without crossing the mask is the thing's own inside. Holes much bigger than the thing (a ring round a big
+ *  space) stay open. */
+export function withInside(m: HalfMask): HalfMask {
+  const w = m.w + 2, h = m.h + 2, out = new Uint8Array(w * h), st: number[] = [0]; out[0] = 1;
+  const on = (x: number, y: number) => x >= 1 && y >= 1 && x <= m.w && y <= m.h && m.m[(y - 1) * m.w + x - 1] === 1;
+  while (st.length) { const q = st.pop()!, x = q % w, y = (q / w) | 0;
+    for (const [nx, ny] of [[x - 1, y], [x + 1, y], [x, y - 1], [x, y + 1]]) { if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue; const k = ny * w + nx; if (out[k] || on(nx, ny)) continue; out[k] = 1; st.push(k); } }
+  let holes = 0; for (let y = 1; y <= m.h; y += 1) for (let x = 1; x <= m.w; x += 1) if (!out[y * w + x] && !on(x, y)) holes += 1;
+  if (!holes || holes > 4 * m.count) return m;
+  const mm = new Uint8Array(m.w * m.h); let count = 0;
+  for (let y = 1; y <= m.h; y += 1) for (let x = 1; x <= m.w; x += 1) if (!out[y * w + x]) { mm[(y - 1) * m.w + x - 1] = 1; count += 1; }
+  return { ...m, m: mm, count };
+}
+
 /** (Dec 4, Arthur: "Meta sometimes freezes up" - his apple tree: the yellow head is only in the close-up shots, 94 of 266 pictures. Meta was
  *  right, but "under half the pictures" threw its answer away and the old slow followers ran too.) Meta's answer is used when it finds the
  *  thing on half the clip, OR on one unbroken stretch round his picture (one shot) that is long enough; the rest is then honestly "not found". */
@@ -274,13 +290,19 @@ export function trackOn(sharp: SharpLike, file: (i: number) => string, count: nu
       const inS = seedTest(seed), mark = om ?? (() => { const W = own.w, H = own.h; let x0 = W, y0 = H, x1 = -1, y1 = -1; const on: number[] = []; for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) { const q = y * W + x; if (inS(x, y) && own.rgb[3 * q] + own.rgb[3 * q + 1] + own.rgb[3 * q + 2] < 720) { on.push(q); x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); } } if (on.length < 12) return null; const w = x1 - x0 + 1, h = y1 - y0 + 1, m = new Uint8Array(w * h); for (const q of on) m[(((q / W) | 0) - y0) * w + (q % W) - x0] = 1; return { x0, y0, w, h, m, count: on.length } as HalfMask; })();
       // (Dec 4, his excavator: a tiny scratch is no thing to follow) his mark is only a part of something bigger: the model picks the WHOLE
       // thing, follows that, and his mark rides on it
-      const part = mark ? partOf(own, mark) : 0, asked = mark ? await firstThis(() => samAsk(file, count, seed.own, mark, hw, hh, [], part >= 0.3)).catch(() => null) : null;
-      const st = asked?.masks ?? null, ask = asked?.whole && mark && asked.whole.count >= 3 * mark.count ? asked.whole : mark, small = ask !== mark, t0 = st?.get(seed.own);
-      const holds = Boolean(st && t0 && ask && inside(ask, t0) >= 0.5 && enoughFound(st, count, seed.own));
+      const part = mark ? partOf(own, mark) : 0, askMeta = (m: HalfMask) => firstThis(() => samAsk(file, count, seed.own, m, hw, hh, [], part >= 0.3)).catch(() => null);
+      const judge = (a: Awaited<ReturnType<typeof samAsk>>) => { const st = a?.masks ?? null, ask = a?.whole && mark && a.whole.count >= 3 * mark.count ? a.whole : mark, t0 = st?.get(seed.own);
+        return { st, ask, small: ask !== mark, t0, holds: Boolean(st && t0 && ask && inside(ask, withInside(t0)) >= 0.5 && enoughFound(st, count, seed.own)) }; };
+      let J = judge(mark ? await askMeta(mark) : null);
+      // (Dec 4, boxes drawn as thin outlines: Meta reads thin lines badly and its answer did not hold what he marked) asked ONCE more with the
+      // shape filled in - only then, so things whose "inside" is something else (a backpack's straps round his head) are asked as before
+      if (!J.holds && mark) { const filled = withInside(mark); if (filled.count >= 1.3 * mark.count) { const J2 = judge(await askMeta(filled)); if (J2.holds) J = J2; } }
+      const { st, ask, small, t0, holds } = J;
       const sm = holds && small && st && mark ? await firstThis(() => rideMark(read, count, seed.own, st, mark)).catch(() => null) : st, m0 = holds ? sm?.get(seed.own) : t0;
       console.log("[multi-frame] AI tracker:", { part: +part.toFixed(2), mark: mark?.count ?? 0, thing: small ? ask?.count : undefined, rides: small && sm ? sm.size : undefined });
       if (holds && sm && m0 && mark && enoughFound(sm, count, seed.own)) {
-        if (seed.gone) for (const m of sm.values()) m.all = true;   // (taken off: the whole place goes back to what is behind it)
+        if (seed.gone) for (const m of sm.values()) m.all = true;   // (taken off: the whole place goes back to what is behind it - where that place
+        // fits this picture round the hole (pieceTrack stillFits); Dec 4, the boxes: else the careful way, tile by tile)
         // (Dec 4, specks) and what he rubbed off on his picture goes with it, wherever the thing still stands on that same place (leftBits checks)
         if (seed.gone) for (const m of sm.values()) m.zone = { x0: mark.x0, y0: mark.y0, w: mark.w, h: mark.h, m: mark.m };
         const lost = new Set<number>(); for (let i = 0; i < count; i += 1) if (!sm.has(i)) lost.add(i);

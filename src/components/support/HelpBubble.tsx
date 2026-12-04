@@ -10,6 +10,7 @@ import { DiamondLogo } from "@/src/components/chrome/DiamondLogo";
 import { ReportProblemForm } from "@/src/components/chrome/ReportProblemDialog";
 import { CloseButton } from "@/src/components/ui/CloseButton";
 import { cleanTicketMessage, OPEN_HELP_EVENT, ticketAreaLabel, TICKET_MESSAGE_MAX } from "@/src/lib/support/supportRules";
+import { brainSay } from "@/src/lib/learn/teach";
 import styles from "./HelpBubble.module.css";
 
 // SPEC-0027 (Nov 26, dad: beta users' problems fixed within 1 hour): the help bubble, bottom-right on every signed-in page.
@@ -97,6 +98,10 @@ export function HelpBubble() {
             </div>
             <CloseButton label="Close help" onClick={() => { setOpen(false); buttonRef.current?.focus(); }} />
           </header>
+          {/* (Dec 4, Arthur: "a snap") the next step for this screen, right away: one sentence by the real button (src/lib/learn/brain.ts) */}
+          <button type="button" className={styles.whatNow} onClick={() => { setOpen(false); brainSay({ kind: "asked" }); }}>
+            <strong>What do I do now?</strong><span>The next step, shown right where it is</span>
+          </button>
           <div className={styles.body}>
             <div hidden={view !== "ask"} className={styles.askView}><BubbleAsk onPerson={() => setView("person")} /></div>
             {view === "person" && <BubblePerson onSeeMessages={() => setView("messages")} />}

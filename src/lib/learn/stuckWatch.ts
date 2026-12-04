@@ -10,8 +10,8 @@
 //   - pressing a button that is off, again and again (it says why it is off)
 //   - in an empty editor, looking around for a while without doing anything (where to start)
 // Each sign is a STUCK lesson (guidance.ts): shown on "full" and "less", never on "off", and again only when it happens again.
-// It is shown by the one teacher (the Workflow row in the editor, QuickTip elsewhere). Nothing here changes any drawing.
-import { teach } from "./guidance";
+// (Dec 4) It is told to the teaching brain (brain.ts), which shows it on the one tip card (NextTip.tsx). Nothing here changes any drawing.
+import { brainSay } from "./teach";
 import { StuckSigns, offReason, type Sign } from "./stuckSigns.ts";
 export { StuckSigns };
 
@@ -43,8 +43,13 @@ export function userIsWriting(): boolean {
 // a tip only when he is free to read it, and each tip at most ONCE per visit: never while a clip plays, the AI window is open, a guide or
 // coach card is up, or he writes.
 const saidThisVisit = new Set<string>();
-const busyElsewhere = () => typeof document !== "undefined" && Boolean(document.querySelector('[data-tour="play"][aria-label="Pause"], .ai-spot-scrim[data-open="true"], [data-first-animation-guide], [data-v1-fix-coach], .da-learn-bar, .ai-landed'));
-const say = (sign: Sign | null) => { if (!sign || userIsWriting() || busyElsewhere() || saidThisVisit.has(sign.lesson.id)) return; saidThisVisit.add(sign.lesson.id); teach(sign.lesson); };
+const busyElsewhere = () => typeof document !== "undefined" && Boolean(document.querySelector('[data-tour="play"][aria-label="Pause"], .ai-spot-scrim[data-open="true"], [data-v1-fix-coach], .ai-landed'));
+const say = (sign: Sign | null) => {
+  if (!sign || userIsWriting() || busyElsewhere() || saidThisVisit.has(sign.lesson.id)) return;
+  saidThisVisit.add(sign.lesson.id);
+  const a = sign.lesson.action;
+  brainSay({ kind: "stuck", id: sign.lesson.id, text: sign.lesson.text, action: a && /multi-frame/.test(a.event) ? { label: a.label, do: "mf-on" } : undefined });
+};
 
 let aiLayer: () => string | null = () => null;
 /** (Multi-Frame, V1FixBar) which layer holds the AI's animation */
@@ -53,6 +58,8 @@ export const setStuckAiLayer = (get: () => string | null) => { aiLayer = get; re
 export const noteEditorAction = (kind: string, frame?: number, layer?: string) => {
   if (typeof window === "undefined") return;
   say(watcher().action(kind));
+  // (Dec 4) the teaching brain hears it too: a stroke or fill, and whether it was on the AI's animation (learned by doing)
+  if (kind === "stroke" || kind === "fill") { const ai = aiLayer(); brainSay({ kind, onAi: Boolean(ai) && layer === ai && document.body.dataset.multiFrame !== "on" }); }
   if (frame !== undefined && layer && (kind === "stroke" || kind === "fill" || kind === "selection" || kind === "knife")) { const ai = aiLayer(); say(watcher().drawnOn(frame, Boolean(ai) && layer === ai, document.body.dataset.multiFrame)); }
 };
 export const noteLookingAround = (emptyEditor: boolean, pointerMovedRecently: boolean) => say(watcher().lookingAround(emptyEditor, pointerMovedRecently));
@@ -63,7 +70,7 @@ export function installStuckWatch() {
   if (installed || typeof window === "undefined") return;
   installed = true;
   window.addEventListener("diamond:drawing-committed", (event) => {
-    if ((event as CustomEvent<{ history?: string }>).detail?.history === "undo") say(watcher().undo());
+    if ((event as CustomEvent<{ history?: string }>).detail?.history === "undo") { brainSay({ kind: "undo" }); say(watcher().undo()); }
   });
   window.addEventListener("diamond:fill-leaked", () => say(watcher().fillLeaked()));
   // (Nov 30) a key or new words in a text box, and dictation while it is on, mark him as writing (userIsWriting)

@@ -16,14 +16,12 @@ input:not([type="range"]):not([type="color"]):not([type="checkbox"]):not([type="
 [role="menu"], [role="dialog"], [role="tooltip"], [role="listbox"] { box-shadow: var(--da-pop-shadow) !important; }
 
 /* The main button everywhere, including the ones written inside components */
-.da-super, .da-learn-primary, button[style*="var(--da-accent)"], a[style*="var(--da-accent)"] { box-shadow: var(--da-glow-primary) !important; }
-.da-super:hover, .da-learn-primary:hover:enabled, button[style*="var(--da-accent)"]:hover:enabled { box-shadow: var(--da-glow-primary-hover) !important; }
+.da-super, button[style*="var(--da-accent)"], a[style*="var(--da-accent)"] { box-shadow: var(--da-glow-primary) !important; }
+.da-super:hover, button[style*="var(--da-accent)"]:hover:enabled { box-shadow: var(--da-glow-primary-hover) !important; }
 .da-btn-outline { box-shadow: var(--da-edge); }
-.da-learn-welcome, .da-learn-card { background: var(--da-card-fill) !important; box-shadow: var(--da-pop-shadow) !important; }
-.da-learn-ring { box-shadow: 0 0 0 2px var(--da-text), 0 0 26px rgba(255, 255, 255, .16) !important; }
 
 /* Every X lights up like the Back arrow: no box, white, a soft glow. */
-button[aria-label^="Close" i]:has(> svg):hover:enabled, .da-learn-close:hover { border-color: transparent !important; background: transparent !important; box-shadow: none !important; color: #ffffff !important; filter: var(--da-icon-glow); }
+button[aria-label^="Close" i]:has(> svg):hover:enabled { border-color: transparent !important; background: transparent !important; box-shadow: none !important; color: #ffffff !important; filter: var(--da-icon-glow); }
 
 /* ===== The editor: a working studio ===== */
 [class*="workspaceTheme_workspace"] {

@@ -20,6 +20,7 @@ import { headGuide } from "../../multiFrame/headGuide.ts";
 import { lookGuide } from "../../multiFrame/lookGuide.ts";
 import { sceneGuide, slidesOf } from "../../multiFrame/sceneGuide.ts";
 import { smoothPlaces } from "../../multiFrame/placeSmooth.ts";
+import { inside, posePlaces, samTrack } from "../../multiFrame/samTrack.ts";
 import { bodyBack } from "../../multiFrame/bodyBack.ts";
 import { behindHim, isOnScenery, onScenery, type OnScenery } from "../../multiFrame/behindHim.ts";
 import { firstThis, keep } from "../../multiFrame/keep.ts";
@@ -768,6 +769,29 @@ export async function headPlaces(dir: string, at: { picture: number; x: number; 
   // (Dec 4, Arthur: "it teleports a little, up, down, left, right") riding on him: the wobble taken out, his own drags and his picture kept exactly
   return process.env.MF_NO_SMOOTH ? got : smoothPlaces(got, new Set([at.picture, ...set.map((q) => q[0])]));
 }
+/** (Dec 4, Arthur's leaves on a falling tree) a drawing on a THING (not on him): the AI tracker follows the thing under it (samTrack.ts) and the
+ *  drawing keeps its place and turn against the thing's nearest end. null = no tracker, nothing drawn under it, or the answer does not hold. */
+async function samPlaces(file: (i: number) => string, count: number, at: { picture: number; x: number; y: number; w: number; h: number }): Promise<number[][] | null> {
+  const sharp = (await import("sharp")).default, meta = await sharp(file(at.picture)).metadata(), hw = Math.floor((meta.width ?? 2) / 2), hh = Math.floor((meta.height ?? 2) / 2);
+  const rgba = await sharp(file(at.picture)).resize(hw, hh, { kernel: "linear", fit: "fill" }).ensureAlpha().raw().toBuffer();
+  const pad = 0.15, x0 = Math.max(0, Math.floor((at.x - pad * at.w) / 2)), y0 = Math.max(0, Math.floor((at.y - pad * at.h) / 2)), x1 = Math.min(hw - 1, Math.ceil((at.x + (1 + pad) * at.w) / 2)), y1 = Math.min(hh - 1, Math.ceil((at.y + (1 + pad) * at.h) / 2));
+  // (what is drawn under his drawing: not the empty page; the biggest piece of it)
+  const ink = (q: number) => rgba[4 * q + 3] > 128 && rgba[4 * q] + rgba[4 * q + 1] + rgba[4 * q + 2] < 720, seen = new Uint8Array(hw * hh); let best: number[] = [];
+  for (let y = y0; y <= y1; y += 1) for (let x = x0; x <= x1; x += 1) { const q0 = y * hw + x; if (seen[q0] || !ink(q0)) continue; const piece = [q0]; seen[q0] = 1; for (let k = 0; k < piece.length; k += 1) { const q = piece[k], X = q % hw, Y = (q / hw) | 0; for (const z of [X > x0 ? q - 1 : -1, X < x1 ? q + 1 : -1, Y > y0 ? q - hw : -1, Y < y1 ? q + hw : -1]) if (z >= 0 && !seen[z] && ink(z)) { seen[z] = 1; piece.push(z); } } if (piece.length > best.length) best = piece; }
+  if (best.length < 30) return null;
+  // (the WHOLE thing, not only the bit under his drawing - a square bit of a trunk says nothing about which way the tree points: everything
+  // joined to it in its own colour, over the whole picture; the black ground line it stands on is another colour)
+  { const cs = [0, 1, 2].map((c) => { const v = best.map((q) => rgba[4 * q + c]).sort((a, b) => a - b); return v[v.length >> 1]; }), like = (q: number) => ink(q) && Math.abs(rgba[4 * q] - cs[0]) + Math.abs(rgba[4 * q + 1] - cs[1]) + Math.abs(rgba[4 * q + 2] - cs[2]) < 70;
+    const all = new Uint8Array(hw * hh), st: number[] = []; for (const q of best) if (like(q)) { all[q] = 1; st.push(q); }
+    for (let k = 0; k < st.length && st.length < 0.4 * hw * hh; k += 1) { const q = st[k], X = q % hw; for (const z of [X ? q - 1 : -1, X < hw - 1 ? q + 1 : -1, q - hw, q + hw]) if (z >= 0 && z < all.length && !all[z] && like(z)) { all[z] = 1; st.push(z); } }
+    if (st.length >= best.length && st.length < 0.4 * hw * hh) best = st; }
+  let a0 = hw, b0 = hh, a1 = -1, b1 = -1; for (const q of best) { const X = q % hw, Y = (q / hw) | 0; a0 = Math.min(a0, X); a1 = Math.max(a1, X); b0 = Math.min(b0, Y); b1 = Math.max(b1, Y); }
+  const w = a1 - a0 + 1, h = b1 - b0 + 1, m = new Uint8Array(w * h); for (const q of best) m[(((q / hw) | 0) - b0) * w + (q % hw) - a0] = 1;
+  const mark: HalfMask = { x0: a0, y0: b0, w, h, m, count: best.length };
+  const masks = await firstThis(() => samTrack(file, count, at.picture, mark, hw, hh)).catch(() => null), m0 = masks?.get(at.picture);
+  if (!masks || !m0 || inside(mark, m0) < 0.5 || masks.size < 0.5 * count) return null;
+  return posePlaces(masks, at.picture, (at.x + at.w / 2) / 2, (at.y + at.h / 2) / 2);
+}
 async function ridePlaces(dir: string, at: { picture: number; x: number; y: number; w: number; h: number }, set: readonly (readonly number[])[], stroke: readonly number[], where?: "him" | "scenery"): Promise<number[][]> {
   const sharp = (await import("sharp")).default as never, names = pngNames(join(dir, "layers")); if (names.length < 2 || names.length > 800) return [];
   const file = (i: number) => join(dir, "layers", names[i]);
@@ -783,15 +807,19 @@ async function ridePlaces(dir: string, at: { picture: number; x: number; y: numb
   if (!job) {
     job = (async () => {
       const on = await whatIsThere(sharp, file, at.picture, at).catch(() => null);
+      if (process.env.MF_DEBUG) console.log("ride: under his drawing", { kind: on?.kind, head: Boolean(on?.head), round: on?.head?.round });
+      // (Dec 4, Arthur: "stop guessing") unless it is surely his head or his body (the hat and glove helpers know those), the AI tracker
+      // follows whatever is under his drawing (the top of a tree was taken for a "doubtful head" and the leaves went everywhere)
+      if (!(on?.kind === "body" && on.head) && !(on?.head && on.head.round >= 0.8)) { const sp = await samPlaces(file, names.length, at); if (sp) return { places: sp }; }
       // (a doubtful head - a round facet of a rock, a wheel: if the place stands still on practically every picture, it IS scenery)
       if (on?.head && on.head.round < 0.8) { const still = await ground(true); if (still) return { places: still }; }
       if (on?.kind === "body" && on.head) return { body: on };
       // (no figure near it: first asked whether it stands still. The black foot of a trampoline is round and dark, but no head)
-      if (on?.kind === "thing") { const still = await ground(); if (still) return { places: still }; }
+      if (on?.kind === "thing") { const sp = await samPlaces(file, names.length, at); if (sp) return { places: sp }; const still = await ground(); if (still) return { places: still }; }   // (Dec 4: the AI tracker first)
       let head = await headGuide(sharp, file, names.length, at.picture, at);
       // (he leans far, lies or flips: the read body knows his neck, and the hat turns with it)
       if (on?.head && head.filter((q) => q[4] > 0 && Math.abs(q[3]) > 25).length > 2) { const necks = await necksOf(sharp, file, names.length, at.picture, { head: on.head, colour: on.colour }, join(dir, "layers")).catch(() => []); if (necks.some((n) => n !== null)) { const sure = await headGuide(sharp, file, names.length, at.picture, at, necks); if (sure.length) head = sure; } }
-      return { places: head.some((q) => q[4] > 0) ? head : on?.kind === "thing" ? await lookGuide(sharp, file, names.length, at.picture, at) : await place() };   // (no head there: the object his change is on or next to)
+      return { places: head.some((q) => q[4] > 0) ? head : on?.kind === "thing" ? (await samPlaces(file, names.length, at)) ?? await lookGuide(sharp, file, names.length, at.picture, at) : await place() };   // (no head there: the object his change is on or next to)
     })();
     rideFound.set(key, job); for (const o of [...rideFound.keys()].slice(0, -12)) rideFound.delete(o); job.catch(() => rideFound.delete(key));
   }

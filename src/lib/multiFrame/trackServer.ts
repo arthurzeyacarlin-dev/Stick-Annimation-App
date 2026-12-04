@@ -13,6 +13,7 @@ import { twinRun, twinsOf } from "./twinTrack.ts";
 import { cleanOf } from "./bodyGuide.ts";
 import { goneStill } from "./goneStill.ts";
 import { cameraOf, moves, slideMask, stillHalf, stillSeen } from "./cameraShift.ts";
+import { inside, samTrack } from "./samTrack.ts";
 import { headThing } from "./headPart.ts";
 import { manThing } from "./manPart.ts";
 import { betterFrame, seatsOf } from "./betterFrame.ts";
@@ -254,6 +255,20 @@ export function trackOn(sharp: SharpLike, file: (i: number) => string, count: nu
   const key = `${stampOf(file(0))}|${seedKey(file(0), seed)}`, hit = judged.find((k) => k.key === key); if (hit) return hit.value;
   const value = (async (): Promise<Tracked | null> => {
     const meta = await sharp(file(seed.own)).metadata(), hw = Math.floor((meta.width ?? 2) / 2), hh = Math.floor((meta.height ?? 2) / 2), read = halfReader(sharp, file, hw, hh), own = await read(seed.own), om = thingOf(own, seedTest(seed)); if (!om && !seed.gone) return trackOld(sharp, file, count, seed, readSeen);
+    // (Dec 4, Arthur: "stop guessing on pixels... ANY animation") THE AI TRACKER FIRST: the whole thing he marked, found on every picture by
+    // Meta's SAM 2.1 (samTrack.ts). Not running, or its answer does not hold what he marked: everything below, as before.
+    if (!seed.moved) {
+      const inS = seedTest(seed), mark = om ?? (() => { const W = own.w, H = own.h; let x0 = W, y0 = H, x1 = -1, y1 = -1; const on: number[] = []; for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) { const q = y * W + x; if (inS(x, y) && own.rgb[3 * q] + own.rgb[3 * q + 1] + own.rgb[3 * q + 2] < 720) { on.push(q); x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); } } if (on.length < 12) return null; const w = x1 - x0 + 1, h = y1 - y0 + 1, m = new Uint8Array(w * h); for (const q of on) m[(((q / W) | 0) - y0) * w + (q % W) - x0] = 1; return { x0, y0, w, h, m, count: on.length } as HalfMask; })();
+      const sm = mark ? await firstThis(() => samTrack(file, count, seed.own, mark, hw, hh)).catch(() => null) : null, m0 = sm?.get(seed.own);
+      if (sm && m0 && mark && inside(mark, m0) >= 0.5 && sm.size >= 0.5 * count) {
+        if (seed.gone) for (const m of sm.values()) m.all = true;   // (taken off: the whole place goes back to what is behind it)
+        const lost = new Set<number>(); for (let i = 0; i < count; i += 1) if (!sm.has(i)) lost.add(i);
+        const out: Tracked = { way: "ai tracker", ...(seed.gone ? { gone: sm } : {}), masks: new Map(sm), lost, unsure: new Set(), mid: midOf(own, m0), mk: makeupOf(own, segment(own), m0), wait: async () => undefined, done: Promise.resolve(), live: (i: number) => sm.get(i) ?? null };
+        Object.defineProperty(out, "still", { configurable: true, enumerable: true, get() { const p = (async () => { const pick: number[] = []; for (let k = 0; k < 9; k += 1) pick.push(Math.round((k * (count - 1)) / 8)); return stillBehind(await Promise.all([...new Set(pick)].map(async (i) => ({ pic: await readSeen(i), hm: sm.get(i) ?? null }))), true); })(); Object.defineProperty(out, "still", { value: p, enumerable: true }); return p; } });
+        return out;
+      }
+      if (sm) console.log("[multi-frame] AI tracker answer not used:", { own: Boolean(m0), holds: m0 && mark ? +inside(mark, m0).toFixed(2) : 0, found: sm.size, of: count });
+    }
     // (Dec 3, big objects) he rubbed out a thing that stands still: what he rubbed is the thing
     // (Dec 3, Fill on a head) the head itself gets a colour, or goes
     const asHead = async (): Promise<Tracked | null> => { if (!om) return null; const hd = await firstThis(() => headThing(sharp as never, file, read, count, seed.own, om)).catch(() => null); if (process.env.MF_DEBUG) console.log("head:", hd?.masks.size ?? 0); if (hd) { const hm = hd.masks; const lost = new Set<number>(); for (let i = 0; i < count; i += 1) if (!hm.has(i)) lost.add(i);

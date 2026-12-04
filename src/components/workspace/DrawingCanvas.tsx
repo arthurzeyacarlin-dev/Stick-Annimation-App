@@ -8094,6 +8094,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
 
     if (leakedToWorldEdge) {
       // (Nov 29) the stuck watcher hears it: a Fill that did nothing because the outline has a gap (stuckWatch.ts). Changes nothing.
+      // (Dec 4, Arthur: "I tried to change the background colour, it failed miserably") poured on the EMPTY page (see-through where he
+      // clicked) it runs out to the edge: that is the background. The project's Background Color takes it, on every frame (DrawingWorkspace).
+      if (typeof window !== "undefined" && targetA < 40) { window.dispatchEvent(new CustomEvent("diamond:background-colour", { detail: { color: fillColor, undo: false } })); return; }
       if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("diamond:fill-leaked"));
       return; // nothing was drawn yet: the canvas still shows the untouched picture
     }

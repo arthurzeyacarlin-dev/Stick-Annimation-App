@@ -771,6 +771,14 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
         // (Nov 28 night: he filled the whole dog blue and Multi-Frame said nothing at all.) Unless it is plainly a MESSAGE: paint
         // of one colour, on what was drawn, nothing rubbed out, that reads as "this thing gets a new colour" - the main
         // character recoloured is most of the frame's ink and still one thing.
+        // (Dec 4, Arthur: "I tried to change the background colour, it failed miserably") paint of one colour poured on what was EMPTY paper in
+        // the AI's picture is the background colour: set for the whole clip (DrawingWorkspace), nothing to follow
+        if (full.added && !full.erased && oneColour(full.added) && !removingRef.current) { const a = full.added; let on = 0, paper = 0, r = 0, g = 0, bl = 0;
+          for (let y = 0; y < a.h; y += 2) for (let x = 0; x < a.w; x += 2) { const i = 4 * (y * a.w + x); if (a.data[i + 3] < 200) continue; on += 1; r += a.data[i]; g += a.data[i + 1]; bl += a.data[i + 2]; const X = a.x + x, Y = a.y + y; if (X >= 0 && Y >= 0 && X < raw.width && Y < raw.height && raw.data[4 * (Y * raw.width + X) + 3] < 40) paper += 1; }
+          if (on > 500 && paper > 0.8 * on) { const hex = "#" + [r, g, bl].map((v) => Math.round(v / on).toString(16).padStart(2, "0")).join("");
+            window.dispatchEvent(new CustomEvent("diamond:background-colour", { detail: { color: hex, undo: true } }));
+            say("That's the background: it has your colour now, on every frame. To change it again, pour another colour on the empty paper (or Select tool → Background Color).");
+            return; } }
         let big: Understood | null = null;
         // (Nov 29 20:45) the thing made BIGGER with Lasso changes a lot at once: that is a message too
         if (full.added && !removingRef.current && !plainRef.current) { try { big = growRecipe(raw, full.added); } catch { big = null; } }

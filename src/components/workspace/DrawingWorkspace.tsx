@@ -8484,6 +8484,14 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
     syncHistoryAvailability,
     updateHistoryWorkspaceStamp,
   ]);
+  // (Dec 4, Arthur: "change the background colour") Multi-Frame saw paint poured on the EMPTY paper of the AI's picture: that is the
+  // background. His paint comes off the frame again and the project's Background Color (the same one the Properties picker sets) takes
+  // the colour, on every frame of any clip - nothing has to be followed.
+  useEffect(() => {
+    const onBackground = (event: Event) => { const d = (event as CustomEvent<{ color?: string; undo?: boolean }>).detail, color = d?.color; if (!color || !/^#[0-9a-f]{6}$/i.test(color)) return; if (d?.undo) handleUndo(); setCanvasBackgroundColor(color.toLowerCase()); setSaveState("unsaved"); };
+    window.addEventListener("diamond:background-colour", onBackground);
+    return () => window.removeEventListener("diamond:background-colour", onBackground);
+  }, [handleUndo]);
 
   const handleRedo = useCallback(() => {
     requireManualEditorCommand("history.redo/v1", "DrawingWorkspace.handleRedo");

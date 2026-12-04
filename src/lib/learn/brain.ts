@@ -1,410 +1,387 @@
-// (Dec 4, Arthur: "a full restart of the teaching... a snap and a flow... the app is the biggest brain... not forced, not
-// irritating, no tutorial first") THE TEACHING BRAIN. Plain logic only (no window, no React, no timers): it is tested on its own,
+// (Dec 4 evening, Arthur: "the cards are really annoying... they pop up 30 times... whenever I was not stuck, the app just guided me
+// for no reason... I like the old card") THE STRUGGLE DETECTOR. Plain logic only (no window, no React): tested on its own,
 //   node --test src/lib/learn/brain.test.ts
-// Screens tell it what happened (brainSay, teach.ts); the one tip card (NextTip.tsx) asks it, a few times a second, "what now?"
-// with what is on the screen right now. It answers with ONE tip or nothing. The plan: docs/TEACHING_REBUILD_PLAN_DEC4.md (2.2-2.9).
-//  - A tip disappears the moment he does the thing (the snap); a tip he already did is never shown (learned by doing).
-//  - Only 3 must-reads (the first plan card, the two ways after the first animation, Multi-Frame's first time).
-//  - Quiet rules always win: never while he writes, plays, drags, a menu or another card is up, the first 3 s on a screen,
-//    20 s after a close, 45 s between two Next tips, never about a button he can't see.
-//  - It never touches drawing, the AI, money, saving or login: it only picks words.
+// The design: docs/TEACHING_STRUGGLE_DETECTOR_DESIGN_DEC4.md. Goal: docs/GOAL_PERMANENT_MULTIFRAME_AND_TEACHING.md, part 2.
+//  - QUIET while he works or explores. Time, hovering, moving the mouse and visiting a page are worth NOTHING.
+//  - A card only on a GENUINE struggle with a KNOWN cause: something he did could not work (a hard sign: once is enough), or the
+//    same thing again and again with no result (a soft sign: counted in a short window). Any success wipes every count.
+//    A struggle whose cause the app can't name gives no card: only a quiet dot on the Help me button.
+//  - Closed once = never again by itself (saved on the account at once). 2 closes in 10 minutes = silent for the visit.
+//    3 closes in a row with no card button ever pressed = cards off for the account (Settings turns them on again).
+//  - Two must-reads only, each once per account, saved as seen BEFORE they show: the first plan card's price, and the two ways
+//    on after the first animation.
+//  - Help me answers at once from what is on the screen (answer()), and the question box sends a short state note (stateNote()).
+// It never touches drawing, the AI, money, saving or login: it only picks words.
 
 export type Place = "home" | "dashboard" | "plans" | "settings" | "export" | "editor" | "other";
-export type TipKind = "next" | "must" | "stuck";
-/** what a tip's button does (NextTip.tsx turns it into the app's own event) */
-export type TipDo = "open-ai" | "mf-on" | "show-mf" | "plans" | "usage" | "confirm-email";
-export type TipAction = { label: string; do: TipDo; detail?: unknown };
-export type Tip = { id: string; kind: TipKind; text: string; targets: string[]; actions?: TipAction[] };
-export type Level = "full" | "less" | "off";
+export type Level = "on" | "off";
+/** what a card's button does (HelpCard.tsx turns it into the app's own event or button) */
+export type CardDo = "open-ai" | "mf-on" | "show-mf" | "usage" | "confirm-email" | "pencil" | "tools-tab";
+export type CardAction = { label: string; do: CardDo; detail?: unknown };
+export type Card = { id: string; kind: "must" | "help"; title: string; text: string; steps?: string[]; actions?: CardAction[] };
+/** Help me's instant answer (showMe = the real button to ring, by name: HelpCard.tsx knows where it is) */
+export type Answer = { title: string; text: string; steps?: string[]; showMe?: string; actions?: CardAction[] };
 
 /** saved on the account (preferences key "teach"), so every device knows */
-export type TeachRecord = { schema: "teach/v1"; startedAt: number; level: Level; learned: string[]; made: number; closes: Record<string, number> };
-const DAY = 24 * 60 * 60 * 1000;
-export const FADE_AFTER_ANIMATIONS = 10;
-export const FADE_AFTER_MS = 30 * DAY;
+export type TeachRecord = { schema: "teach/v2"; startedAt: number; cards: Level; seen: string[]; closed: string[]; left: Record<string, number>; streak: number };
+export const MUST_READS = ["gate-price", "two-ways"] as const;
 
-/** A NEW account (no teach record and no projects): everything is taught. An OLDER one (it has projects but no record) only gets
- *  Stuck help. A level chosen before (the old guidance/v1 "Off" or "Only when stuck") is kept. */
-export function startRecord(input: { projects: number; oldLevel?: Level | null; now: number }): TeachRecord {
-  const older = input.projects > 0;
-  const level: Level = input.oldLevel === "off" ? "off" : input.oldLevel === "less" || older ? "less" : "full";
-  return { schema: "teach/v1", startedAt: input.now, level, learned: older ? ["all-basics"] : [], made: 0, closes: {} };
+/** A NEW account (no record, no projects) gets the two must-reads. An OLDER one (projects, or an older record) has seen them.
+ *  A help level chosen before ("Off") is kept. */
+export function startRecord(input: { projects: number; oldLevel?: string | null; now: number }): TeachRecord {
+  return { schema: "teach/v2", startedAt: input.now, cards: input.oldLevel === "off" ? "off" : "on", seen: input.projects > 0 ? [...MUST_READS] : [], closed: [], left: {}, streak: 0 };
 }
-/** a saved value, checked (anything odd = null, so a new record is made) */
+const strings = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === "string").slice(0, 300) : []);
+/** a saved value, checked. The Dec 4 record (teach/v1) is read once: its Off stays off; what it learned of the two must-reads counts as seen. */
 export function readRecord(value: unknown): TeachRecord | null {
-  const v = value as Partial<TeachRecord> | null;
-  if (!v || v.schema !== "teach/v1" || !Number.isFinite(v.startedAt)) return null;
-  const closes: Record<string, number> = {};
-  for (const [k, n] of Object.entries(v.closes && typeof v.closes === "object" ? v.closes : {})) if (Number.isFinite(n)) closes[k] = Number(n);
-  return { schema: "teach/v1", startedAt: Number(v.startedAt), level: v.level === "less" || v.level === "off" ? v.level : "full",
-    learned: Array.isArray(v.learned) ? v.learned.filter((s): s is string => typeof s === "string").slice(0, 300) : [], made: Math.max(0, Number(v.made) || 0), closes };
+  const v = value as Record<string, unknown> | null;
+  if (!v || !Number.isFinite(v.startedAt)) return null;
+  if (v.schema === "teach/v1") {
+    const learned = strings(v.learned), older = learned.includes("all-basics");
+    return { schema: "teach/v2", startedAt: Number(v.startedAt), cards: v.level === "off" ? "off" : "on", seen: MUST_READS.filter((id) => older || learned.includes(id)), closed: [], left: {}, streak: 0 };
+  }
+  if (v.schema !== "teach/v2") return null;
+  const left: Record<string, number> = {};
+  for (const [k, n] of Object.entries(v.left && typeof v.left === "object" ? v.left : {})) if (Number.isFinite(n)) left[k] = Number(n);
+  return { schema: "teach/v2", startedAt: Number(v.startedAt), cards: v.cards === "off" ? "off" : "on", seen: strings(v.seen), closed: strings(v.closed), left, streak: Math.max(0, Number(v.streak) || 0) };
 }
-/** after 10 animations or 30 days, Next tips stop by themselves: only Stuck help (and "What do I do now?") stays */
-export const faded = (r: TeachRecord, now: number) => r.made >= FADE_AFTER_ANIMATIONS || now - r.startedAt > FADE_AFTER_MS;
-/** Settings → Help → "Teach me again" */
-export const teachAgain = (r: TeachRecord, now: number): TeachRecord => ({ ...r, level: "full", learned: [], closes: {}, startedAt: now, made: 0 });
+/** two records of the same account (another tab, the browser's own copy): everything seen or closed on either one counts */
+export const mergeRecords = (a: TeachRecord, b: TeachRecord): TeachRecord => ({ ...a, seen: [...new Set([...a.seen, ...b.seen])], closed: [...new Set([...a.closed, ...b.closed])],
+  left: Object.fromEntries([...new Set([...Object.keys(a.left), ...Object.keys(b.left)])].map((k) => [k, Math.max(a.left[k] ?? 0, b.left[k] ?? 0)])), streak: Math.max(a.streak, b.streak), cards: a.cards === "off" || b.cards === "off" ? "off" : "on" });
+/** Settings → Help → "Show the first cards again": the must-reads and every closed card may come again; cards on */
+export const showAgain = (r: TeachRecord, now: number): TeachRecord => ({ ...r, startedAt: now, cards: "on", seen: [], closed: [], left: {}, streak: 0 });
 
-/** What is on the screen right now (NextTip.tsx reads it from the page, a few times a second). */
+/** What is on the screen right now (HelpCard.tsx reads it from the page about once a second). */
 export type View = {
   place: Place;
   phone: boolean;
   /** the editor shows an animation the AI made */
   hasAnimation: boolean;
+  /** how many frames the editor's timeline has (0 = not in the editor) */
+  frames: number;
   aiOpen: boolean;
+  /** the AI is making an animation */
   aiMaking: boolean;
-  /** the AI is thinking or answering (not making) */
-  aiTalking: boolean;
   /** a plan card with its price is waiting for Animate */
   planCard: boolean;
-  /** a clip is playing (no tip then, except the two-ways must-read once he has watched it: brain.pick) */
   playing: boolean;
-  /** a menu or a dialog is open, or the pointer is down (drawing, dragging) */
+  /** a menu or a dialog is open, the pointer is down, Help me is open, or Multi-Frame is working */
   busy: boolean;
   /** he is writing or dictating (or was, less than 10 s ago) */
   writing: boolean;
   multiFrame: boolean;
   /** a Multi-Frame change is waiting for the blue button */
   mfWaiting: boolean;
-  emailConfirmNeeded: boolean;
+  /** the tool picked in the editor ("" = none) */
+  tool: string;
   projects: number;
-  /** is this target on the screen (and big enough to point at)? */
-  visible: (target: string) => boolean;
 };
 
 export type Note =
-  | { kind: "press" } | { kind: "hover"; key: string } | { kind: "move" }
+  | { kind: "place"; place: Place } | { kind: "press" }
   | { kind: "animate"; from: "home" | "plan" } | { kind: "ai-open" } | { kind: "ai-close"; typed: boolean } | { kind: "ai-sent"; text: string }
   | { kind: "gate-change" } | { kind: "ai-cant"; fromFrame?: number | null; toFrame?: number | null } | { kind: "ai-failed" }
   | { kind: "credits-short"; need: number } | { kind: "confirm-email" }
-  | { kind: "landed" } | { kind: "played" } | { kind: "watched" } | { kind: "frame-click" } | { kind: "export-open" } | { kind: "project-open" }
+  | { kind: "landed" } | { kind: "played"; frames: number } | { kind: "watched" } | { kind: "frame-click" }
+  | { kind: "export-open"; empty: boolean } | { kind: "project-open" }
   | { kind: "tool"; tool: string } | { kind: "stroke"; onAi: boolean } | { kind: "fill"; onAi: boolean } | { kind: "erase"; onAi: boolean }
-  | { kind: "undo" } | { kind: "frame-add" } | { kind: "layer" } | { kind: "canvas-tap-no-tool" }
-  | { kind: "mf-on" } | { kind: "mf-change-waiting" } | { kind: "mf-go" } | { kind: "mf-done" } | { kind: "mf-box-unsure" } | { kind: "mf-box-drag" }
+  | { kind: "drawn"; frame: number; onAi: boolean; multiFrame: string | undefined }
+  | { kind: "undo" } | { kind: "fill-leaked" } | { kind: "pressed-off"; key: string; why: string | null }
+  | { kind: "frame-add" } | { kind: "canvas-tap-no-tool" } | { kind: "menu-closed"; key: string; chose: boolean } | { kind: "dead-clicks" }
+  | { kind: "mf-on" } | { kind: "mf-change-waiting" } | { kind: "mf-go" } | { kind: "mf-done" } | { kind: "mf-cant" }
   | { kind: "card-up"; id: string } | { kind: "card-down"; id: string }
-  | { kind: "stuck"; id: string; text: string; action?: TipAction }
-  | { kind: "asked" } | { kind: "closed"; id: string; how: "x" | "not-now" | "got-it" | "action" };
+  | { kind: "help-opened" }
+  | { kind: "closed"; id: string; how: "x" | "not-now" | "got-it" | "action" | "left" };
 
-// ---- the words (Next tips and Stuck help: 18 words at most; must-reads: 25 at most). Only promise what works
-// (docs/V1_EDITING_LIST.md): no tip offers an edit marked NO or NOT TESTED.
-export const WORDS = {
-  "home-animate": "Type what you want to see here, then press Animate. Nothing is made until you say yes.",
-  "home-open": "Your animations are saved here. Click one to keep working on it.",
-  "credits-first": "These are your credits. The AI uses them; drawing by hand is always free.",
-  "plans-first": "Credits refill every month. A bigger plan gives more each month.",
-  "confirm-email": "Confirm your email first: the 6-number code is in your inbox.",
-  "ai-type": "Say what happens, like 'a robot does a funny dance, then bows'. Then press Enter.",
-  "gate-price": "This is the plan and its price in credits. Nothing is made, and no credits are used, until you press Animate.",
-  "gate-change": "Type what to change here, then press Enter.",
-  "ai-making": "It keeps making while you look around. It shows up here when it's ready.",
-  "ai-cant": "The AI can't change looks after animating. Multi-Frame can, for free.",
-  "ai-failed": "That didn't work and no credits were used. Try again, or say it a bit differently.",
-  "two-ways": "Change it or make it longer: ask the same AI. Change one frame by hand and it does every frame: Multi-Frame.",
-  "play": "Press Play to watch it. Space works too.",
-  "timeline": "Click any frame down here to see it or draw on it.",
-  "export": "Happy with it? Export turns it into a video you can share.",
-  "longer": "Want more? Tell the AI 'then he…' and it adds the next part.",
-  "tools": "Pick the Pencil on the left and draw. Each frame is one picture.",
-  "tools-phone": "Tap Tools at the bottom, pick the Pencil and draw. Each frame is one picture.",
-  "new-frame": "Next picture? Press F7 for a new empty frame, then draw on it.",
-  "own-layer": "Draw on your own layer so the AI never paints over it.",
-  "undo": "Oops? Undo is up here (or Cmd+Z).",
-  "phone-tools": "Your tools are in Tools at the bottom.",
-  "mf-step1": "Change ONE thing on ONE frame: fill it, rub it out or draw. Then press the blue button.",
-  "mf-step2": "Now press the blue button. It does the same change on every frame.",
-  "mf-check": "Slide through the frames to check. One frame wrong? Fix just that frame by hand.",
-  "mf-box": "Box in the wrong place? Drag it onto the thing. It learns from that.",
-  "credits-short": "You need {n} more credits. Drawing and Multi-Frame are always free.",
-  "lost-draw": "To change something on every frame, turn on Multi-Frame and change it once.",
-  "lost-ai": "Say what to change, like 'make his hat bigger'.",
-  "lost-empty": "Not sure where to start? Tell the AI what happens up top, or pick the Pencil and draw.",
-  "settings-here": "Everything here saves by itself. Go Home to start an animation.",
+// ---- the numbers (proved by the scenario tests in brain.test.ts) ----
+const SEC = 1000, MIN = 60 * SEC;
+export const RULES = {
+  /** at most one help card in this time */ betweenCards: 3 * MIN,
+  /** a card waits this long for a free moment (he is busy), then it is dropped and only the dot stays */ waitFree: 30 * SEC,
+  /** a help card left alone goes by itself after this */ leaveAfter: 20 * SEC,
+  /** this many closes inside silentWindow = silent for the rest of the visit */ silentCloses: 2, silentWindow: 10 * MIN,
+  /** this many closes in a row, no card button pressed = cards off for the account */ offStreak: 3,
+  /** a drawing action not undone for this long = it worked (a success) */ kept: 10 * SEC,
+  /** the one place time counts: no action at all for this long RIGHT AFTER an error */ idleAfterError: 25 * SEC,
+  /** the must-read glow: "Got it" and X wait this long */ mustWait: 5 * SEC,
 } as const;
-export const wordCount = (text: string) => text.trim().split(/\s+/).filter(Boolean).length;
 
-type Facts = {
-  placeSince: number; place: Place | null;
-  lastPressAt: number; lastMoveAt: number; hovered: Map<string, number>; lastTouched: "draw" | "ai" | null;
-  aiOpenAt: number; aiClosedEmptyAt: number; gateChangeAt: number;
-  landedAt: number; watched: boolean; plays: number; changes: number; strokes: number; aiStrokes: number; tapsNoTool: number;
-  undoDue: boolean; mfDoneAt: number; mfGoAt: number; mfBoxUnsureAt: number; confirmAt: number;
-  cardsUp: Set<string>;
+// ---- the cards' words (titles name what he is trying to do; at most 3 steps, the app's real button names). Only promise what works
+// (docs/V1_EDITING_LIST.md).
+const card = (id: string, title: string, text: string, steps?: string[], actions?: CardAction[]): Card => ({ id, kind: "help", title, text, steps, actions });
+const ASK_AI: CardAction = { label: "Ask the AI", do: "open-ai" };
+export function helpCard(id: string, fact: { why?: string | null; need?: number; detail?: unknown; phone?: boolean } = {}): Card | null {
+  switch (id.startsWith("off:") ? "off" : id) {
+    case "export-empty": return card(id, "Trying to export?", "There is no animation in this project yet.", ["Type what you want in the AI box at the top.", "Press Animate on the plan.", "Then press Export."], [ASK_AI]);
+    case "off": return fact.why ? card(id, "That button is off right now", `${fact.why.replace(/\.?$/, ".")}`) : null;
+    case "fill-gap": return card(id, "Fill can't pour here", "That shape's outline has a gap, so the paint would run out.", ["Pick the Pencil.", "Close the gap in the outline.", "Fill again."], [{ label: "Pick the Pencil", do: "pencil" }]);
+    case "fill-spills": return card(id, "Fill spilling out?", "The outline has a gap, so the paint runs out of the shape.", ["Pick the Pencil.", "Close the gap in the outline.", "Fill again."], [{ label: "Pick the Pencil", do: "pencil" }]);
+    case "credits-short": return card(id, "Not enough credits for this", `You need ${Math.max(1, Math.ceil(fact.need ?? 1))} more credits. Drawing and Multi-Frame are always free.`, undefined, [{ label: "See my usage", do: "usage" }]);
+    case "ai-cant": return card(id, "Want to change how it looks?", "The AI can't change looks after animating. Multi-Frame can, for free.", ["Turn on Multi-Frame.", "Change the thing on ONE frame.", "Press the blue button: it goes on every frame."], [{ label: "Show me", do: "show-mf", detail: fact.detail ?? {} }]);
+    case "ai-failed": return card(id, "That didn't work", "No credits were used.", ["Try again, or say it a bit differently."], [ASK_AI]);
+    case "mf-cant": return card(id, "Multi-Frame needs ONE change", "It couldn't tell which thing you mean.", ["Press Undo.", "Change just ONE thing on this frame.", "Then press the blue button."]);
+    case "mf-wrong": return card(id, "Not the result you wanted?", "Multi-Frame copies exactly the change you made on one frame.", ["Change ONE thing only, on a frame where it is easy to see.", "Press the blue button again.", "One frame wrong after? Fix just that frame by hand."]);
+    case "mf-suggest": return card(id, "Fixing frame by frame?", "Multi-Frame does every frame at once.", ["Turn on Multi-Frame.", "Change it on ONE frame.", "Press the blue button."], [{ label: "Turn on Multi-Frame", do: "mf-on" }]);
+    case "phone-tools": return card(id, "Looking for your tools?", "Your tools are in Tools at the bottom.", ["Tap Tools.", "Pick the Pencil.", "Draw on the picture."], [{ label: "Open Tools", do: "tools-tab" }]);
+    case "play-one": return card(id, "Nothing moves yet?", "There is only one picture, so there is nothing to play.", [fact.phone ? "Add a frame and draw the next pose." : "Press F7 for a new empty frame and draw the next pose.", "Or ask the AI to animate it."], [ASK_AI]);
+    case "confirm-email": return card(id, "Confirm your email first", "The 6-number code is in your inbox.", ["Type the code in the box."], [{ label: "Type the code", do: "confirm-email" }]);
+    default: return null;
+  }
+}
+export const MUST: Record<(typeof MUST_READS)[number], Card> = {
+  "gate-price": { id: "gate-price", kind: "must", title: "Nothing is made yet", text: "This is the plan and its price in credits. Nothing is made, and no credits are used, until you press Animate." },
+  "two-ways": { id: "two-ways", kind: "must", title: "Nice, you made your animation!", text: "Change it or make it longer with the same AI. Or change it by hand with Multi-Frame: change one frame and it does every frame.",
+    actions: [{ label: "Ask the AI", do: "open-ai" }, { label: "Try Multi-Frame", do: "mf-on" }] },
 };
-type Pending = { tip: Tip; at: number };
+/** every help card id (the test checks each one's words) */
+export const HELP_IDS = ["export-empty", "off:x", "fill-gap", "fill-spills", "credits-short", "ai-cant", "ai-failed", "mf-cant", "mf-wrong", "mf-suggest", "phone-tools", "play-one", "confirm-email"];
+/** a card goes the moment he does its step 1 (the snap) */
+const DONE_ON: Record<string, Note["kind"][]> = {
+  "export-empty": ["ai-open", "ai-sent", "stroke"], "fill-gap": ["tool"], "fill-spills": ["tool"], "ai-cant": ["mf-on"], "ai-failed": ["ai-sent", "ai-open"],
+  "mf-cant": ["undo"], "mf-wrong": ["mf-change-waiting"], "mf-suggest": ["mf-on"], "phone-tools": ["tool"], "play-one": ["frame-add", "ai-open"],
+  "two-ways": ["mf-on", "ai-sent"],
+};
 
-const STUCK_KEEP_MS = 30_000;   // a stuck moment he was too busy to see is dropped after this
-const HELD_MS = 25_000;         // stuck help has nothing to "do", so it goes by itself after this (or with X)
-const LOOK_FIRST_MS = 3_000, AFTER_CLOSE_MS = 20_000, BETWEEN_NEXT_MS = 45_000;
-
+type Hits = Map<string, number[]>;
 export class Brain {
   record: TeachRecord;
   private now: () => number;
-  private f: Facts;
-  private done = new Map<string, number>();          // when he last DID what a tip teaches (this visit)
-  private closedVisit = new Set<string>();
-  private pending: Pending | null = null;              // a stuck moment waiting to be shown
-  private stuckSaid = new Set<string>();               // each stuck moment once per visit
-  private current: { tip: Tip; shownAt: number; asked: boolean; held?: boolean } | null = null;   // held = a stuck moment (or a forced one): stays until done or closed
-  private lastClosedAt = -Infinity;
-  private lastNextAt = -Infinity;
-  private askedAt = -Infinity;
-  /** called when the record changed (teach.ts saves it on the account) */
-  onRecord: (r: TeachRecord) => void = () => {};
+  /** called when the record changed; urgent = a close or a must-read seen: saved at once (teach.ts) */
+  onRecord: (r: TeachRecord, urgent: boolean) => void = () => {};
+  private hits: Hits = new Map();
+  private pending: { card: Card; at: number } | null = null;
+  private current: { card: Card; at: number; place: Place | null } | null = null;
+  private lastCardAt = -Infinity;
+  private closes: number[] = [];
+  private silent = false;
+  private dotFor: string | null = null;            // the struggle the Help me dot stands for (its answer comes first)
+  private cardsUp = new Set<string>();
+  private lastDo: { kind: string; at: number } | null = null;
+  private failAt = -Infinity; private lastActAt = -Infinity; private cantAt = -Infinity; private mfDoneAt = -Infinity; private landedAt = -Infinity;
+  private watched = false; private plays = 0; private strokes = 0;
+  private places: { place: Place; at: number }[] = [];
+  private fixFrames: { frame: number; at: number }[] = [];
+  private toolPicks: number[] = [];
+  private log: string[] = [];                       // the last things he did (kinds only, never his words), for the state note
+  private view: View | null = null;
 
-  constructor(record: TeachRecord, now: () => number) {
-    this.record = record; this.now = now;
-    const t = now();
-    this.f = { placeSince: t, place: null, lastPressAt: t, lastMoveAt: -Infinity, hovered: new Map(), lastTouched: null, aiOpenAt: -Infinity, aiClosedEmptyAt: -Infinity, gateChangeAt: -Infinity,
-      landedAt: -Infinity, watched: false, plays: 0, changes: 0, strokes: 0, aiStrokes: 0, tapsNoTool: 0, undoDue: false, mfDoneAt: -Infinity, mfGoAt: -Infinity, mfBoxUnsureAt: -Infinity, confirmAt: -Infinity, cardsUp: new Set() };
-  }
+  constructor(record: TeachRecord, now: () => number) { this.record = record; this.now = now; }
 
-  private setRecord(next: TeachRecord) { this.record = next; this.onRecord(next); }
-  learned = (id: string) => this.record.learned.includes(id) || (this.record.learned.includes("all-basics") && !id.startsWith("mf-"));
-  /** he did what this tip teaches: learned for good, and the tip up for it goes (the snap) */
-  private did(...ids: string[]) {
+  private save(next: TeachRecord, urgent = false) { this.record = next; this.onRecord(next, urgent); }
+  /** cards are on, and he has not said "enough" this visit */
+  private cardsOn = () => this.record.cards === "on" && !this.silent;
+
+  /** n times within ms (each sign's own count); true = it just reached n (the count starts again) */
+  private sign(id: string, n: number, within: number): boolean {
     const t = this.now();
-    for (const id of ids) this.done.set(id, t);
-    const fresh = ids.filter((id) => !this.record.learned.includes(id));
-    if (fresh.length) this.setRecord({ ...this.record, learned: [...this.record.learned, ...fresh] });
+    const times = (this.hits.get(id) ?? []).filter((at) => t - at <= within); times.push(t);
+    if (times.length < n) { this.hits.set(id, times); return false; }
+    this.hits.delete(id); return true;
   }
-  private stuck(id: string, text: string, actions?: TipAction[], targets: string[] = []) {
-    if (this.stuckSaid.has(id)) return;
-    this.pending = { tip: { id, kind: "stuck", text, targets, actions }, at: this.now() };
+  /** it worked: every count starts again (keep = the counts this success is part of) */
+  private success(...keep: string[]) {
+    for (const id of [...this.hits.keys()]) if (!keep.some((k) => id.startsWith(k))) this.hits.delete(id);
+    this.places = []; this.dotFor = null;
+    if (this.pending && !keep.some((k) => this.pending!.card.id.startsWith(k))) this.pending = null;
   }
+  /** a struggle with a known cause: its card (or only the dot, when a card may not come) */
+  private help(id: string, fact: Parameters<typeof helpCard>[1] = {}) {
+    const c = helpCard(id, { ...fact, phone: this.view?.phone });
+    if (!c) { this.dot(id); return; }
+    const t = this.now();
+    if (!this.cardsOn() || this.record.closed.includes(c.id) || t - this.lastCardAt < RULES.betweenCards || this.current?.card.kind === "must") { this.dot(c.id); return; }
+    this.pending = { card: c, at: t };
+  }
+  /** a struggle the app can't name the cause of, or a card that may not come: a quiet dot on Help me */
+  private dot(topic: string) { if (this.record.cards === "on") this.dotFor = topic; }
 
   /** what happened (a screen's note) */
   note(n: Note): void {
-    const t = this.now(), f = this.f;
+    const t = this.now();
+    if (n.kind !== "card-up" && n.kind !== "card-down" && n.kind !== "place") { this.lastActAt = t; this.log = [...this.log.slice(-9), n.kind]; }
+    this.keptCheck(t);
+    if (this.current && DONE_ON[this.current.card.id]?.includes(n.kind)) this.current = null;   // the snap: he did step 1
     switch (n.kind) {
-      case "press": f.lastPressAt = t; f.hovered.clear(); return;
-      case "move": f.lastMoveAt = t; return;
-      case "hover": f.lastMoveAt = t; f.hovered.set(n.key, t); return;
-      case "animate": f.lastTouched = "ai"; this.did("home-animate", ...(n.from === "plan" ? ["gate-price"] : [])); return;
-      case "ai-open": f.aiOpenAt = t; f.lastTouched = "ai"; return;
-      case "ai-close": f.aiOpenAt = -Infinity; if (!n.typed) f.aiClosedEmptyAt = t; return;
-      case "ai-sent": f.lastTouched = "ai"; f.aiClosedEmptyAt = -Infinity; this.did("ai-type", "gate-change", ...(/^\s*(and\s+)?then\b/i.test(n.text) ? ["longer"] : []), ); return;   // (asking the AI again is not knowing Multi-Frame: the two ways still come)
-      case "gate-change": f.gateChangeAt = t; this.did("gate-price"); return;
-      case "ai-cant": this.stuck("ai-cant", WORDS["ai-cant"], [{ label: "Show me", do: "show-mf", detail: n.fromFrame != null && n.toFrame != null ? { fromFrame: n.fromFrame, toFrame: n.toFrame } : {} }], ["ai-last"]); return;
-      case "ai-failed": this.stuck("ai-failed", WORDS["ai-failed"], undefined, ["ai-box"]); return;
-      // money is never a puzzle: shown at once, not after a few tries (the out-of-credits card sits under it)
-      case "credits-short": this.stuckSaid.delete("credits-short"); this.stuck("credits-short", WORDS["credits-short"].replace("{n}", String(Math.max(1, Math.ceil(n.need)))), undefined, ["credits-card"]); return;
-      case "confirm-email": f.confirmAt = t; return;
-      case "landed": f.landedAt = t; f.watched = false; if (this.record.made > 0 || f.plays > 0) f.changes += 1; this.setRecord({ ...this.record, made: this.record.made + 1 }); return;
-      case "played": f.plays += 1; this.did("play"); return;
-      // (Dec 4, PM's test: a looping clip never "ends") about one whole play, or he paused it: he has watched it
-      case "watched": f.watched = true; return;
-      case "frame-click": this.did("timeline", ...(f.mfDoneAt > -Infinity ? ["mf-check"] : [])); return;
-      case "export-open": this.did("export"); return;
-      case "project-open": this.did("home-open"); return;
-      case "tool": f.lastTouched = "draw"; f.tapsNoTool = 0; this.did("phone-tools"); return;
-      case "stroke": f.lastTouched = "draw"; f.strokes += 1; this.did("tools"); if (n.onAi) { f.aiStrokes += 1; f.changes += 1; if (!this.learned("undo")) f.undoDue = true; } return;
-      case "fill": case "erase": f.lastTouched = "draw"; if (n.onAi) { f.changes += 1; if (!this.learned("undo")) f.undoDue = true; } return;
-      case "undo": f.undoDue = false; this.did("undo"); return;
-      case "frame-add": this.did("new-frame"); return;
-      case "layer": this.did("own-layer"); return;
-      case "canvas-tap-no-tool": f.tapsNoTool += 1; return;
-      case "mf-on": f.lastTouched = "draw"; this.did("two-ways"); return;
-      case "mf-change-waiting": f.undoDue = false; this.did("mf-step1"); return;
-      case "mf-go": f.mfGoAt = t; this.did("mf-step1", "mf-step2"); return;
-      case "mf-done": f.mfDoneAt = t; f.changes += 1; this.did("mf-step1", "mf-step2"); return;
-      case "mf-box-unsure": f.mfBoxUnsureAt = t; return;
-      case "mf-box-drag": this.did("mf-box"); return;
-      case "card-up": f.cardsUp.add(n.id); return;
-      case "card-down": f.cardsUp.delete(n.id); return;
-      case "stuck": this.stuck(n.id, n.text, n.action ? [n.action] : undefined); return;
-      case "asked": this.askedAt = t; this.current = null; return;
-      case "closed": {
-        if (this.current?.tip.id !== n.id) return;
-        const tip = this.current.tip; this.current = null; this.lastClosedAt = t;
-        if (this.current === null && tip.kind === "stuck") return;
-        if (n.how === "x" || n.how === "not-now") {
-          this.closedVisit.add(tip.id);
-          const closes = { ...this.record.closes, [tip.id]: (this.record.closes[tip.id] ?? 0) + 1 };
-          this.setRecord({ ...this.record, closes, learned: closes[tip.id] >= 2 && !this.record.learned.includes(tip.id) ? [...this.record.learned, tip.id] : this.record.learned });
-        } else this.did(tip.id);   // "Got it" or its own button: he has it
+      case "place": {
+        if (this.places.at(-1)?.place === n.place) return;
+        this.places = [...this.places.filter((p) => t - p.at <= MIN), { place: n.place, at: t }].slice(-8);
+        // going here and there: 4+ switches in a minute, back to the same screen a 3rd time, nothing worked in between. Wandering
+        // alone is never a card (it looks the same as exploring): only the quiet dot, and Help me says where to start.
+        if (this.places.length >= 5 && this.places.filter((p) => p.place === n.place).length >= 3) { this.places = []; this.dot("wander"); }
         return;
       }
-    }
-  }
-
-  /** the account's level today (faded = only Stuck help) */
-  private level(): Level { const l = this.record.level; return l === "full" && faded(this.record, this.now()) ? "less" : l; }
-
-  /** The ONE tip to show now, or null. Call it often (NextTip does, a few times a second). */
-  pick(v: View): Tip | null {
-    const t = this.now(), f = this.f;
-    if (v.place !== f.place) { f.place = v.place; f.placeSince = t; f.hovered.clear(); if (this.current && !this.current.asked) this.current = null; }
-    if (v.aiOpen && f.aiOpenAt === -Infinity) f.aiOpenAt = t; else if (!v.aiOpen) f.aiOpenAt = -Infinity;   // (a phone's AI sheet too)
-    const level = this.level();
-    const askedNow = t - this.askedAt < 1_000;
-    // "Off" = no tips at all; a question he asks himself ("What do I do now?") is still answered
-    if (level === "off" && !askedNow && !this.current?.asked) { this.current = null; return null; }
-    // the snap: he did it since it showed -> gone
-    if (this.current && (this.done.get(this.current.tip.id) ?? -Infinity) >= this.current.shownAt) this.current = null;
-    if (this.pending && t - this.pending.at > STUCK_KEEP_MS) this.pending = null;
-    if (level === "off") this.pending = null;
-    // quiet rules (they always win; a question he asked himself is answered at once)
-    const quiet = v.writing || v.busy || f.cardsUp.size > 0 || (v.aiMaking && v.aiOpen);
-    if (quiet && !askedNow) return null;
-    if (!askedNow && t - f.placeSince < LOOK_FIRST_MS) return null;
-    // (Dec 4, PM's test: a tip showed while a looping clip played) NO TIP WHILE A CLIP PLAYS. The one exception: the two-ways
-    // must-read after his first animation, once he has watched it (a clip that loops would otherwise never let it come).
-    if (v.playing && !askedNow) {
-      const tw = "two-ways";
-      if (this.current?.tip.id === tw && this.wants(tw, v, t)) return this.current.tip;
-      if (level === "full" && !this.learned(tw) && !this.closedVisit.has(tw) && this.wants(tw, v, t)) {
-        const tip = this.tip(tw, v);
-        if (tip.targets.some((k) => v.visible(k))) { this.current = { tip, shownAt: t, asked: false }; return tip; }
+      case "press": return;
+      case "animate": this.success(); return;
+      case "ai-open": case "ai-close": case "gate-change": case "frame-click": case "frame-add": case "mf-on": case "mf-change-waiting": case "mf-go": case "watched":
+        if (n.kind === "watched") this.watched = true;
+        return;
+      case "ai-sent":
+        // the same wish again right after "can't" or a failure: no second card; the dot (Help me gives the Multi-Frame steps)
+        if (t - this.cantAt < 3 * MIN && this.sign("ai-again", 2, 3 * MIN)) { this.dot("ai-cant"); return; }
+        this.failAt = -Infinity; this.success("ai-again"); return;
+      case "ai-cant": this.cantAt = t; this.help("ai-cant", { detail: n.fromFrame != null && n.toFrame != null ? { fromFrame: n.fromFrame, toFrame: n.toFrame } : {} }); return;
+      case "ai-failed": this.failAt = t; return;
+      case "credits-short": this.help("credits-short", { need: n.need }); return;
+      case "confirm-email": this.help("confirm-email"); return;
+      case "landed": this.landedAt = t; this.watched = false; this.success(); return;
+      case "played":
+        if (n.frames > 0 && n.frames <= 1) { if (this.sign("play-one", 2, MIN)) this.help("play-one"); return; }
+        this.plays += 1; this.success(); return;
+      // a dead end that says so on the screen itself: the first time the screen speaks; trying again = the card
+      case "export-open": if (n.empty) { if (this.sign("export-empty", 2, 3 * MIN)) this.help("export-empty"); } else this.success(); return;
+      case "project-open": this.success(); return;
+      case "tool":
+        this.hits.delete("tap-no-tool");
+        // 6 tools picked in 20 s and not one line drawn: looking for something (cause unknown: the dot)
+        this.toolPicks = [...this.toolPicks.filter((at) => t - at <= 20 * SEC), t];
+        if (this.toolPicks.length >= 6) { this.toolPicks = []; this.dot("find"); }
+        return;
+      case "stroke": case "erase": case "fill": this.toolPicks = []; this.strokes += 1; this.lastDo = { kind: n.kind, at: t }; return;
+      case "drawn": {
+        // the same fix by hand on 6 frames of the AI's animation in 3 minutes (Multi-Frame does that in one go)
+        if (!n.onAi || n.multiFrame !== "off") { this.fixFrames = []; return; }
+        this.fixFrames = [...this.fixFrames.filter((f) => t - f.at <= 3 * MIN && f.frame !== n.frame), { frame: n.frame, at: t }];
+        if (this.fixFrames.length >= 6) { this.fixFrames = []; this.help("mf-suggest"); }
+        return;
       }
-      return null;
+      case "undo": {
+        const did = this.lastDo && t - this.lastDo.at <= 8 * SEC ? this.lastDo.kind : null;
+        this.lastDo = null;
+        if (t - this.mfDoneAt <= MIN) { this.mfDoneAt = -Infinity; if (this.sign("mf-undo", 2, 3 * MIN)) this.help("mf-wrong"); return; }
+        if (did === "fill") { if (this.sign("fill-undo", 3, 90 * SEC)) this.help("fill-spills"); return; }
+        if (did && this.sign(`undo-${did}`, 3, MIN)) this.dot("undo");
+        return;
+      }
+      case "fill-leaked": this.lastDo = null; if (this.sign("fill-leak", 2, MIN)) this.help("fill-gap"); return;
+      case "pressed-off": if (this.sign(`off:${n.key}`, 2, 10 * SEC)) { if (n.why) this.help(`off:${n.key}`, { why: n.why }); else this.dot("off"); } return;
+      case "canvas-tap-no-tool": if (this.sign("tap-no-tool", 3, 30 * SEC)) this.help("phone-tools"); return;
+      case "menu-closed": if (!n.chose && this.sign(`menu:${n.key}`, 3, 40 * SEC)) this.dot("find"); return;
+      case "dead-clicks": this.dot("find"); return;
+      case "mf-done": this.mfDoneAt = t; this.success("mf-undo"); return;
+      case "mf-cant": if (this.sign("mf-cant", 2, 3 * MIN)) this.help("mf-cant"); return;
+      case "card-up": this.cardsUp.add(n.id); return;
+      case "card-down": this.cardsUp.delete(n.id); return;
+      case "help-opened": this.dotFor = null; return;
+      case "closed": this.closed(n.id, n.how); return;
     }
-    this.checkLost(v);
-    const onScreen = (tip: Tip) => !tip.targets.length || tip.targets.some((k) => v.visible(k));
-    // a tip that is up stays up while it still fits (no jumping from tip to tip), unless a stuck moment or must-read comes
+  }
+
+  /** a line, fill or rub-out that stayed 10 s (no Undo) worked: a success for drawing. (Not for Multi-Frame: each of its tries starts
+   *  with such a change on one frame, so its own counts stay; found in Chrome, Dec 4.) */
+  private keptCheck(t: number) { if (this.lastDo && t - this.lastDo.at > RULES.kept) { this.lastDo = null; this.success("mf-"); } }
+
+  private closed(id: string, how: Extract<Note, { kind: "closed" }>["how"]) {
+    if (this.current?.card.id !== id) return;
+    const c = this.current.card, t = this.now(); this.current = null;
+    if (c.kind === "must") return;   // (seen was saved before it showed)
+    const r = this.record;
+    if (how === "left") {
+      // left alone, never touched: it may come one more time ever, then it counts as closed
+      const left = { ...r.left, [id]: (r.left[id] ?? 0) + 1 };
+      this.save({ ...r, left, closed: left[id] >= 2 && !r.closed.includes(id) ? [...r.closed, id] : r.closed }, true); return;
+    }
+    const closed = r.closed.includes(id) ? r.closed : [...r.closed, id];
+    if (how === "action") { this.save({ ...r, closed, streak: 0 }, true); return; }
+    this.closes = [...this.closes.filter((at) => t - at <= RULES.silentWindow), t];
+    if (this.closes.length >= RULES.silentCloses) this.silent = true;   // he is telling us he doesn't want it
+    const streak = r.streak + 1;
+    this.save({ ...r, closed, streak, cards: streak >= RULES.offStreak ? "off" : r.cards }, true);
+  }
+
+  /** is he free to read a card? (never while he writes, plays, drags, a menu or another card is up) */
+  private free(v: View) { return !v.busy && !v.writing && !v.playing && !(v.aiMaking && v.aiOpen) && this.cardsUp.size === 0; }
+
+  /** The card to show now, or null. HelpCard calls it about once a second; time alone never makes a card
+   *  (except "no action at all, right after an error"). */
+  tick(v: View): Card | null {
+    const t = this.now(); this.view = v;
+    this.keptCheck(t);
+    if (this.current && this.current.place !== v.place) this.current = null;   // (he went to another screen: the card stays behind, nothing counted)
     const cur = this.current;
-    const keep = !askedNow && cur && onScreen(cur.tip) && (cur.asked || (cur.held && t - cur.shownAt < HELD_MS) || this.wants(cur.tip.id, v, t)) ? cur : null;
-    if (!askedNow && this.pending && (!keep || keep.tip.kind !== "must") && onScreen(this.pending.tip) && t - this.lastClosedAt >= 2_000) {
-      const tip = this.pending.tip; this.pending = null; this.stuckSaid.add(tip.id);
-      this.current = { tip, shownAt: t, asked: false, held: true }; return tip;
+    if (cur) {
+      if (cur.card.kind === "must") {
+        if (cur.card.id === "gate-price" && !v.planCard) this.current = null;   // (the plan card is gone: he pressed Animate or changed it)
+        else return cur.card;
+      } else if (t - cur.at >= RULES.leaveAfter) this.note({ kind: "closed", id: cur.card.id, how: "left" });
+      else return cur.card;
     }
-    if (keep) return keep.tip;
-    if (cur) this.current = null;
-    if (askedNow) {
-      const tip = this.answer(v);
-      this.askedAt = -Infinity;
-      if (!tip) return null;
-      this.current = { tip, shownAt: t, asked: true }; return tip;
+    // the two must-reads: once per account, saved as seen BEFORE they show
+    if (this.cardsOn() && this.cardsUp.size === 0 && !v.writing && !v.busy) {
+      const unseen = (id: (typeof MUST_READS)[number]) => !this.record.seen.includes(id);
+      const ed = v.place === "editor";
+      // the two ways: after the first animation, once he watched it (a looping clip never ends: 10 s of play counts), or 20 s after it landed
+      const twoWays = ed && v.hasAnimation && !v.aiOpen && !v.multiFrame && !v.aiMaking && (this.watched || (this.landedAt > -Infinity && t - this.landedAt >= 20 * SEC));
+      const id = v.planCard && unseen("gate-price") ? "gate-price" : twoWays && unseen("two-ways") ? "two-ways" : null;
+      if (id) { this.save({ ...this.record, seen: [...this.record.seen, id] }, true); this.current = { card: MUST[id], at: t, place: v.place }; return MUST[id]; }
     }
-    if (level !== "full") return null;
-    for (const id of ORDER) {
-      if (this.learned(id) || this.closedVisit.has(id) || !this.wants(id, v, t)) continue;
-      const tip = this.tip(id, v); if (!onScreen(tip)) continue;
-      // (a must-read or the next step of what he just started comes at once; a gentle tip waits after a close and between tips)
-      const gentle = tip.kind === "next" && !FOLLOW.has(id);
-      if (gentle && (t - this.lastNextAt < BETWEEN_NEXT_MS || t - this.lastClosedAt < AFTER_CLOSE_MS)) continue;
-      if (gentle) this.lastNextAt = t;
-      // a tip with nothing to DO is learned the moment it shows (on the record only: it stays up until it no longer fits)
-      if (ONCE.has(id) && !this.record.learned.includes(id)) this.setRecord({ ...this.record, learned: [...this.record.learned, id] });
-      this.current = { tip, shownAt: t, asked: false };
-      return tip;
+    // the one place time counts: nothing at all for 25 s right after "That didn't work"
+    if (this.failAt > -Infinity && t - this.failAt >= RULES.idleAfterError) {
+      const idle = this.lastActAt <= this.failAt; this.failAt = -Infinity;
+      if (idle) this.help("ai-failed");
     }
-    return null;
+    const p = this.pending;
+    if (!p) return null;
+    if (t - p.at > RULES.waitFree) { this.pending = null; this.dot(p.card.id); return null; }
+    if (!this.free(v) || !this.cardsOn()) return null;
+    this.pending = null; this.lastCardAt = t; this.dotFor = null;
+    this.current = { card: p.card, at: t, place: v.place };
+    return p.card;
   }
 
-  /** (development only: NextTip's console helper) show this tip next, to check how it looks */
-  force(tip: Tip) { this.pending = { tip, at: this.now() }; this.stuckSaid.delete(tip.id); }
+  /** the card up now (HelpCard keeps the 5-s count of a must-read itself) */
+  showing = () => this.current?.card ?? null;
+  /** a quiet dot on Help me: a struggle with no card (cause unknown, or its card was closed); never when cards are off */
+  hasDot = () => this.record.cards === "on" && this.dotFor !== null;
 
-  /** the tip is up and showing on the screen (for the 5-s must-read count, NextTip keeps its own clock) */
-  showing = () => this.current?.tip ?? null;
-
-  private idleFor = (ms: number) => this.now() - this.f.lastPressAt >= ms;
-  private lookingAround = (ms: number) => this.idleFor(ms) && this.now() - this.f.lastMoveAt < 5_000;
-
-  /** does this tip's moment fit right now? (without "learned", "closed" and the quiet rules: pick() checks those) */
-  private wants(id: string, v: View, t: number): boolean {
-    const f = this.f, ed = v.place === "editor";
-    switch (id) {
-      case "gate-price": return v.planCard;
-      // (after his first animation: it just landed, or he opened one he made and watched it)
-      case "two-ways": return ed && v.hasAnimation && (f.watched || (f.landedAt > -Infinity && t - f.landedAt >= 20_000)) && !v.aiOpen && !v.multiFrame;
-      case "mf-step1": return ed && v.multiFrame && !v.mfWaiting;
-      case "mf-step2": return ed && v.multiFrame && v.mfWaiting;
-      case "mf-check": return ed && f.mfDoneAt > -Infinity && !v.mfWaiting;
-      case "mf-box": return ed && v.multiFrame && t - f.mfBoxUnsureAt < 60_000;
-      case "confirm-email": return v.emailConfirmNeeded && t - f.confirmAt < 120_000;
-      case "gate-change": return v.aiOpen && t - f.gateChangeAt < 60_000;
-      case "ai-type": return v.aiOpen && !v.planCard && !v.aiTalking && t - f.aiOpenAt >= 8_000 && this.idleFor(8_000);
-      case "ai-making": return ed && v.aiMaking && !v.aiOpen && !v.multiFrame && t - f.mfGoAt > 120_000;   // (the AI, not Multi-Frame putting a change on)
-      case "undo": return ed && f.undoDue && !v.aiOpen && !v.multiFrame;
-      case "home-animate": return v.place === "home" && v.projects === 0 && this.lookingAround(6_000);
-      case "home-open": return v.place === "home" && v.projects > 0 && this.record.made > 0 && this.lookingAround(6_000);
-      case "credits-first": return v.place === "dashboard";
-      case "plans-first": return v.place === "plans";
-      case "play": return ed && v.hasAnimation && !v.aiOpen && !v.multiFrame && f.plays === 0 && this.idleFor(10_000);
-      case "timeline": return ed && v.hasAnimation && !v.aiOpen && f.plays > 0 && this.idleFor(8_000);
-      case "export": return ed && v.hasAnimation && !v.aiOpen && f.plays >= 2 && f.changes >= 1 && this.idleFor(20_000);
-      case "tools": return ed && !v.hasAnimation && !v.aiOpen && f.aiClosedEmptyAt > -Infinity && t - f.aiClosedEmptyAt >= 8_000;
-      case "new-frame": return ed && !v.phone && !v.hasAnimation && !v.aiOpen && f.strokes > 0 && this.idleFor(6_000);   // (drawing from scratch only)
-      case "own-layer": return ed && !v.aiOpen && !v.multiFrame && f.aiStrokes >= 3;
-      case "phone-tools": return ed && v.phone && f.tapsNoTool >= 3;
-      default: return false;
+  /** Help me: the next step for where he is, at once. A struggle he is in comes first. */
+  answer(v: View): Answer {
+    const fromCard = (c: Card, showMe?: string): Answer => ({ title: c.title, text: c.text, steps: c.steps, actions: c.actions, showMe });
+    const topic = this.dotFor ?? this.current?.card.id ?? null;
+    if (topic === "ai-cant" || topic === "mf-suggest") return fromCard(helpCard("ai-cant")!, "mf-toggle");
+    const c = topic ? helpCard(topic, { phone: v.phone }) : null;
+    if (c) return fromCard(c);
+    if (topic === "find" || topic === "undo" || topic === "wander") {
+      // (looking for something: say what is where)
+      if (v.place === "editor") return { title: "Where things are", text: "Tools are on the left (Pencil, Eraser, Fill…). Each frame is one picture in the timeline at the bottom.", steps: ["Ask the AI at the top to make or change the animation.", "Multi-Frame (left) changes a thing on every frame at once.", "Type your question below if you're looking for something else."], showMe: "ai-field" };
     }
-  }
-
-  /** the tip itself: its words, where it points, its buttons */
-  private tip(id: string, v: View): Tip {
-    const w = (k: keyof typeof WORDS) => WORDS[k];
-    switch (id) {
-      case "gate-price": return { id, kind: "must", text: w("gate-price"), targets: ["plan-card"] };
-      case "two-ways": return { id, kind: "must", text: w("two-ways"), targets: ["ai-field", "mf-toggle"], actions: [{ label: "Ask the AI", do: "open-ai" }, { label: "Try Multi-Frame", do: "mf-on" }] };
-      case "mf-step1": return { id, kind: "must", text: w("mf-step1"), targets: ["mf-panel"] };
-      case "mf-step2": return { id, kind: "next", text: w("mf-step2"), targets: ["mf-go"] };
-      case "mf-check": return { id, kind: "next", text: w("mf-check"), targets: ["timeline"] };
-      case "mf-box": return { id, kind: "next", text: w("mf-box"), targets: ["mf-box"] };
-      case "confirm-email": return { id, kind: "next", text: w("confirm-email"), targets: ["email-code"] };
-      case "tools": return { id, kind: "next", text: v.phone ? w("tools-phone") : w("tools"), targets: [v.phone ? "tools-tab" : "pencil"] };
-      case "home-animate": return { id, kind: "next", text: w("home-animate"), targets: ["home-box"] };
-      case "home-open": return { id, kind: "next", text: w("home-open"), targets: ["recent"] };
-      case "credits-first": return { id, kind: "next", text: w("credits-first"), targets: ["credits"] };
-      case "plans-first": return { id, kind: "next", text: w("plans-first"), targets: [] };
-      case "ai-type": return { id, kind: "next", text: w("ai-type"), targets: ["ai-box"] };
-      case "gate-change": return { id, kind: "next", text: w("gate-change"), targets: ["ai-box"] };
-      case "ai-making": return { id, kind: "next", text: w("ai-making"), targets: ["ai-field"] };
-      case "undo": return { id, kind: "next", text: w("undo"), targets: ["undo"] };
-      case "play": return { id, kind: "next", text: w("play"), targets: ["play"] };
-      case "timeline": return { id, kind: "next", text: w("timeline"), targets: ["timeline"] };
-      case "export": return { id, kind: "next", text: w("export"), targets: ["export"] };
-      case "longer": return { id, kind: "next", text: w("longer"), targets: ["ai-field"], actions: [{ label: "Ask the AI", do: "open-ai" }] };
-      case "new-frame": return { id, kind: "next", text: w("new-frame"), targets: ["timeline"] };
-      case "own-layer": return { id, kind: "next", text: w("own-layer"), targets: ["add-layer"] };
-      case "phone-tools": return { id, kind: "next", text: w("phone-tools"), targets: ["tools-tab"] };
-      case "settings-here": return { id, kind: "next", text: w("settings-here"), targets: [] };
-      case "lost-empty": return { id, kind: "stuck", text: w("lost-empty"), targets: [] };
-      default: return { id, kind: "next", text: "", targets: [] };
-    }
-  }
-
-  /** "What do I do now?": the next step for where he is, at once, even one he already learned */
-  private answer(v: View): Tip | null {
-    const f = this.f;
-    const first = (...ids: string[]) => { for (const id of ids) { const tip = this.tip(id, v); if (!tip.targets.length || tip.targets.some((k) => v.visible(k))) return tip; } return null; };
-    if (v.planCard) return first("gate-price");
-    if (v.aiOpen) return first("ai-type");
+    if (v.planCard) return { ...fromCard(MUST["gate-price"]), title: "Your plan is ready", showMe: "plan-card" };
+    if (v.aiOpen) return { title: "Tell the AI what happens", text: "Say what happens, like 'a robot does a funny dance, then bows'.", steps: ["Type it in the message box.", "Press Enter.", "Check the plan and its price, then press Animate."], showMe: "ai-box" };
     switch (v.place) {
-      case "home": return v.projects > 0 && this.learned("home-animate") ? first("home-open", "home-animate") : first("home-animate");
-      case "dashboard": return first("credits-first");
-      case "plans": return first("plans-first");
-      case "settings": case "export": case "other": return first("settings-here");
-      case "editor":
-        if (v.multiFrame) return first(v.mfWaiting ? "mf-step2" : "mf-step1");
-        if (!v.hasAnimation) return f.strokes > 0 ? first("new-frame", "tools") : { id: "lost-empty", kind: "next", text: WORDS["lost-empty"], targets: [] };
-        if (f.plays === 0) return first("play");
-        if (f.changes === 0) return { ...this.tip("two-ways", v), kind: "next" };
-        if (!this.learned("export")) return first("export", "longer");
-        return first("longer", "export");
+      case "home": return v.projects > 0
+        ? { title: "Keep going, or start something new", text: "Your animations are saved here.", steps: ["Click one under Pick up where you left off, or Open Project for all of them.", "Or type a new idea in the box and press Animate."], showMe: "recent" }
+        : { title: "Make your first animation", text: "Type what you want to see in the box, then press Animate. Nothing is made until you say yes.", steps: ["Type it, like 'a stick figure does a backflip'.", "Press Animate: you see a plan and its price first.", "Or press New project to draw it yourself."], showMe: "home-box" };
+      case "dashboard": return { title: "Your credits", text: "The AI uses credits. Drawing by hand, Multi-Frame and exporting are always free.", steps: ["The circle shows what's left.", "Plans gives more credits each month."], showMe: "credits" };
+      case "plans": return { title: "Plans", text: "Credits refill every month. A bigger plan gives more each month.", steps: ["To animate, go Home."] };
+      case "settings": return { title: "Settings", text: "This page is your account and how the app looks. Everything saves by itself.", steps: ["To animate, go Home."] };
+      case "export": return { title: "Export", text: "Pick how you want it: Video (MP4), GIF or Pictures. Exporting is free.", steps: ["Choose the format.", "Press Export.", "Save the file."] };
+      case "editor": {
+        if (v.multiFrame) return v.mfWaiting
+          ? { title: "Multi-Frame: step 2", text: "Your change is made. Now put it on the other frames.", steps: ["Check the blue box is on your thing (drag it if not).", "Press the blue button.", "Slide through the frames to check."], showMe: "mf-go" }
+          : { title: "Multi-Frame: step 1", text: "Change ONE thing on ONE frame first, with any tool.", steps: ["Fill it, rub it out or draw on it.", "Then press the blue button in the Multi-Frame panel.", "It does the same change on every frame."], showMe: "mf-panel" };
+        if (!v.hasAnimation) return (this.strokes > 0 || v.frames > 1) && !v.phone
+          ? { title: "Next picture", text: "Each frame is one picture.", steps: ["Press F7 for a new empty frame.", "Draw the next pose on it.", "Press Play to watch."], showMe: "timeline" }
+          : { title: "Start your animation", text: "Make it with the AI, or draw it yourself.", steps: ["Tell the AI what happens, in the box at the top.", "Or pick the Pencil on the left and draw."], showMe: v.phone ? "tools-tab" : "ai-field", actions: [ASK_AI] };
+        if (this.plays === 0) return { title: "Watch it", text: "Press Play to watch your animation. Space works too.", showMe: "play" };
+        return { ...fromCard(MUST["two-ways"]), title: "Change it or make it longer", showMe: "ai-field" };
+      }
     }
-    return null;
+    return { title: "Need a hand?", text: "Go Home to start an animation, or type your question below." };
   }
 
-  /** a clear struggle, decided from what he did (the wandering rule; the other signs come from stuckSigns.ts as "stuck" notes) */
-  checkLost(v: View): void {
-    const t = this.now(), f = this.f;
-    if (v.place !== "editor" || v.aiOpen || v.aiMaking || v.multiFrame || this.pending) return;
-    for (const [k, at] of f.hovered) if (t - at > 30_000) f.hovered.delete(k);
-    const wandering = v.phone ? this.idleFor(v.hasAnimation ? 20_000 : 90_000) : f.hovered.size >= 5 && this.idleFor(v.hasAnimation ? 20_000 : 90_000) && t - f.lastMoveAt < 5_000;
-    if (!wandering) return;
-    f.hovered.clear(); f.lastPressAt = t;   // (asked once; again only after another long look around)
-    if (!v.hasAnimation) this.stuck("lost-empty", WORDS["lost-empty"]);
-    else if (f.lastTouched === "ai") this.stuck("lost-ai", WORDS["lost-ai"], [{ label: "Ask the AI", do: "open-ai" }], ["ai-field"]);
-    else this.stuck("lost-draw", WORDS["lost-draw"], [{ label: "Turn on Multi-Frame", do: "mf-on" }], ["mf-toggle"]);
+  /** the short note of the app's state sent with a typed Help me question: no personal data, never his words to the AI */
+  stateNote(v: View): string {
+    const where = v.place === "editor" ? `the editor (${v.hasAnimation ? "an animation the AI made" : "a project without an AI animation"}, ${v.frames} frames, tool: ${v.tool || "none"})` : `the ${v.place} screen`;
+    const parts = [`On ${v.phone ? "a phone" : "a computer"}, in ${where}.`];
+    if (v.multiFrame) parts.push(`Multi-Frame is on, step ${v.mfWaiting ? "2 (a change is made, the blue button puts it on every frame)" : "1 (change one thing on one frame first)"}.`);
+    if (v.aiOpen) parts.push(v.planCard ? "The AI window is open with a plan and its price, waiting for Animate." : "The AI window is open.");
+    if (v.aiMaking) parts.push("The AI is making an animation.");
+    const topic = this.dotFor ?? this.current?.card.id;
+    const c = topic ? helpCard(topic) : null;
+    if (c) parts.push(`He may be stuck on: ${c.title} (${c.text})`);
+    if (this.log.length) parts.push(`Last things he did: ${this.log.join(", ")}.`);
+    return parts.join(" ").slice(0, 700);
   }
+
+  /** (development only) show this card next, to check how it looks */
+  force(c: Card) { this.pending = { card: c, at: this.now() }; this.lastCardAt = -Infinity; }
 }
-
-/** the order tips are looked at: must-reads first, then what a step needs right now, then the gentle ones */
-const ORDER = ["gate-price", "two-ways", "mf-step1", "mf-step2", "mf-check", "mf-box", "confirm-email", "gate-change", "ai-making", "undo",
-  "ai-type", "tools", "phone-tools", "own-layer", "new-frame", "play", "timeline", "export", "home-animate", "home-open", "credits-first", "plans-first"];
-/** the next step of something he just started: shown at once, not 45 s after the last tip */
-const FOLLOW = new Set(["mf-step2", "mf-check", "mf-box", "gate-change", "undo", "confirm-email", "ai-making"]);
-/** tips that only need to be seen once (nothing to DO): learned when they go away */
-const ONCE = new Set(["credits-first", "plans-first", "ai-making", "gate-price"]);
-/** every tip id the brain can show by itself (the test checks each one's words) */
-export const TIP_IDS = ORDER;

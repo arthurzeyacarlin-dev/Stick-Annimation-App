@@ -3,22 +3,24 @@
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { AssistantConversation } from "@/src/components/assistant/AssistantConversation";
-import { AssistantComposer } from "@/src/components/assistant/AssistantComposer";
-import { useAssistantSessions } from "@/src/components/assistant/useAssistantSessions";
-import { DiamondLogo } from "@/src/components/chrome/DiamondLogo";
 import { ReportProblemForm } from "@/src/components/chrome/ReportProblemDialog";
 import { CloseButton } from "@/src/components/ui/CloseButton";
 import { cleanTicketMessage, OPEN_HELP_EVENT, ticketAreaLabel, TICKET_MESSAGE_MAX } from "@/src/lib/support/supportRules";
-import { brainSay } from "@/src/lib/learn/teach";
+import { brainSay, currentBrain, subscribeTeach } from "@/src/lib/learn/teach";
+import { readView, showMe, findTarget, openAi } from "@/src/components/learn/HelpCard";
+import type { Answer } from "@/src/lib/learn/brain";
+import { HELP_ASK } from "@/src/lib/learn/helpAsk";
 import styles from "./HelpBubble.module.css";
 
-// SPEC-0027 (Nov 26, dad: beta users' problems fixed within 1 hour): the help bubble, bottom-right on every signed-in page.
-//   Ask AI          — the same Help assistant as /assistant (same chats, same answers, same credits per answer)
+// SPEC-0027 (Nov 26, dad: beta users' problems fixed within 1 hour) + (Dec 4, Arthur: help on demand "almost like an AI"):
+// HELP ME, the same button in the same corner on every screen, the editor too (there it sits at the canvas's bottom right).
+//   Help me          — the next step for this screen at once (free, no AI: brain.answer), "Show me" rings the real button,
+//                      and "Ask anything": a cheap AI answers knowing what is on the screen (free, 20 a day: /api/help-me)
 //   Talk to a person — free: a ticket in the problem-report inbox; Arthur gets an instant email
-//   My messages     — the person's tickets with Arthur's replies; they can answer back. A dot when a reply is unread.
-// The panel floats over the page (the canvas never resizes). Not shown on /assistant, which IS the full Help.
-type View = "ask" | "person" | "messages";
+//   My messages      — the person's tickets with Arthur's replies; they can answer back. A red dot when a reply is unread.
+// A quiet blue dot = the app saw a struggle it can't name: pressing Help me gives that answer first.
+// The panel floats over the page (the canvas never resizes). Not shown on /assistant, which IS the full Help chat.
+type View = "now" | "person" | "messages";
 type MyMessage = { id: string; createdAt: number; kind: "user" | "owner"; text: string };
 type MyTicket = { id: string; createdAt: number; text: string; status: string; area: string; hasScreenshot: boolean; lastActivityAt: number; userUnread: boolean; messages: MyMessage[] };
 
@@ -29,13 +31,17 @@ const statusWords = (status: string) => status === "done" ? "Solved" : status ==
 export function HelpBubble() {
   const pathname = usePathname() ?? "/";
   const [open, setOpen] = useState(false);
-  const [view, setView] = useState<View>("ask");
+  const [view, setView] = useState<View>("now");
   const [everOpened, setEverOpened] = useState(false);
   const [unread, setUnread] = useState(0);
+  const [dot, setDot] = useState(false);
+  const [answer, setAnswer] = useState<Answer | null>(null);
+  const [focusAsk, setFocusAsk] = useState(0);
+  const [corner, setCorner] = useState<{ right: number; bottom: number } | null>(null);
   const panelId = useId();
   const buttonRef = useRef<HTMLButtonElement>(null);
 
-  // The dot: does the person have an unread reply from Arthur? Asked every 2 minutes while the page is visible + on focus.
+  // The red dot: does the person have an unread reply from Arthur? Asked every 2 minutes while the page is visible + on focus.
   const askUnread = useCallback(async () => {
     if (document.hidden) return;
     try {
@@ -51,18 +57,41 @@ export function HelpBubble() {
     window.addEventListener("focus", onFocus);
     return () => { window.clearTimeout(first); window.clearInterval(timer); window.removeEventListener("focus", onFocus); };
   }, [askUnread]);
+  // the quiet blue dot: a struggle the app can't name (brain.ts)
+  useEffect(() => subscribeTeach(() => setDot(Boolean(currentBrain()?.hasDot()))), []);
+  // (Dec 4) in the editor the button sits at the bottom right of the drawing area (above the timeline, left of the panel): every screen corner there holds a tool or the timeline
+  useEffect(() => {
+    const place = () => {
+      const host = document.documentElement.getAttribute("data-home-view") === "animationWorkspace" ? document.querySelector('[data-tour="canvas"]') : null;
+      const r = host?.getBoundingClientRect();
+      // (the timeline's ruler and layer rows can rise above its own box: its highest part counts)
+      const tl = r ? document.querySelector('[data-tour="timeline"]') : null;
+      const floor = r ? Math.min(r.bottom, ...(tl ? [tl, ...tl.children].map((el) => el.getBoundingClientRect().top) : [])) : 0;
+      const next = r && r.width > 200 ? { right: Math.max(12, window.innerWidth - r.right + 14), bottom: Math.max(12, window.innerHeight - floor + 12) } : null;
+      setCorner((was) => (was?.right === next?.right && was?.bottom === next?.bottom ? was : next));
+      setDot(Boolean(currentBrain()?.hasDot()));   // (a dot from what the screen showed comes without a note to listen to)
+    };
+    place();
+    const timer = window.setInterval(place, 1000);
+    window.addEventListener("resize", place);
+    return () => { window.clearInterval(timer); window.removeEventListener("resize", place); };
+  }, []);
 
-  // The editor's Help menu (the bubble steps aside in the editor) opens the panel on a given part.
+  const openOn = useCallback((want: View, ask = false) => {
+    setAnswer(currentBrain()?.answer(readView(window.location.pathname)) ?? null);
+    brainSay({ kind: "help-opened" });
+    setView(want); setEverOpened(true); setOpen(true);
+    if (ask) setFocusAsk((n) => n + 1);
+  }, []);
+  // The editor's Help menu and a card's "Not what you meant? Ask" open the panel on a given part.
   useEffect(() => {
     const onOpen = (event: Event) => {
       const want = (event as CustomEvent<unknown>).detail;
-      setView(want === "person" || want === "messages" ? want : "ask");
-      setEverOpened(true);
-      setOpen(true);
+      openOn(want === "person" || want === "messages" ? want : "now", want === "ask");
     };
     window.addEventListener(OPEN_HELP_EVENT, onOpen);
     return () => window.removeEventListener(OPEN_HELP_EVENT, onOpen);
-  }, []);
+  }, [openOn]);
 
   useEffect(() => {
     if (!open) return;
@@ -73,37 +102,28 @@ export function HelpBubble() {
 
   if (pathname === "/assistant") return null;
 
-  const toggle = () => {
-    if (!open) {
-      setEverOpened(true);
-      if (unread > 0) setView("messages");
-    }
-    setOpen(!open);
-  };
+  const toggle = () => { if (open) setOpen(false); else openOn(unread > 0 ? "messages" : "now"); };
 
   return (
     <>
-      <button ref={buttonRef} type="button" className={styles.bubble} data-open={open ? "true" : "false"} aria-expanded={open} aria-controls={panelId}
-        aria-label={unread > 0 ? "Help — you have a new reply" : "Help"} title="Help" onClick={toggle}>
-        {open ? <CloseIcon /> : <HelpIcon />}
-        {unread > 0 && !open && <span className={styles.dot} aria-hidden="true" />}
+      <button ref={buttonRef} type="button" className={styles.bubble} data-open={open ? "true" : "false"} data-help-me="" data-in-editor={corner ? "" : undefined} aria-expanded={open} aria-controls={panelId}
+        style={corner ? { right: corner.right, bottom: corner.bottom } : undefined}
+        aria-label={unread > 0 ? "Help me — you have a new reply" : "Help me"} title="Help me: your next step, or ask anything" onClick={toggle}>
+        {open ? <CloseIcon /> : <HelpIcon />}<span className={styles.label}>Help me</span>
+        {unread > 0 && !open ? <span className={styles.dot} aria-hidden="true" /> : dot && !open ? <span className={styles.quietDot} aria-hidden="true" /> : null}
       </button>
       {everOpened && (
         <section id={panelId} className={styles.panel} hidden={!open} aria-label="Help">
           <header className={styles.head}>
             <div className={styles.tabs} role="tablist" aria-label="Help">
-              <Tab view="ask" current={view} onPick={setView}>Ask AI</Tab>
+              <Tab view="now" current={view} onPick={setView}>Help me</Tab>
               <Tab view="person" current={view} onPick={setView}>Talk to a person</Tab>
               <Tab view="messages" current={view} onPick={setView}>My messages{unread > 0 && <span className={styles.tabDot} aria-label=" (new reply)" />}</Tab>
             </div>
             <CloseButton label="Close help" onClick={() => { setOpen(false); buttonRef.current?.focus(); }} />
           </header>
-          {/* (Dec 4, Arthur: "a snap") the next step for this screen, right away: one sentence by the real button (src/lib/learn/brain.ts) */}
-          <button type="button" className={styles.whatNow} onClick={() => { setOpen(false); brainSay({ kind: "asked" }); }}>
-            <strong>What do I do now?</strong><span>The next step, shown right where it is</span>
-          </button>
           <div className={styles.body}>
-            <div hidden={view !== "ask"} className={styles.askView}><BubbleAsk onPerson={() => setView("person")} /></div>
+            {view === "now" && <HelpNow answer={answer} focusAsk={focusAsk} onClose={() => setOpen(false)} onPerson={() => setView("person")} />}
             {view === "person" && <BubblePerson onSeeMessages={() => setView("messages")} />}
             {view === "messages" && <BubbleMessages onRead={() => setUnread(0)} onPerson={() => setView("person")} />}
           </div>
@@ -117,17 +137,62 @@ function Tab({ view, current, onPick, children }: { view: View; current: View; o
   return <button type="button" role="tab" aria-selected={view === current} className={styles.tab} onClick={() => onPick(view)}>{children}</button>;
 }
 
-/** The Help assistant, small: the same chats as /assistant (a new chat each time the page opens; older chats are on /assistant). */
-function BubbleAsk({ onPerson }: { onPerson: () => void }) {
-  const chats = useAssistantSessions({ inPage: false });
+/** Help me: the next step for this screen (instant, free), "Show me", and a question box a cheap AI answers knowing the screen. */
+function HelpNow({ answer, focusAsk, onClose, onPerson }: { answer: Answer | null; focusAsk: number; onClose: () => void; onPerson: () => void }) {
+  const [question, setQuestion] = useState("");
+  const [reply, setReply] = useState<{ text?: string; error?: string; left?: number } | null>(null);
+  const [asking, setAsking] = useState(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const inputId = useId();
+  useEffect(() => { if (focusAsk) inputRef.current?.focus(); }, [focusAsk]);
+  const send = async (event: FormEvent) => {
+    event.preventDefault();
+    const q = question.trim(); if (!q || asking) return;
+    setAsking(true); setReply(null);
+    try {
+      const v = readView(window.location.pathname);
+      const screen = currentBrain()?.stateNote(v) ?? `On the ${v.place} screen.`;
+      const response = await fetch("/api/help-me", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: q, screen }) });
+      const body = await response.json().catch(() => null) as { answer?: string; error?: string; left?: number } | null;
+      if (response.ok && body?.answer) setQuestion("");
+      setReply(response.ok && body?.answer ? { text: body.answer, left: body.left } : { error: body?.error ?? "No answer came back. Try again, or talk to a person.", left: body?.left });
+    } catch { setReply({ error: "No answer came back. Try again, or talk to a person." }); }
+    setAsking(false);
+  };
+  const act = (a: NonNullable<Answer["actions"]>[number]) => {
+    onClose();
+    if (a.do === "open-ai") openAi();
+    else if (a.do === "mf-on") window.dispatchEvent(new Event("diamond:multi-frame-on"));
+    else if (a.do === "show-mf") window.dispatchEvent(new CustomEvent("diamond:fix-frames", { detail: a.detail ?? {} }));
+    else if (a.do === "pencil") findTarget("pencil")?.click();
+    else if (a.do === "tools-tab") findTarget("tools-tab")?.click();
+    else if (a.do === "usage") window.location.assign("/credits");
+  };
+  const canShow = answer?.showMe ? Boolean(findTarget(answer.showMe)) : false;
   return (
-    <div className={styles.ask} data-help-bubble-chat>
-      <AssistantConversation key={chats.selectedId ?? "blank"} chats={chats} mark={<DiamondLogo />} />
-      <AssistantComposer key={`composer:${chats.selectedId ?? "blank"}`} chats={chats} />
+    <div className={styles.now}>
+      {answer && (
+        <div className={styles.answer} data-help-answer="">
+          <strong>{answer.title}</strong>
+          <p>{answer.text}</p>
+          {answer.steps && answer.steps.length > 0 && <ol>{answer.steps.map((s) => <li key={s}>{s}</li>)}</ol>}
+          <div className={styles.answerGo}>
+            {canShow && <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => { onClose(); showMe(answer.showMe!); }}>Show me</button>}
+            {answer.actions?.map((a) => <button key={a.label} type="button" className={styles.button} onClick={() => act(a)}>{a.label}</button>)}
+          </div>
+        </div>
+      )}
+      <form className={styles.askForm} onSubmit={(event) => void send(event)}>
+        <label htmlFor={inputId} className={styles.askLabel}>Ask anything</label>
+        <textarea id={inputId} ref={inputRef} className={styles.textarea} rows={2} maxLength={HELP_ASK.questionChars} value={question} placeholder="Like: how do I change his shirt colour?"
+          onChange={(event) => setQuestion(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void send(event); } }} />
+        <button type="submit" className={`${styles.button} ${styles.primary}`} disabled={asking || !question.trim()}>{asking ? "Thinking…" : "Ask"}</button>
+      </form>
+      {reply && (reply.text ? <div className={styles.reply} role="status"><p>{reply.text}</p></div> : <p role="alert" className={styles.error}>{reply.error}</p>)}
       <p className={styles.askFoot}>
-        Each AI answer uses credits. <button type="button" className={styles.linkButton} onClick={onPerson}>Talk to a person</button> — free.
-        {chats.selected && <> · <button type="button" className={styles.linkButton} onClick={chats.newChat}>New chat</button></>}
-        {" · "}<Link href="/assistant" className={styles.link}>Open full Help</Link>
+        {reply?.left !== undefined ? `Free: ${reply.left} of ${HELP_ASK.perDay} questions left today.` : `Free: ${HELP_ASK.perDay} questions a day.`}{" "}
+        <button type="button" className={styles.linkButton} onClick={onPerson}>Talk to a person</button>
+        {" · "}<Link href="/assistant" className={styles.link}>Full Help chat</Link>
       </p>
     </div>
   );

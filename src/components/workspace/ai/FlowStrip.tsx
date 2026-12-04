@@ -6,13 +6,9 @@
 // an animation is made here - the AI animates it, you change it (ask the AI or by hand), make it longer, export.
 // The step that comes next is lit. Nothing to click through, nothing to skip; and "or draw it yourself" is always there, so
 // nobody feels pushed into the AI.
-// (Dec 4) It is the map, closed until he asks: the Workflow button is the editor's "What do I do now?" (the teaching brain shows the
-// next step at once, as one sentence by the real button: src/lib/learn/brain.ts + NextTip.tsx). Tips are never shown here.
+// (Dec 4) It is the map, closed until he asks. Help is the Help me button (bottom right, src/components/support/HelpBubble.tsx).
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { useAccountSession } from "@/src/components/account/AccountSessionProvider";
-import { brainSay, loadTeach, subscribeTeach, teachLevel } from "@/src/lib/learn/teach";
-import { installStuckWatch } from "@/src/lib/learn/stuckWatch";
 
 export const WORKFLOW_OPEN_EVENT = "diamond:workflow-open";
 
@@ -31,11 +27,6 @@ type Props = {
 export function FlowStrip({ hasAnimation, busy, hidden, onAnimate, onByHand, onLonger, onExport }: Props) {
   const [at, setAt] = useState<{ left: number; top: number; width: number } | null>(null);
   const [small, setSmall] = useState(true);
-  const userId = useAccountSession()?.id ?? null;
-  // (how much the app guides: "off" = no Workflow at all; Settings, Help)
-  const [level, setLevel] = useState(teachLevel());
-  useEffect(() => { void loadTeach(userId); return subscribeTeach(() => setLevel(teachLevel())); }, [userId]);
-  useEffect(() => { installStuckWatch(); }, []);
   useEffect(() => { const open = () => setSmall(false); window.addEventListener(WORKFLOW_OPEN_EVENT, open); return () => window.removeEventListener(WORKFLOW_OPEN_EVENT, open); }, []);
   void busy;
   // it sits over the top of the canvas area (the canvas itself never moves or shrinks for it)
@@ -55,16 +46,15 @@ export function FlowStrip({ hasAnimation, busy, hidden, onAnimate, onByHand, onL
     window.addEventListener("resize", soon);
     return () => { window.clearInterval(timer); window.cancelAnimationFrame(frame); window.removeEventListener("resize", soon); };
   }, []);
-  // (Dec 4, Arthur: "a snap") Workflow = "What do I do now?" in the editor: the row (the map) opens AND the next step shows at once,
-  // as one sentence by the real button (the teaching brain, src/lib/learn/brain.ts). Closed in every project until he asks.
-  const openRow = () => { setSmall(false); brainSay({ kind: "asked" }); };
-  if (!at || hidden || level === "off" || typeof document === "undefined") return null;
+  // (Dec 4 evening) Workflow is the MAP: the row of steps opens. Help is the Help me button (bottom right). Closed in every project until he asks.
+  const openRow = () => setSmall(false);
+  if (!at || hidden || typeof document === "undefined") return null;
   const tight = at.width < 800;
   return createPortal(
     <div className="flw" data-workspace-theme-exempt="" style={{ left: at.left, top: at.top + 4, maxWidth: at.width - 12 }} onPointerDown={(e) => e.stopPropagation()}>
       <style>{flowStyles}</style>
       {small ? (
-        <button type="button" className="flw-open" onClick={openRow} title="What do I do now? Your next step, and the whole way" aria-label="Workflow: what do I do now?">
+        <button type="button" className="flw-open" onClick={openRow} title="Workflow: the whole way an animation is made here" aria-label="Workflow: the steps to make an animation">
           <WorkflowIcon />
           <span>Workflow</span>
         </button>

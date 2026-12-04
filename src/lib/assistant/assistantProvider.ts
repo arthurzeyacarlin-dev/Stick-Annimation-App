@@ -26,8 +26,9 @@ function clientFactory(apiKey: string): AssistantResponsesClient {
   return { create: async (body, options) => client.responses.create(body as OpenAI.Responses.ResponseCreateParamsStreaming, options) };
 }
 
-export function providerInput(request: AssistantRequest) {
-  const decision = decideAssistantSearch(request);
+// (Dec 4) localOnly: Help me's question box (app/api/help-me) never searches the web, so an answer stays far under 1 cent
+export function providerInput(request: AssistantRequest, localOnly = false) {
+  const decision: SearchDecision = localOnly ? { mode: "local", topic: null, publicQuery: null } : decideAssistantSearch(request);
   const knowledge = retrieveKnowledge(request);
   // Search-enabled turns keep the recent conversation so follow-ups can be searched in
   // context; the user turn is the privacy-checked public projection (links reduced to hosts).
@@ -38,8 +39,8 @@ export function providerInput(request: AssistantRequest) {
   return { input, instructions, estimatedTokens, decision };
 }
 
-export function buildAssistantResponseRequest(request: AssistantRequest) {
-  const prepared = providerInput(request);
+export function buildAssistantResponseRequest(request: AssistantRequest, localOnly = false) {
+  const prepared = providerInput(request, localOnly);
   const common = {
     model: ASSISTANT_MODEL,
     instructions: prepared.instructions,
@@ -208,7 +209,7 @@ export function createAssistantProvider(factory: AssistantClientFactory = client
     const meter = (event: Parameters<UsageEventRecorder>[0]) => { try { recorder(event); } catch { /* Best-effort observation only. */ } };
     const apiKey = process.env.OPENAI_API_KEY;
     if (!apiKey) throw new AssistantError("configuration", "The assistant is not configured on this review server. Your message is saved.");
-    const prepared = buildAssistantResponseRequest(request); if (options.signal.aborted) throw new AssistantError("cancelled", "Cancelled");
+    const prepared = buildAssistantResponseRequest(request, (options as AssistantProviderOptions & { localOnly?: boolean }).localOnly === true); if (options.signal.aborted) throw new AssistantError("cancelled", "Cancelled");
     const maximumToolCost = prepared.decision.mode === "auto" ? ASSISTANT_SEARCH_LIMITS.toolCalls * ASSISTANT_SEARCH_PRICE.webSearchCallUsd : 0;
     const maximumCostUsd = (prepared.estimatedTokens * ASSISTANT_PRICE.inputPerMillion + ASSISTANT_LIMITS.outputTokens * ASSISTANT_PRICE.outputPerMillion) / 1000000 + maximumToolCost;
     insist(maximumCostUsd <= ASSISTANT_PRICE.requestUsd, "input", "This answer exceeds the per-request cost limit. Shorten your question or start a new chat.");

@@ -1,14 +1,19 @@
 /* SPEC-0027 (Nov 26): the help bubble + its panel. They float over the page (nothing below moves; the canvas never resizes).
    Colors only from the --da-* tokens. Only clickable things get boxes (Arthur). */
+/* (Dec 4) "Help me": the same button, same corner, every screen (in the editor: the canvas area's bottom right, set by the page) */
 .bubble {
   position: fixed; z-index: 124; right: calc(18px + env(safe-area-inset-right, 0px)); bottom: calc(18px + env(safe-area-inset-bottom, 0px));
-  display: inline-flex; align-items: center; justify-content: center; width: 52px; height: 52px; padding: 0;
-  border: 1px solid var(--da-accent); border-radius: 50%; background: var(--da-accent); color: #ffffff; cursor: pointer;
-  box-shadow: var(--da-shadow-pop), var(--da-glow-primary);
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px; height: 44px; padding: 0 16px 0 12px;
+  border: 1px solid var(--da-accent); border-radius: 22px; background: var(--da-accent); color: #ffffff; cursor: pointer;
+  font: inherit; font-size: 14px; font-weight: 700; box-shadow: var(--da-shadow-pop), var(--da-glow-primary);
 }
+.bubble svg { width: 20px; height: 20px; flex: none; }
+.bubble[data-in-editor] { height: 36px; padding: 0 12px 0 10px; font-size: 13px; z-index: 30; }
+.bubble[data-in-editor] svg { width: 17px; height: 17px; }
+.label { white-space: nowrap; }
 .bubble:hover { background: var(--da-accent-hover); border-color: var(--da-accent-hover); }
 .bubble:focus-visible { outline: 2px solid var(--da-focus); outline-offset: 3px; }
-.dot { position: absolute; top: 2px; right: 2px; width: 13px; height: 13px; border: 2px solid var(--da-page); border-radius: 50%; background: var(--da-danger-solid, var(--da-danger)); }
+.dot { position: absolute; top: -3px; right: -3px; width: 13px; height: 13px; border: 2px solid var(--da-page); border-radius: 50%; background: var(--da-danger-solid, var(--da-danger)); }
 
 .panel {
   position: fixed; z-index: 125; right: calc(18px + env(safe-area-inset-right, 0px)); bottom: calc(82px + env(safe-area-inset-bottom, 0px));
@@ -23,24 +28,26 @@
 .tab[aria-selected="true"] { background: var(--da-selected-bg); color: var(--da-on-selected, var(--da-text)); }
 .tab:hover { background: var(--da-hover); color: white; }
 .tab:focus-visible { outline: 2px solid var(--da-focus); outline-offset: 1px; }
+/* the quiet dot: the app saw a struggle it can't name; Help me answers it first */
+.quietDot { position: absolute; top: -3px; right: -3px; width: 12px; height: 12px; border: 2px solid var(--da-page); border-radius: 50%; background: #ffffff; box-shadow: 0 0 0 2px var(--da-accent); }
 .tabDot { display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--da-danger-solid, var(--da-danger)); vertical-align: middle; }
-.whatNow { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; margin: 8px 10px 0; padding: 9px 12px; border: 1px solid var(--da-border); border-radius: var(--da-radius-control, 10px); background: var(--da-panel); color: var(--da-text); font: inherit; text-align: left; cursor: pointer; }
-.whatNow strong { font-size: 13.5px; font-weight: 600; }
-.whatNow span { font-size: 12px; color: var(--da-text-3); }
-.whatNow:hover { border-color: var(--da-hover); background: var(--da-hover); color: white; box-shadow: var(--da-glow-hover); }
-.whatNow:focus-visible { outline: 2px solid var(--da-focus); outline-offset: 2px; }
 .body { position: relative; display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 
-/* Ask AI: the Help assistant's own pieces, made small. */
-.askView { display: flex; flex: 1; min-height: 0; }
-.askView[hidden] { display: none; }
-.ask { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.ask h1 { font-size: 20px !important; }
-.ask article { font-size: 14px; }
-.ask section[data-assistant-conversation-region] { padding: 12px 14px; }
-.ask form { margin: 0; }
-.ask > div:nth-child(2) { width: 100%; margin: 0; padding: 6px 10px 2px; }
-.askFoot { margin: 0; padding: 4px 12px 10px; color: var(--da-muted); font-size: 12px; line-height: 1.5; text-align: center; }
+/* Help me: the answer for this screen, then the question box */
+.now { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 12px; }
+.answer { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border: 1px solid var(--da-border); border-radius: 12px; background: var(--da-page); }
+.answer strong { font-size: 15px; font-weight: 800; }
+.answer p { margin: 0; color: var(--da-text-2); font-size: 13.5px; line-height: 1.5; }
+.answer ol { margin: 2px 0 0; padding-left: 20px; list-style: decimal; color: var(--da-text-2); font-size: 13.5px; line-height: 1.5; }
+.answerGo { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.answerGo:empty { display: none; }
+.answerGo .button { min-height: 34px; }
+.askForm { display: flex; flex-direction: column; gap: 8px; }
+.askLabel { font-size: 13px; font-weight: 700; color: var(--da-text); }
+.askForm .button { align-self: flex-end; min-height: 34px; }
+.reply { padding: 10px 12px; border-radius: 12px; background: var(--da-card-fill); }
+.reply p { margin: 0; color: var(--da-text); font-size: 13.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.askFoot { margin: 0; color: var(--da-muted); font-size: 12px; line-height: 1.5; }
 
 .person, .thanks, .thread, .empty { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 18px; }
 .lead { margin: 0; color: var(--da-text-2); font-size: 13.5px; line-height: 1.5; }
@@ -89,15 +96,13 @@
 .textarea:focus-visible { outline: 2px solid var(--da-focus); outline-offset: 1px; }
 .srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-/* In the editor (every device) the bubble steps aside: every corner holds a tool or the timeline, and the editor has its
-   own Help menu. It is back on every other screen. An open panel stays open. */
-:global(html[data-home-view="animationWorkspace"]) .bubble[data-open="false"] { display: none; }
 
 /* ===== PHONE + TABLET ONLY: the button sits above the bottom bar; the panel is a sheet from the bottom. ===== */
-:global(html[data-device="phone"]) .bubble, :global(html[data-device="tablet"]) .bubble {
+:global(html[data-device="phone"]) .bubble:not([data-in-editor]), :global(html[data-device="tablet"]) .bubble:not([data-in-editor]) {
   right: calc(var(--phone-pad, 16px) + var(--phone-safe-right, 0px)); bottom: calc(14px + max(var(--phone-tabbar-space, 0px), var(--phone-safe-bottom, 0px)));
-  width: 48px; height: 48px;
 }
+:global(html[data-device="phone"]) .bubble { height: 44px; padding: 0 12px; }
+:global(html[data-device="phone"]) .label { display: none; }
 /* typing somewhere else on the page: the button steps aside so the typing box gets the room */
 :global(html[data-device="phone"][data-typing="on"]) .bubble[data-open="false"] { display: none; }
 :global(html[data-device="phone"]) .panel {

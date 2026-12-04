@@ -133,7 +133,6 @@ import {
 } from "@/src/lib/animation/editorCommands/manualCapabilityRegistry";
 import { validateRasterGestureCommand, type RasterGestureCommandV2 } from "@/src/lib/animation/editorCommands/rasterGesture";
 import { noteEditorAction } from "@/src/lib/learn/stuckWatch";
-import { brainSay } from "@/src/lib/learn/teach";
 import {
   attachBitmapPaintCoverage,
   copyBitmapPaintCoverage,
@@ -11121,8 +11120,8 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
       { label: "Delete Layer", onSelect: () => deleteActiveLayer(), disabled: isTimelinePlaying },
     ] },
     { label: "Help", items: [
-      // (Dec 4) the next step for where he is, at once (the teaching brain, src/lib/learn/brain.ts)
-      { label: "What do I do now?", onSelect: () => brainSay({ kind: "asked" }) },
+      // (Dec 4) Help me: the next step for where he is, at once, and ask anything (the same as the Help me button)
+      { label: "Help me", onSelect: () => window.dispatchEvent(new CustomEvent(OPEN_HELP_EVENT, { detail: "now" })) },
       { label: "Ask the Assistant", onSelect: () => setIsAssistantOpen(true) },
       // SPEC-0027 (Nov 26): the help bubble steps aside in the editor; this opens its "Talk to a person" over the editor.
       { label: "Talk to a person", onSelect: () => window.dispatchEvent(new CustomEvent(OPEN_HELP_EVENT, { detail: "person" })) },

@@ -815,6 +815,30 @@ function stillFits(pic: { width: number; height: number; data: Uint8ClampedArray
   return n < 20 || ok >= 0.85 * n;
 }
 
+/** (Dec 4, Arthur: "it's pixelated"; his robot: a row of red dots spilled onto the neck past the chest's black outline) EDGE SNAP.
+ *  Meta's mask is a coarse grid; at its edge the DRAWING's own lines decide: a light pixel near the mask's edge that can only be
+ *  reached from the thing's inside by crossing a dark line is not the thing, and is left out. Inside parts and dark lines stay as
+ *  they were. -> the mask, snapped */
+export function snapToLines<T extends { x0: number; y0: number; w: number; h: number; mask: Uint8Array; count: number }>(pic: { width: number; height: number; data: Uint8ClampedArray | Uint8Array }, f: T, B = 4): T {
+  const { w, h, mask } = f, W = pic.width, d = pic.data; if (f.count < 50) return f;
+  const dark = (q: number) => { const X = f.x0 + (q % w), Y = f.y0 + ((q / w) | 0), i = 4 * (Y * W + X), a = d[i + 3] / 255, r = d[i] * a + 255 * (1 - a), g = d[i + 1] * a + 255 * (1 - a), b = d[i + 2] * a + 255 * (1 - a); return r + g + b < 3 * 90 && Math.max(r, g, b) - Math.min(r, g, b) < 60; };
+  // (how deep inside the mask: 0 at its edge)
+  const depth = new Uint8Array(w * h);
+  for (let q = 0; q < w * h; q += 1) depth[q] = mask[q] ? 255 : 0;
+  for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) { const q = y * w + x; if (!depth[q]) continue; let v = depth[q]; v = Math.min(v, x ? depth[q - 1] + 1 : 1, y ? depth[q - w] + 1 : 1); depth[q] = v; }
+  for (let y = h - 1; y >= 0; y -= 1) for (let x = w - 1; x >= 0; x -= 1) { const q = y * w + x; if (!depth[q]) continue; let v = depth[q]; v = Math.min(v, x + 1 < w ? depth[q + 1] + 1 : 1, y + 1 < h ? depth[q + w] + 1 : 1); depth[q] = v; }
+  // (from the thing's inside, through its own light pixels, never across a dark line)
+  const seen = new Uint8Array(w * h), st: number[] = [];
+  for (let q = 0; q < w * h; q += 1) if (depth[q] > B && !dark(q)) { seen[q] = 1; st.push(q); }
+  if (!st.length) return f;
+  while (st.length) { const q = st.pop()!, x = q % w, y = (q / w) | 0;
+    for (const k of [x > 0 ? q - 1 : -1, x + 1 < w ? q + 1 : -1, y > 0 ? q - w : -1, y + 1 < h ? q + w : -1]) { if (k < 0 || seen[k] || !mask[k] || dark(k)) continue; seen[k] = 1; st.push(k); } }
+  const out = mask.slice(); let n = 0, cut = 0;
+  for (let q = 0; q < w * h; q += 1) { if (!out[q]) continue; if (depth[q] <= B && !seen[q] && !dark(q)) { out[q] = 0; cut += 1; } else n += 1; }
+  if (!cut || n < 0.5 * f.count) return f;
+  return { ...f, mask: out, count: n };
+}
+
 /** THE EDIT on one picture, on the thing's own pixels there (hm = where it is on this frame). to = new colour (mid = its middle
  *  lightness on his frame, its light and dark kept); fade = more see-through by that much; grow = [times, ax, ay]; none = it goes.
  *  What is behind it comes from the still place where that is seen, else is closed smoothly from around it. -> pixels changed */
@@ -830,7 +854,7 @@ export function applyTracked(pic: { width: number; height: number; data: Uint8Cl
       if (!still.ok[k]) continue; for (let c = 0; c < 4; c += 1) d[i + c] = still.data[4 * k + c]; n += 1; }
     joinSomeone(pic, hm, flip, still); return n + closeSpecks(pic, g); }
   if (hm.man && !edit.to && !edit.fade && !edit.grow) return manGoes(pic, hm, flip, still);
-  const f = fullMask(pic, hm, flip);
+  const f = snapToLines(pic, fullMask(pic, hm, flip));
   if (f.count < 12) return 0;
   if (edit.grow) return growShape(pic, withOutline(pic, f), edit.grow[0], edit.grow[1], edit.grow[2]);
   // (Dec 2) a black LINE (a stick figure's arm) gets his colour as a line

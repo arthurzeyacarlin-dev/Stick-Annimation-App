@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useAccountSession } from "@/src/components/account/AccountSessionProvider";
 import { NEW_PROJECT_FPS_CHOICES, saveAppSettings, useAppSettings, type AppSettingsV1, type NotificationVolume } from "@/src/lib/account/appSettings";
 import { playNotificationDing } from "@/src/lib/notifications/notificationSound";
-import { loadTeach, setTeachLevel, subscribeTeach, teachLevel, teachMeAgain, type TeachLevel } from "@/src/lib/learn/teach";
+import { loadTeach, setTeachLevel, showFirstCardsAgain, subscribeTeach, teachLevel, type TeachLevel } from "@/src/lib/learn/teach";
 import { BackButton } from "@/src/components/ui/BackButton";
 import styles from "./SettingsScreen.module.css";
 
@@ -79,19 +79,18 @@ export function SettingsScreen() {
 
         <section className={styles.section} aria-labelledby="settings-learn">
           <h2 id="settings-learn" className={styles.sectionTitle}>Help</h2>
-          {/* (Dec 4) no tour any more: the app teaches one tip at a time, when it helps. This brings every tip back from the start. */}
+          {/* (Dec 4 evening) help cards only on a real struggle; the two first cards once. Help me always works. */}
           <div className={`${styles.row} ${styles.choiceRow}`}>
-            <span className={styles.text}><strong>Teach me again</strong><small>{taught ? "Done: the tips start again, one at a time, when they help." : "Every tip comes back from the start, one at a time, right where you need it."}</small></span>
-            <button type="button" className="da-plain-button" onClick={() => { teachMeAgain(); setTaught(true); }}>Teach me again</button>
-          </div>
-          {/* (Nov 29, Arthur: "if I've been using Diamond Animator for a year, I want to hide it. No more guidance") how much the app guides */}
-          <div className={`${styles.row} ${styles.choiceRow}`}>
-            <span className={styles.text}><strong>Tips and Workflow</strong><small>{guide === "full" ? "One short tip when it helps, and help whenever you get stuck." : guide === "less" ? "Only when you get stuck (like asking the AI for something it can't do)." : "Hidden: no Workflow button and no tips. \"What do I do now?\" in Help still works."}</small></span>
-            <div className={styles.segmented} role="group" aria-label="How much the app guides you">
-              {([["full", "Guide me"], ["less", "Only when stuck"], ["off", "Off"]] as const).map(([value, label]) => (
+            <span className={styles.text}><strong>Help cards</strong><small>{guide === "on" ? "A card only when something you try can't work, or you keep trying the same thing. Help me always answers." : "Off: no cards and no dot. Help me (bottom right) still answers whenever you ask."}</small></span>
+            <div className={styles.segmented} role="group" aria-label="Help cards">
+              {([["on", "On"], ["off", "Off"]] as const).map(([value, label]) => (
                 <button key={value} type="button" aria-pressed={guide === value} onClick={() => setTeachLevel(value)}>{label}</button>
               ))}
             </div>
+          </div>
+          <div className={`${styles.row} ${styles.choiceRow}`}>
+            <span className={styles.text}><strong>Show the first cards again</strong><small>{taught ? "Done: the first cards can come again, and cards you closed too." : "The plan's price before Animate, the two ways after your first animation, and any card you closed."}</small></span>
+            <button type="button" className="da-plain-button" onClick={() => { showFirstCardsAgain(); setTaught(true); }}>Show again</button>
           </div>
         </section>
 

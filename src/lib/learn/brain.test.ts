@@ -1,260 +1,325 @@
-// The teaching brain, story by story (docs/TEACHING_REBUILD_PLAN_DEC4.md 2.9). Run: node --test src/lib/learn/brain.test.ts
+// The struggle detector, proved on Fable's 38 scenarios (docs/TEACHING_STRUGGLE_DETECTOR_DESIGN_DEC4.md part 4) and the hard rules.
+//   node --test src/lib/learn/brain.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Brain, TIP_IDS, WORDS, faded, readRecord, startRecord, teachAgain, wordCount, type Note, type View } from "./brain.ts";
+import { Brain, HELP_IDS, MUST, MUST_READS, RULES, helpCard, mergeRecords, readRecord, showAgain, startRecord, type Note, type TeachRecord, type View } from "./brain.ts";
+import { DailyCount, HELP_ASK, helpMessage } from "./helpAsk.ts";
 
-const setup = (projects = 0) => {
-  let t = 1_000_000;
-  const record = startRecord({ projects, now: t });
-  const brain = new Brain(record, () => t);
-  const saved: unknown[] = []; brain.onRecord = (r) => saved.push(r);
-  const go = (ms: number) => { t += ms; };
-  const base: View = { place: "home", phone: false, hasAnimation: false, aiOpen: false, aiMaking: false, aiTalking: false, planCard: false, playing: false, busy: false,
-    writing: false, multiFrame: false, mfWaiting: false, emailConfirmNeeded: false, projects, visible: () => true };
-  let view: View = { ...base };
-  // (the tip card asks the brain all the time: a change on the screen is seen at once)
-  const at = (patch: Partial<View>) => { view = { ...view, ...patch }; brain.pick(view); };
-  const say = (...notes: Note[]) => { for (const n of notes) brain.note(n); };
-  const pick = () => brain.pick(view)?.id ?? null;
-  /** look around for ms (pointer moving, nothing pressed), picking every second; returns the first tip that showed */
-  const wait = (ms: number) => { let got: string | null = null; for (let s = 0; s < ms; s += 1000) { go(1000); brain.note({ kind: "move" }); got ??= pick(); } return got; };
-  return { brain, go, at, say, pick, wait, saved, now: () => t };
-};
+const V = (o: Partial<View> = {}): View => ({ place: "home", phone: false, hasAnimation: false, frames: 0, aiOpen: false, aiMaking: false, planCard: false, playing: false, busy: false, writing: false, multiFrame: false, mfWaiting: false, tool: "", projects: 0, ...o });
+const ED = (o: Partial<View> = {}) => V({ place: "editor", frames: 1, ...o });
+const CLIP = (o: Partial<View> = {}) => ED({ hasAnimation: true, frames: 145, ...o });
 
-test("word limits: Next tips and Stuck help 18 words at most, must-reads 25", () => {
-  for (const [id, text] of Object.entries(WORDS)) {
-    const must = id === "gate-price" || id === "two-ways" || id === "mf-step1";
-    assert.ok(wordCount(text) <= (must ? 25 : 18), `${id}: ${wordCount(text)} words`);
+/** a visit: a clock, the brain, and every card that came up (in order) */
+function visit(record: TeachRecord = startRecord({ projects: 0, now: 0 })) {
+  let t = 1_000_000_000;
+  const b = new Brain(record, () => t);
+  const saves: { r: TeachRecord; urgent: boolean }[] = [];
+  b.onRecord = (r, urgent) => saves.push({ r, urgent });
+  const shown: string[] = []; let up: string | null = null;
+  let view = V();
+  const tick = (v: View = view) => { view = v; const c = b.tick(v); if (c && c.id !== up) shown.push(c.id); up = c?.id ?? null; return c; };
+  return {
+    b, shown, saves, get record() { return b.record; },
+    /** time goes by (one look a second), on this screen */
+    wait(ms: number, v: View = view) { for (let i = 0; i < ms; i += 1000) { t += 1000; tick(v); } },
+    /** he does something (and a moment later the card looks) */
+    say(n: Note | Note[], v: View = view) { for (const x of Array.isArray(n) ? n : [n]) { t += 300; b.note(x); } tick(v); },
+    close(how: "x" | "not-now" | "action" | "got-it" = "x") { const c = b.showing(); assert.ok(c, "a card is up to close"); b.note({ kind: "closed", id: c.id, how }); up = null; },
+    step(ms: number) { t += ms; },
+    tick,
+  };
+}
+const fills = (n: number): Note[] => Array.from({ length: n }, () => [{ kind: "fill", onAi: false } as Note, { kind: "undo" } as Note]).flat();
+
+// ---- the scenarios ----
+test("1-2. a new user on Home reads, then sits 60 s without a click: nothing (time is worth 0)", () => {
+  const s = visit(); s.wait(60_000, V()); assert.deepEqual(s.shown, []); assert.equal(s.b.hasDot(), false);
+});
+test("3. Help me on Home: the next real step, and Show me rings the box", () => {
+  const a = visit().b.answer(V());
+  assert.equal(a.title, "Make your first animation"); assert.equal(a.showMe, "home-box"); assert.match(a.text, /Animate/);
+});
+test("4-5. an explorer opens every page, menu and tool once, hovers everything: nothing, not even a dot (50 events)", () => {
+  const s = visit();
+  const places = ["home", "dashboard", "plans", "settings", "home", "editor"] as const;
+  for (const p of places) { s.say({ kind: "place", place: p }, V({ place: p })); s.wait(8_000); }
+  for (const key of ["File", "Edit", "View", "Window", "Help", "Layers"]) s.say({ kind: "menu-closed", key, chose: false }, ED());
+  for (const tool of ["pencil", "eraser", "fill", "text"]) s.say({ kind: "tool", tool }, ED());
+  s.say([{ kind: "stroke", onAi: false }, { kind: "frame-click" }, { kind: "ai-open" }, { kind: "ai-close", typed: false }], ED());
+  for (let i = 0; i < 25; i++) s.say({ kind: "press" }, ED());
+  s.wait(60_000, ED());
+  assert.deepEqual(s.shown, []); assert.equal(s.b.hasDot(), false);
+});
+test("6. impatient: Animate, cancel, clicks around fast: nothing unless something fails or repeats", () => {
+  const s = visit();
+  s.say([{ kind: "animate", from: "home" }, { kind: "ai-close", typed: true }], ED());
+  for (let i = 0; i < 12; i++) s.say({ kind: "press" }, ED());
+  s.say([{ kind: "place", place: "home" }, { kind: "place", place: "editor" }], ED());
+  s.wait(30_000, ED());
+  assert.deepEqual(s.shown, []);
+});
+test("7. a switched-off button pressed twice: the card says its own reason", () => {
+  const s = visit();
+  s.say({ kind: "pressed-off", key: "export", why: "Draw something first" }, ED());
+  assert.deepEqual(s.shown, [], "once is no struggle");
+  s.say({ kind: "pressed-off", key: "export", why: "Draw something first" }, ED());
+  assert.deepEqual(s.shown, ["off:export"]); assert.match(s.b.showing()!.text, /Draw something first\./);
+});
+test("8. Export on an empty project: the first time the screen says it; the second time the card", () => {
+  const s = visit();
+  s.say({ kind: "export-open", empty: true }, V({ place: "export" })); s.wait(5_000);
+  assert.deepEqual(s.shown, []);
+  s.say({ kind: "place", place: "editor" }, ED()); s.say({ kind: "export-open", empty: true }, V({ place: "export" }));
+  assert.deepEqual(s.shown, ["export-empty"]);
+  assert.equal(s.b.showing()!.steps!.length, 3); assert.equal(s.b.showing()!.actions![0].do, "open-ai");
+});
+test("9. a phone: 3 taps on the canvas with no drawing tool: 'Your tools are in Tools'", () => {
+  const s = visit(); const v = ED({ phone: true });
+  s.say([{ kind: "canvas-tap-no-tool" }, { kind: "canvas-tap-no-tool" }], v); assert.deepEqual(s.shown, []);
+  s.say({ kind: "canvas-tap-no-tool" }, v); assert.deepEqual(s.shown, ["phone-tools"]);
+});
+test("10. Fill, Undo three times: the Fill card (two tries is trying colours, not stuck)", () => {
+  const s = visit();
+  s.say(fills(2), ED()); assert.deepEqual(s.shown, []);
+  s.say(fills(1), ED()); assert.deepEqual(s.shown, ["fill-spills"]);
+});
+test("11. the first plan card with a price: the must-read glow, once ever, saved as seen BEFORE it shows", () => {
+  const s = visit();
+  const c = s.tick(ED({ aiOpen: true, planCard: true }));
+  assert.equal(c?.id, "gate-price"); assert.equal(c?.kind, "must");
+  assert.ok(s.saves.some((x) => x.urgent && x.r.seen.includes("gate-price")), "saved at once");
+  s.close("got-it"); s.wait(5_000, ED({ aiOpen: true, planCard: true }));
+  assert.deepEqual(s.shown, ["gate-price"]);
+  const next = visit(s.record); next.wait(5_000, ED({ aiOpen: true, planCard: true })); assert.deepEqual(next.shown, []);
+});
+test("12. first animation lands, he watches it (even while it loops): the two ways, once ever", () => {
+  const s = visit();
+  s.say({ kind: "landed" }, CLIP()); s.wait(5_000, CLIP({ playing: true }));
+  assert.deepEqual(s.shown, [], "not before he watched");
+  s.say({ kind: "watched" }, CLIP({ playing: true }));
+  assert.deepEqual(s.shown, ["two-ways"]);
+  assert.deepEqual(s.b.showing()!.actions!.map((a) => a.label), ["Ask the AI", "Try Multi-Frame"]);
+  assert.equal(s.b.showing()!.title, "Nice, you made your animation!");
+});
+test("13. he closes the two ways with X: never again by itself; Help me can still say it", () => {
+  const s = visit();
+  s.say([{ kind: "landed" }, { kind: "watched" }], CLIP()); s.close("x");
+  s.say([{ kind: "landed" }, { kind: "watched" }], CLIP()); s.wait(30_000, CLIP());
+  assert.deepEqual(s.shown, ["two-ways"]);
+  const again = visit(readRecord(JSON.parse(JSON.stringify(s.record)))!);
+  again.say([{ kind: "landed" }, { kind: "watched" }], CLIP()); again.wait(30_000, CLIP());
+  assert.deepEqual(again.shown, []);
+  again.say({ kind: "played", frames: 145 }, CLIP());
+  assert.match(again.b.answer(CLIP()).text, /Multi-Frame/);
+});
+test("14. out of credits, presses Animate: one card with the real number", () => {
+  const s = visit(); s.say({ kind: "credits-short", need: 39.2 }, ED({ aiOpen: true }));
+  assert.deepEqual(s.shown, ["credits-short"]); assert.match(s.b.showing()!.text, /You need 40 more credits/);
+});
+test("15. out of credits again after closing: no card, the dot", () => {
+  const s = visit(); s.say({ kind: "credits-short", need: 40 }, ED({ aiOpen: true })); s.close("x");
+  s.step(RULES.betweenCards); s.say({ kind: "credits-short", need: 40 }, ED({ aiOpen: true }));
+  assert.deepEqual(s.shown, ["credits-short"]); assert.equal(s.b.hasDot(), true);
+});
+test("16. asks the AI to change a colour, it can't: the Multi-Frame card with Show me", () => {
+  const s = visit(); s.say({ kind: "ai-cant", fromFrame: 1, toFrame: 40 }, CLIP({ aiOpen: true }));
+  assert.deepEqual(s.shown, ["ai-cant"]);
+  assert.deepEqual(s.b.showing()!.actions![0], { label: "Show me", do: "show-mf", detail: { fromFrame: 1, toFrame: 40 } });
+});
+test("17. says the same thing to the AI again: no second card, a dot, and Help me gives the Multi-Frame steps", () => {
+  const s = visit(); s.say({ kind: "ai-cant" }, CLIP({ aiOpen: true })); s.close("x");
+  s.say([{ kind: "ai-sent", text: "make his shirt red" }, { kind: "ai-sent", text: "red shirt please" }], CLIP({ aiOpen: true }));
+  assert.deepEqual(s.shown, ["ai-cant"]); assert.equal(s.b.hasDot(), true);
+  const a = s.b.answer(CLIP()); assert.match(a.steps!.join(" "), /Multi-Frame/); assert.equal(a.showMe, "mf-toggle");
+});
+test("18. turns on Multi-Frame and looks at the panel for a minute: nothing (the panel shows its own steps)", () => {
+  const s = visit(); s.say({ kind: "mf-on" }, CLIP({ multiFrame: true })); s.wait(60_000, CLIP({ multiFrame: true }));
+  assert.deepEqual(s.shown, []);
+});
+test("19. Multi-Frame can't tell which thing he means, twice: the 3 Multi-Frame steps (the blue button only appears after a change)", () => {
+  const s = visit(); const v = CLIP({ multiFrame: true });
+  s.say({ kind: "mf-cant" }, v); assert.deepEqual(s.shown, [], "the panel says it the first time");
+  s.say({ kind: "mf-cant" }, v); assert.deepEqual(s.shown, ["mf-cant"]); assert.equal(s.b.showing()!.steps!.length, 3);
+});
+test("20. Multi-Frame result wrong: put on, Undo, again, Undo: one card about a wrong result", () => {
+  const s = visit(); const v = CLIP({ multiFrame: true });
+  s.say([{ kind: "mf-done" }, { kind: "undo" }], v); assert.deepEqual(s.shown, []);
+  s.say([{ kind: "mf-done" }, { kind: "undo" }], v); assert.deepEqual(s.shown, ["mf-wrong"]);
+});
+test("20b. (found in Chrome) each Multi-Frame try starts with a rub-out that stays: still one card on the second Undo", () => {
+  const s = visit(); const v = CLIP({ multiFrame: true });
+  for (let round = 0; round < 2; round++) {
+    s.say([{ kind: "stroke", onAi: false }, { kind: "drawn", frame: 10 + round, onAi: true, multiFrame: "on" }], v);
+    s.wait(25_000, v);   // (finding the thing, then he presses the blue button)
+    s.say([{ kind: "mf-change-waiting" }, { kind: "mf-go" }, { kind: "mf-done" }, { kind: "undo" }], v);
   }
-  for (const id of TIP_IDS) assert.ok(id in WORDS, `${id} has words`);
+  assert.deepEqual(s.shown, ["mf-wrong"]);
 });
-
-test("who is new: no record and no projects = full; an older account = only stuck help; a chosen Off stays off", () => {
-  assert.equal(startRecord({ projects: 0, now: 1 }).level, "full");
-  const older = startRecord({ projects: 3, now: 1 });
-  assert.equal(older.level, "less"); assert.deepEqual(older.learned, ["all-basics"]);
-  assert.equal(startRecord({ projects: 0, oldLevel: "off", now: 1 }).level, "off");
-  assert.equal(readRecord({ schema: "guidance/v1" }), null);
-  assert.equal(readRecord(startRecord({ projects: 0, now: 5 }))?.startedAt, 5);
+test("21. Multi-Frame box in the wrong place: Help me says to drag the blue box onto the thing", () => {
+  const a = visit().b.answer(CLIP({ multiFrame: true, mfWaiting: true }));
+  assert.match(a.steps![0], /blue box/); assert.equal(a.showMe, "mf-go");
 });
-
-test("it fades: after 10 animations or 30 days only stuck help; Teach me again brings it all back", () => {
-  const r = startRecord({ projects: 0, now: 0 });
-  assert.equal(faded(r, 1000), false);
-  assert.equal(faded({ ...r, made: 10 }, 1000), true);
-  assert.equal(faded(r, 31 * 24 * 3600_000), true);
-  const again = teachAgain({ ...r, made: 12, learned: ["play"], level: "less" }, 99);
-  assert.equal(again.level, "full"); assert.deepEqual(again.learned, []); assert.equal(faded(again, 100), false);
+test("22. fixes the same thing by hand on 6 frames of the AI's animation: Multi-Frame does every frame at once", () => {
+  const s = visit();
+  for (let f = 1; f <= 5; f++) s.say({ kind: "drawn", frame: f, onAi: true, multiFrame: "off" }, CLIP());
+  assert.deepEqual(s.shown, []);
+  s.say({ kind: "drawn", frame: 6, onAi: true, multiFrame: "off" }, CLIP());
+  assert.deepEqual(s.shown, ["mf-suggest"]); assert.equal(s.b.showing()!.actions![0].do, "mf-on");
 });
-
-test("Story A: animate right away - quiet on Home, must-read on the first plan card, gone on Animate", () => {
-  const s = setup();
-  assert.equal(s.pick(), null, "Home: quiet at first");
-  s.go(2000); s.say({ kind: "press" }, { kind: "animate", from: "home" });   // typed in Home's box, pressed Animate
-  s.at({ place: "editor", aiOpen: true }); s.say({ kind: "ai-open" });
-  s.go(500); assert.equal(s.pick(), null, "the first 3 s on a new screen: let him look");
-  s.at({ writing: true }); s.go(4000); assert.equal(s.pick(), null, "never while he writes");
-  s.at({ writing: false, aiTalking: true }); s.go(3000); assert.equal(s.pick(), null, "the AI is talking: its words are the tip");
-  s.at({ aiTalking: false, planCard: true }); s.go(1000);
-  assert.equal(s.pick(), "gate-price", "Must-read #1 on the first plan card");
-  assert.equal(s.brain.pick({ ...viewOf(s), planCard: true })?.kind, "must");
-  s.say({ kind: "press" }, { kind: "animate", from: "plan" });
-  s.at({ planCard: false, aiOpen: false, aiMaking: true }); s.say({ kind: "ai-close", typed: true });
-  s.go(1000); assert.equal(s.pick(), "ai-making", "closed the window while it makes: told once");
-  s.at({ aiMaking: false, hasAnimation: true }); s.say({ kind: "landed" }, { kind: "card-up", id: "its-yours" });
-  s.go(30_000); assert.equal(s.pick(), null, "the It's yours card is up: no second card");
-  s.say({ kind: "card-down", id: "its-yours" }, { kind: "played" }, { kind: "watched" });
-  s.go(1000); assert.equal(s.pick(), "two-ways", "Must-read #2 after the card is gone and he watched");
-  s.say({ kind: "press" }, { kind: "mf-on" });
-  s.at({ multiFrame: true }); s.go(1000);
-  assert.equal(s.pick(), "mf-step1", "Must-read #3: Multi-Frame's first time");
-  s.say({ kind: "fill", onAi: true }, { kind: "mf-change-waiting" }); s.at({ mfWaiting: true }); s.go(500);
-  assert.equal(s.pick(), "mf-step2", "the blue button, at once (not 20-45 s later)");
-  s.say({ kind: "mf-go" }); s.at({ mfWaiting: false }); s.go(400);
-  s.say({ kind: "mf-done" }); s.go(400);
-  assert.equal(s.pick(), "mf-check");
-  s.say({ kind: "frame-click" }); s.go(400);
-  assert.notEqual(s.pick(), "mf-check", "slid through the frames: the tip is gone (the snap)");
-  assert.ok(s.brain.learned("two-ways") && s.brain.learned("mf-step1") && s.brain.learned("mf-check"));
+test("23. wants to change the motion, tries a few tools: no sign fires; a typed question carries the screen", () => {
+  const s = visit();
+  s.say([{ kind: "tool", tool: "pencil" }, { kind: "tool", tool: "select" }, { kind: "tool", tool: "eraser" }, { kind: "stroke", onAi: true }, { kind: "undo" }], CLIP());
+  s.wait(20_000, CLIP()); assert.deepEqual(s.shown, []);
+  const note = s.b.stateNote(CLIP());
+  assert.match(note, /editor \(an animation the AI made, 145 frames/); assert.doesNotMatch(note, /jump/);
+  const msg = helpMessage("how do I make him jump higher", note);
+  assert.match(msg, /jump higher/); assert.match(msg, /at most 3 short numbered steps/);
 });
-
-const viewOf = (s: ReturnType<typeof setup>): View => ({ place: "editor", phone: false, hasAnimation: false, aiOpen: true, aiMaking: false, aiTalking: false, planCard: true, playing: false, busy: false, writing: false, multiFrame: false, mfWaiting: false, emailConfirmNeeded: false, projects: 0, visible: () => true });
-
-test("Story A, later: the second plan card has no must-read (learned)", () => {
-  const s = setup();
-  s.at({ place: "editor", aiOpen: true, planCard: true }); s.go(4000);
-  assert.equal(s.pick(), "gate-price");
-  s.say({ kind: "animate", from: "plan" }); s.go(1000); assert.equal(s.pick(), null);
-  s.go(60_000); assert.notEqual(s.pick(), "gate-price");
+test("24. opens and closes Layers 3 times without choosing: a dot, no card; Help me says where things are", () => {
+  const s = visit();
+  for (let i = 0; i < 3; i++) s.say({ kind: "menu-closed", key: "Layers", chose: false }, CLIP());
+  assert.deepEqual(s.shown, []); assert.equal(s.b.hasDot(), true);
+  assert.equal(s.b.answer(CLIP()).title, "Where things are");
+  s.say({ kind: "help-opened" }, CLIP()); assert.equal(s.b.hasDot(), false, "opening Help me clears the dot");
 });
-
-test("Story B: look around first - credits on the Dashboard, plans on Plans, Home after 6 s of looking, tools after closing the AI empty", () => {
-  const s = setup();
-  s.at({ place: "dashboard" }); s.go(1000); assert.equal(s.pick(), null);
-  s.go(3000); assert.equal(s.pick(), "credits-first");
-  s.at({ place: "plans" }); s.go(3500);
-  assert.equal(s.pick(), null, "45 s between two Next tips");
-  s.go(45_000); assert.equal(s.pick(), "plans-first");
-  s.at({ place: "home" });
-  s.say({ kind: "press" });
-  assert.equal(s.wait(8_000), null, "45 s between two Next tips");
-  assert.equal(s.wait(40_000), "home-animate", "6 s of looking around with no press");
-  s.say({ kind: "closed", id: "home-animate", how: "x" });
-  s.go(30_000); s.say({ kind: "press" });
-  s.at({ place: "editor", aiOpen: true }); s.say({ kind: "ai-open" });
-  s.go(2000); s.say({ kind: "ai-close", typed: false }); s.at({ aiOpen: false });
-  assert.equal(s.wait(8000), null, "8 s first");
-  assert.equal(s.wait(46_000), "tools", "closed the AI window without typing = wants to draw");
-  s.say({ kind: "stroke", onAi: false }); s.go(500); assert.notEqual(s.pick(), "tools");
-  assert.equal(s.wait(50_000), "new-frame");
-  s.say({ kind: "frame-add" }); s.go(500); assert.equal(s.pick(), null);
+test("25. Home → editor → Home → editor → Export → editor: only the dot (wandering is never a card)", () => {
+  const s = visit();
+  for (const p of ["home", "editor", "home", "editor", "export", "editor"] as const) s.say({ kind: "place", place: p }, p === "editor" ? ED() : V({ place: p }));
+  s.wait(10_000, ED()); assert.deepEqual(s.shown, []); assert.equal(s.b.hasDot(), true);
+  assert.equal(s.b.answer(ED()).title, "Where things are");
 });
-
-test("closing: X hides it for this visit; two closes = never again", () => {
-  const s = setup();
-  s.at({ place: "dashboard" }); s.go(4000);
-  assert.equal(s.pick(), "credits-first");
-  s.say({ kind: "closed", id: "credits-first", how: "x" });
-  s.go(100_000); assert.equal(s.pick(), null);
-  assert.equal(s.brain.record.closes["credits-first"], 1);
-  s.say({ kind: "closed", id: "credits-first", how: "x" });
-  assert.equal(s.brain.record.closes["credits-first"], 1, "closing a tip that is not up changes nothing");
+test("26. drawing on a layer twice with nothing failing: nothing (this app has no locked layers, so there is no lock card)", () => {
+  const s = visit(); s.say([{ kind: "stroke", onAi: false }, { kind: "stroke", onAi: false }], ED()); s.wait(15_000, ED());
+  assert.deepEqual(s.shown, []);
 });
-
-test("Story C: stuck in the editor - pointing at 6 tools, nothing pressed, 20 s -> stuck help by what he touched last", () => {
-  const s = setup();
-  s.at({ place: "editor", hasAnimation: true }); s.say({ kind: "tool", tool: "fill" }, { kind: "press" });
-  let lostAt = 0;
-  for (let i = 1; i <= 25 && !lostAt; i += 1) {
-    s.go(1000); s.say({ kind: "hover", key: `b${i % 6}` });
-    const got = s.pick();
-    if (got === "lost-draw") lostAt = i; else if (got) { assert.equal(got, "play"); s.say({ kind: "closed", id: got, how: "x" }); }
+test("27. X on two cards within 10 minutes: silent for the rest of the visit (a dot at most)", () => {
+  const s = visit();
+  s.say({ kind: "credits-short", need: 5 }, ED({ aiOpen: true })); s.close("x");
+  s.step(RULES.betweenCards); s.say(fills(3), ED()); s.close("x");
+  s.step(RULES.betweenCards); s.say({ kind: "ai-cant" }, CLIP({ aiOpen: true })); assert.equal(s.b.hasDot(), true);
+  s.step(RULES.betweenCards); s.say({ kind: "landed" }, CLIP()); s.say({ kind: "watched" }, CLIP());
+  assert.deepEqual(s.shown, ["credits-short", "fill-spills"], "no help card and no must-read for the rest of the visit");
+});
+test("28. closes every card on three visits, never a card's button: cards stop for the account; Help me stays", () => {
+  let rec = startRecord({ projects: 0, now: 0 });
+  for (const n of [{ kind: "credits-short", need: 5 }, { kind: "ai-cant" }, { kind: "fill-leaked" }] as Note[]) {
+    const s = visit(rec); s.say(n.kind === "fill-leaked" ? [n, n] : n, CLIP({ aiOpen: n.kind !== "fill-leaked" })); s.close("x"); rec = s.record;
   }
-  assert.ok(lostAt >= 19 && lostAt <= 21, `lost after ${lostAt} s`);
+  assert.equal(rec.cards, "off"); assert.equal(rec.streak, 3);
+  const s = visit(rec); s.say({ kind: "export-open", empty: true }); s.say({ kind: "export-open", empty: true }, V({ place: "export" }));
+  assert.deepEqual(s.shown, []); assert.equal(s.b.hasDot(), false);
+  assert.equal(s.b.answer(V({ place: "export" })).title, "Export");
+  // a card's own button breaks the streak
+  const t = visit(startRecord({ projects: 0, now: 0 })); t.say({ kind: "ai-cant" }, CLIP()); t.close("x"); t.step(RULES.betweenCards); t.say(fills(3), ED()); t.close("action");
+  assert.equal(t.record.streak, 0);
+});
+test("29. a phone: watches his clip for 2 minutes, no tap: nothing", () => {
+  const s = visit(startRecord({ projects: 3, now: 0 })); s.wait(120_000, CLIP({ phone: true, playing: true })); assert.deepEqual(s.shown, []);
+});
+test("30. a phone needs a card: the same card (HelpCard shows it as a strip above the bottom bar)", () => {
+  const s = visit(); s.say(fills(3), ED({ phone: true })); assert.deepEqual(s.shown, ["fill-spills"]);
+  assert.match(visit().b.answer(ED({ phone: true })).showMe!, /tools-tab/);
+});
+test("31. while he writes or dictates: never; a card waits at most 30 s, then only the dot", () => {
+  const s = visit(); const writing = ED({ aiOpen: true, writing: true });
+  s.say({ kind: "credits-short", need: 5 }, writing); s.wait(29_000, writing); assert.deepEqual(s.shown, []);
+  s.wait(3_000, writing); s.wait(5_000, ED()); assert.deepEqual(s.shown, []); assert.equal(s.b.hasDot(), true);
+  const t = visit(); t.say({ kind: "credits-short", need: 5 }, writing); t.wait(10_000, writing); t.wait(1_000, ED());
+  assert.deepEqual(t.shown, ["credits-short"], "comes when he is free");
+});
+test("32. a year-long user on a new device: no must-reads (they are on the account); hard signs still help", () => {
+  const s = visit(startRecord({ projects: 12, now: 0 }));
+  s.say([{ kind: "landed" }, { kind: "watched" }], CLIP()); s.wait(30_000, CLIP({ aiOpen: true, planCard: true }));
+  assert.deepEqual(s.shown, []);
+  s.say([{ kind: "export-open", empty: true }, { kind: "export-open", empty: true }], V({ place: "export" }));
+  assert.deepEqual(s.shown, ["export-empty"]);
+});
+test("33. reloads right after closing a card: it stays closed (saved at once, the browser's copy merged in)", () => {
+  const s = visit(); s.say(fills(3), ED()); s.close("x");
+  const urgent = s.saves.at(-1)!; assert.equal(urgent.urgent, true); assert.ok(urgent.r.closed.includes("fill-spills"));
+  // the account still has the old record (the save didn't land yet), the browser's copy has the close: merged
+  const merged = mergeRecords(startRecord({ projects: 0, now: 0 }), readRecord(JSON.parse(JSON.stringify(urgent.r)))!);
+  const after = visit(merged); after.say(fills(9), ED()); after.wait(5_000, ED());
+  assert.deepEqual(after.shown, []); assert.equal(after.b.hasDot(), true);
+});
+test("34. Arthur confused on purpose: wandering = only the dot; the first thing that can't work = the exact card", () => {
+  const s = visit();
+  for (const p of ["home", "editor", "settings", "editor", "home", "editor"] as const) s.say({ kind: "place", place: p }, p === "editor" ? ED() : V({ place: p }));
+  for (let i = 0; i < 10; i++) s.say({ kind: "press" }, ED());
+  assert.deepEqual(s.shown, []);
+  s.say([{ kind: "pressed-off", key: "go", why: "Change one thing on the frame first" }, { kind: "pressed-off", key: "go", why: "Change one thing on the frame first" }], ED());
+  assert.deepEqual(s.shown, ["off:go"]);
+});
+test("35. idle 25 s right after 'That didn't work': the card; any action in between: nothing", () => {
+  const s = visit(); s.say({ kind: "ai-failed" }, ED({ aiOpen: true })); s.wait(20_000); assert.deepEqual(s.shown, []);
+  s.wait(6_000); assert.deepEqual(s.shown, ["ai-failed"]); assert.match(s.b.showing()!.text, /No credits were used/);
+  const t = visit(); t.say({ kind: "ai-failed" }, ED({ aiOpen: true })); t.wait(10_000); t.say({ kind: "press" }); t.wait(30_000);
+  assert.deepEqual(t.shown, []);
+});
+test("36. Help me in Settings: what this page is, and the way to animate", () => {
+  const a = visit().b.answer(V({ place: "settings" })); assert.match(a.text, /account/); assert.match(a.steps!.join(" "), /go Home/);
+});
+test("37. a question the app can't answer: the assistant is told never to invent a button and to offer Talk to a person", () => {
+  const msg = helpMessage("can I export to 4K 120fps?", visit().b.stateNote(V({ place: "export" })));
+  assert.match(msg, /never invent a button/); assert.match(msg, /Talk to a person/); assert.match(msg, /export screen/);
+});
+test("38. help cards off in Settings: no cards, no dot; Help me still answers", () => {
+  const s = visit({ ...startRecord({ projects: 0, now: 0 }), cards: "off" });
+  s.say({ kind: "credits-short", need: 5 }, ED({ aiOpen: true })); s.say(fills(3), ED()); s.say([{ kind: "landed" }, { kind: "watched" }], CLIP());
+  s.wait(30_000, CLIP({ planCard: true, aiOpen: true }));
+  assert.deepEqual(s.shown, []); assert.equal(s.b.hasDot(), false);
+  assert.equal(s.b.answer(V()).showMe, "home-box");
 });
 
-test("Story C: Fill spilling (stuckSigns) arrives as a stuck note and shows at once", () => {
-  const s = setup();
-  s.at({ place: "editor", hasAnimation: true }); s.go(4000);
-  s.say({ kind: "played" }); s.go(1000); s.pick();
-  s.say({ kind: "stuck", id: "stuck-fill-spills", text: "Fill spilling out? Close the gap with the Pencil first, then fill." });
-  s.go(500); assert.equal(s.pick(), "stuck-fill-spills");
+// ---- the hard rules ----
+test("a card left alone goes after 20 s; it may come once more, then it counts as closed", () => {
+  const s = visit(); s.say(fills(3), ED()); s.wait(RULES.leaveAfter + 1_000, ED());
+  assert.equal(s.b.showing(), null); assert.equal(s.record.left["fill-spills"], 1);
+  s.step(RULES.betweenCards); s.say(fills(3), ED()); s.wait(RULES.leaveAfter + 1_000, ED());
+  assert.ok(s.record.closed.includes("fill-spills"));
+  s.step(RULES.betweenCards); s.say(fills(3), ED());
+  assert.deepEqual(s.shown, ["fill-spills", "fill-spills"]);
 });
-
-test("Story D: the AI can't change a look -> Multi-Frame, with Show me", () => {
-  const s = setup();
-  s.at({ place: "editor", hasAnimation: true, aiOpen: true }); s.go(4000);
-  s.say({ kind: "ai-sent", text: "make his shirt blue" }, { kind: "ai-cant", fromFrame: 3, toFrame: 9 });
-  s.go(500);
-  const tip = s.brain.pick({ ...viewOf(s), planCard: false, hasAnimation: true });
-  assert.equal(tip?.id, "ai-cant"); assert.equal(tip?.actions?.[0].do, "show-mf");
-  assert.deepEqual(tip?.actions?.[0].detail, { fromFrame: 3, toFrame: 9 });
+test("at most one help card in 3 minutes (the other trouble gets the dot)", () => {
+  const s = visit(); s.say(fills(3), ED()); s.close("action");
+  s.say({ kind: "credits-short", need: 5 }, ED({ aiOpen: true }));
+  assert.deepEqual(s.shown, ["fill-spills"]); assert.equal(s.b.hasDot(), true);
 });
-
-test("Story E: not enough credits -> at once, with the number", () => {
-  const s = setup();
-  s.at({ place: "editor", aiOpen: true }); s.go(4000);
-  s.say({ kind: "credits-short", need: 36 }); s.go(100);
-  const tip = s.brain.pick({ ...viewOf(s), planCard: false });
-  assert.equal(tip?.id, "credits-short"); assert.match(tip?.text ?? "", /You need 36 more credits/);
+test("the snap: a card goes the moment he does its step 1", () => {
+  const s = visit(); s.say(fills(3), ED()); assert.ok(s.b.showing());
+  s.say({ kind: "tool", tool: "pencil" }, ED()); assert.equal(s.b.showing(), null);
 });
-
-test("Story F: phone - tools tab after 3 taps with no tool; no new-frame (F7) tip on a phone", () => {
-  const s = setup();
-  s.at({ place: "editor", phone: true }); s.go(4000);
-  s.say({ kind: "canvas-tap-no-tool" }, { kind: "canvas-tap-no-tool" }); s.go(500); assert.equal(s.pick(), null);
-  s.say({ kind: "canvas-tap-no-tool" }); s.go(500); assert.equal(s.pick(), "phone-tools");
-  s.say({ kind: "tool", tool: "brush" }); s.go(500); assert.equal(s.pick(), null);
-  s.say({ kind: "stroke", onAi: false }); assert.notEqual(s.wait(60_000), "new-frame");
+test("any success wipes the counts: two fill tries, a line that stays, one more fill try = no card", () => {
+  const s = visit(); s.say(fills(2), ED());
+  s.say({ kind: "stroke", onAi: false }, ED()); s.wait(11_000, ED());
+  s.say(fills(1), ED()); assert.deepEqual(s.shown, []);
 });
-
-test("Story G: email not confirmed - the code box, once he tries the AI", () => {
-  const s = setup();
-  s.at({ place: "home", emailConfirmNeeded: true }); s.go(4000); s.say({ kind: "press" });
-  s.say({ kind: "confirm-email" }); s.go(500);
-  assert.equal(s.pick(), "confirm-email");
-  s.at({ emailConfirmNeeded: false }); s.go(500); assert.notEqual(s.pick(), "confirm-email");
+test("a card never comes over another card (It's yours, the trial card) or while a menu is open", () => {
+  const s = visit(); s.say({ kind: "card-up", id: "its-yours" }, ED()); s.say(fills(3), ED()); s.wait(5_000, ED());
+  assert.deepEqual(s.shown, []); s.say({ kind: "card-down", id: "its-yours" }, ED()); assert.deepEqual(s.shown, ["fill-spills"]);
+  const t = visit(); t.say(fills(3), ED({ busy: true })); t.wait(5_000, ED({ busy: true })); assert.deepEqual(t.shown, []);
 });
-
-test("Story H: never two at once, nothing while a clip plays, a menu is open or a card is up", () => {
-  const s = setup();
-  s.at({ place: "editor", hasAnimation: true }); s.go(15_000);
-  s.at({ playing: true }); assert.equal(s.pick(), null);
-  s.at({ playing: false, busy: true }); assert.equal(s.pick(), null);
-  s.at({ busy: false }); s.say({ kind: "card-up", id: "trial" }); assert.equal(s.pick(), null);
-  s.say({ kind: "card-down", id: "trial" }); assert.equal(s.pick(), "play");
-  s.say({ kind: "stuck", id: "x", text: "Looks like it." }); s.go(500);
-  assert.equal(s.pick(), "x", "a stuck moment replaces a Next tip (one card at a time)");
+test("the Dec 4 record (teach/v1) is read once: Off stays off, older accounts have seen the must-reads", () => {
+  assert.equal(readRecord({ schema: "teach/v1", startedAt: 5, level: "off", learned: [], made: 0, closes: {} })!.cards, "off");
+  assert.deepEqual(readRecord({ schema: "teach/v1", startedAt: 5, level: "less", learned: ["all-basics"], made: 3, closes: {} })!.seen, [...MUST_READS]);
+  assert.deepEqual(readRecord({ schema: "teach/v1", startedAt: 5, level: "full", learned: ["two-ways"], made: 1, closes: {} })!.seen, ["two-ways"]);
+  assert.equal(readRecord({ schema: "nope" }), null);
+  const back = showAgain({ ...startRecord({ projects: 4, now: 0 }), closed: ["fill-gap"], cards: "off", streak: 3 }, 9);
+  assert.deepEqual([back.seen, back.closed, back.cards, back.streak], [[], [], "on", 0]);
 });
-
-test("What do I do now?: the next step at once, even one already learned; gone when done", () => {
-  const s = setup();
-  s.at({ place: "editor", hasAnimation: true }); s.go(3000);
-  s.say({ kind: "played" }); s.say({ kind: "asked" });
-  assert.equal(s.pick(), "two-ways", "played, never changed: the two ways");
-  s.say({ kind: "mf-on" }); s.at({ multiFrame: true }); s.go(300);
-  assert.equal(s.pick(), "mf-step1", "the snap took the answer away; Multi-Frame's must-read is next");
-  const home = setup(2);
-  home.at({ place: "home" }); home.say({ kind: "asked" });
-  assert.equal(home.pick(), "home-open", "an older account may ask too (it has projects: open one)");
-  home.go(2000); home.say({ kind: "press" }, { kind: "project-open" }); home.go(300);
-  assert.equal(home.pick(), null);
+test("every card's words: a title, a short sentence, at most 3 steps, real buttons only", () => {
+  for (const id of HELP_IDS) {
+    const c = helpCard(id, { why: "Draw something first", need: 4 })!;
+    assert.ok(c, id); assert.ok(c.title.length > 3 && c.title.split(" ").length <= 7, id);
+    assert.ok(c.text.split(/\s+/).length <= 18, `${id}: ${c.text}`); assert.ok((c.steps?.length ?? 0) <= 3, id);
+    assert.ok((c.actions?.length ?? 0) <= 1, `${id}: one button that does step 1`);
+  }
+  for (const id of MUST_READS) assert.ok(MUST[id].text.split(/\s+/).length <= 25, id);
 });
-
-test("an older account (it has projects): no Next tips, but stuck help still comes", () => {
-  const s = setup(4);
-  s.at({ place: "dashboard" }); s.go(10_000); assert.equal(s.pick(), null);
-  s.at({ place: "editor", hasAnimation: true }); s.go(20_000); assert.equal(s.pick(), null);
-  s.say({ kind: "stuck", id: "stuck-fill-gap", text: "Fill doing nothing?" }); s.go(100);
-  assert.equal(s.pick(), "stuck-fill-gap");
-});
-
-test("learned by doing: he played before any tip, so the Play tip never shows; it is saved on the record", () => {
-  const s = setup();
-  s.at({ place: "editor", hasAnimation: true }); s.say({ kind: "played" });
-  s.go(30_000); assert.notEqual(s.pick(), "play");
-  assert.ok((s.saved.at(-1) as { learned: string[] }).learned.includes("play"));
-});
-
-test("Off: no tips and no stuck help, but \"What do I do now?\" is still answered", () => {
-  const s = setup();
-  s.brain.record = { ...s.brain.record, level: "off" };
-  s.at({ place: "dashboard" }); s.go(10_000); assert.equal(s.pick(), null);
-  s.say({ kind: "stuck", id: "x", text: "Looks like it." }); s.go(100); assert.equal(s.pick(), null);
-  s.say({ kind: "asked" }); assert.equal(s.pick(), "credits-first");
-});
-
-test("after pressing a tip's own button, the next must-read comes at once (no 20-s wait)", () => {
-  const s = setup();
-  s.at({ place: "editor", hasAnimation: true }); s.go(3000);
-  s.say({ kind: "played" }, { kind: "asked" });
-  assert.equal(s.pick(), "two-ways");
-  s.say({ kind: "closed", id: "two-ways", how: "action" }, { kind: "mf-on" });
-  s.at({ multiFrame: true }); s.go(500);
-  assert.equal(s.pick(), "mf-step1");
-});
-
-test("(Dec 4, PM's test) no tip while a clip plays, even a looping one; the two ways still come once he has watched it", () => {
-  const s = setup();
-  s.at({ place: "editor", hasAnimation: true }); s.go(3000);
-  s.say({ kind: "landed" }, { kind: "card-up", id: "its-yours" }); s.go(2000);
-  s.say({ kind: "card-down", id: "its-yours" });   // closed "It's yours" quickly
-  s.say({ kind: "press" }, { kind: "played" }); s.at({ playing: true });
-  for (let i = 0; i < 9; i += 1) { s.go(1000); assert.equal(s.pick(), null, `${i + 1} s into the first play: quiet`); }
-  s.say({ kind: "watched" }); s.go(500);
-  assert.equal(s.pick(), "two-ways", "watched once (it loops on): the two ways, once");
-  s.say({ kind: "closed", id: "two-ways", how: "got-it" });
-  for (let i = 0; i < 60; i += 1) { s.go(1000); const got = s.pick(); assert.equal(got, null, `looping, ${i} s: ${got}`); }
-  s.at({ playing: false }); s.go(30_000); assert.equal(s.pick(), "timeline", "after he stops it, the next tip may come");
-});
-
-test("asking the AI again after the first clip does not skip the two ways; reopening that project later still gets them", () => {
-  const s = setup();
-  s.at({ place: "editor", hasAnimation: true, aiOpen: true }); s.go(3000);
-  s.say({ kind: "landed" }, { kind: "ai-sent", text: "make him jump higher" });
-  assert.equal(s.brain.learned("two-ways"), false);
-  const later = new Brain({ ...s.brain.record }, () => s.now());
-  later.pick({ ...viewOf(s), aiOpen: false, planCard: false, hasAnimation: true });
-  s.go(4000); later.note({ kind: "watched" });
-  assert.equal(later.pick({ ...viewOf(s), aiOpen: false, planCard: false, hasAnimation: true })?.id, "two-ways");
+test("Help me's free questions: 20 a day, a failed one is given back, a new day starts again", () => {
+  let day = "2026-12-04"; const c = new DailyCount(HELP_ASK.perDay, () => day);
+  for (let i = 0; i < 20; i++) assert.equal(c.take("a"), true);
+  assert.equal(c.take("a"), false); assert.equal(c.left("a"), 0); assert.equal(c.left("b"), 20);
+  c.giveBack("a"); assert.equal(c.left("a"), 1);
+  day = "2026-12-05"; assert.equal(c.left("a"), 20); assert.equal(c.take("a"), true);
 });

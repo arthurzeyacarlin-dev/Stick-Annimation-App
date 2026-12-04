@@ -35,3 +35,17 @@ test("(Dec 4) after it went: a speck still in its colour is closed; the figure's
   assert.equal(pic.data[4 * (55 * 200 + 80)], 255, "the speck is closed");
   assert.equal(pic.data[4 * (55 * 200 + 104)], 0, "the line is still there");
 });
+
+import { snapToLines } from "./pieceTrack.ts";
+test("(Dec 4, Arthur's robot neck) a coarse mask that spills past the thing's black outline is snapped back to the line", () => {
+  // a grey box 40..100 x 30..80 with a black outline (2 px), and a grey neck above it 60..80 x 10..30; the mask spills 3 px into the neck
+  const pic = page((x, y) => false);
+  for (let y = 0; y < 120; y += 1) for (let x = 0; x < 200; x += 1) { const i = 4 * (y * 200 + x);
+    const inBox = x >= 40 && x < 100 && y >= 30 && y < 80, edge = inBox && (x < 42 || x >= 98 || y < 32 || y >= 78), neck = x >= 60 && x < 80 && y >= 10 && y < 30;
+    const v = edge ? 0 : inBox || neck ? 150 : 255; pic.data[i] = pic.data[i + 1] = pic.data[i + 2] = v; }
+  const w = 60, h = 53, mask = new Uint8Array(w * h).fill(1);   // x 40..99, y 27..79: 3 rows of neck inside the mask
+  const f = snapToLines(pic, { x0: 40, y0: 27, w, h, mask, count: w * h });
+  const at = (X: number, Y: number) => f.mask[(Y - 27) * w + (X - 40)];
+  assert.equal(at(70, 28), 0, "the neck above the outline is left out");
+  assert.equal(at(70, 50), 1, "the box inside stays");
+});

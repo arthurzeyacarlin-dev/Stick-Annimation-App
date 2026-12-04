@@ -15,7 +15,7 @@ import { parseAppearanceCookie } from "@/src/lib/account/appearance";
 import { ChunkReloadGuard } from "@/src/components/chrome/ChunkReloadGuard";
 import { PageLoadingMark } from "@/src/components/chrome/PageLoadingMark";
 import { ChoicePills } from "@/src/components/chrome/ChoicePills";
-import { NextTip } from "@/src/components/learn/NextTip";
+import { HelpCard } from "@/src/components/learn/HelpCard";
 import { IconNames } from "@/src/components/chrome/IconNames";
 import { DEVICE_MODE_SCRIPT } from "@/src/components/phone/deviceMode";
 import { PhoneTabBar } from "@/src/components/phone/PhoneTabBar";
@@ -88,11 +88,11 @@ export default async function RootLayout({
             <PageLoadingMark />
             <ChoicePills />
             <IconNames />
-            {/* (Dec 4, Arthur: "a full restart of the teaching... a snap and a flow") the ONE tip card: one short sentence next to the real
-                button, when it's needed, gone the moment he does it (src/lib/learn/brain.ts). No tour, no pop-up. */}
-            {inApp && <NextTip />}
+            {/* (Dec 4 evening, Arthur: "only help when I'm genuinely stuck... I like the old card") the ONE help card: only on a real
+                struggle with a known cause, plus two must-reads (src/lib/learn/brain.ts). Help me (the bubble below) answers any time. */}
+            {inApp && <HelpCard />}
             {inApp && <PhoneTabBar />}
-            {/* SPEC-0027: the help bubble (AI Help first, then "Talk to a person") on every signed-in page. */}
+            {/* SPEC-0027 + Dec 4: Help me (the next step, ask anything, then "Talk to a person") on every signed-in page, the editor too. */}
             {inApp && <HelpBubble />}
             {/* SPEC-0032: the friendly "your trial is ending" card, once per stage (only past the age check, like the bubble). */}
             {inApp && <TrialNudge />}

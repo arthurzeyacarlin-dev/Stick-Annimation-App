@@ -49,6 +49,9 @@ import styles from "./animationExport.module.css";
 import { BackButton } from "@/src/components/ui/BackButton";
 
 type Props = { origin: "home" | "workspace"; onBack: () => void; /** From the editor: open this project straight away. */ preferredProjectId?: string | null };
+/** (Dec 4) no drawing, text or picture on any frame of any layer: an empty project */
+const nothingDrawn = (snapshot: ExportProjectSnapshot) => snapshot.project.document.layers.every((layer) => layer.cells.every((cell) => !cell.content
+  || cell.content.items.every((item) => item.kind === "drawing-raster/v1" && !item.bitmap && !item.strokes?.length && !item.shapes?.length && !item.motionTween)));
 type SnapshotState = { status: "loading" } | { status: "ready"; snapshot: ExportProjectSnapshot; posterFrameIndex: number } | { status: "failed"; message: string };
 
 const errorMessage = (error: unknown) => {
@@ -449,6 +452,8 @@ export function ExportAnimationPlayer({ snapshot, onChange, ownerId, changeLabel
             </> : null}
 
             <div className={styles.summaryLine}>{summary}</div>
+            {/* (Dec 4, the teaching design 3.8: a dead end says so on the screen itself) nothing drawn in this project at all */}
+            {nothingDrawn(snapshot) && <div className={styles.resultNote} data-export-empty="">Nothing to export yet: this project has no drawing. Go back and tell the AI what happens, or draw it.</div>}
 
             {progress ? <div role="status" aria-live="polite" className={styles.progress}>
               <div className={styles.progressTop}><span>{progress.label === "Getting ready" ? "Getting your export ready…" : progress.label}</span>{progress.percent !== null && <strong>{progress.percent}%</strong>}</div>

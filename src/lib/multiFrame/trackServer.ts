@@ -252,6 +252,38 @@ const halfReader = (sharp: SharpLike, file: (i: number) => string, hw: number, h
 export async function readAhead(sharp: SharpLike, file: (i: number) => string, count: number): Promise<void> { const meta = await sharp(file(0)).metadata(); void samPrepare(file, count, Math.floor((meta.width ?? 2) / 2), Math.floor((meta.height ?? 2) / 2));
   // (Dec 4, Arthur: "it's a little laggy and slow") the old motion read-ahead took up to 80 s and fought the AI tracker for the computer: with the AI tracker there it is only made when an old follower really needs it
   if (await samReady()) return; await jumpMapOf(stampOf(file(0)), count, halfReader(sharp, file, Math.floor((meta.width ?? 2) / 2), Math.floor((meta.height ?? 2) / 2))); }
+/** (Dec 4, Arthur: "it's flashy a little") NEIGHBOUR VOTE. Meta cuts each picture's mask on its own coarse grid, so the edge of a
+ *  thing that hardly moves jumps a square back and forth. Where a picture's mask and both neighbours' masks are nearly the same
+ *  (they overlap 85% or more), each half pixel follows the majority of the three. A thing that really moves is left as it is. */
+export function voteFlicker(found: Map<number, HalfMask>, count: number): number {
+  const get = (m: HalfMask, X: number, Y: number) => { const x = X - m.x0, y = Y - m.y0; return x >= 0 && y >= 0 && x < m.w && y < m.h && m.m[y * m.w + x] === 1 ? 1 : 0; };
+  const iou = (a: HalfMask, b: HalfMask) => { let both = 0; for (let y = 0; y < a.h; y += 1) for (let x = 0; x < a.w; x += 1) if (a.m[y * a.w + x] && get(b, a.x0 + x, a.y0 + y)) both += 1; return both / Math.max(1, a.count + b.count - both); };
+  const next = new Map<number, HalfMask>(); let n = 0;
+  for (let i = 1; i < count - 1; i += 1) { const a = found.get(i - 1), m = found.get(i), b = found.get(i + 1); if (!a || !m || !b) continue;
+    if (iou(m, a) < 0.85 || iou(m, b) < 0.85) continue;
+    const x0 = Math.min(a.x0, m.x0, b.x0), y0 = Math.min(a.y0, m.y0, b.y0), x1 = Math.max(a.x0 + a.w, m.x0 + m.w, b.x0 + b.w), y1 = Math.max(a.y0 + a.h, m.y0 + m.h, b.y0 + b.h), w = x1 - x0, h = y1 - y0, mm = new Uint8Array(w * h); let c = 0;
+    for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) if (get(a, x0 + x, y0 + y) + get(m, x0 + x, y0 + y) + get(b, x0 + x, y0 + y) >= 2) { mm[y * w + x] = 1; c += 1; }
+    if (c) { next.set(i, { ...m, x0, y0, w, h, m: mm, count: c }); n += 1; } }
+  for (const [i, m] of next) found.set(i, m);
+  return n;
+}
+
+/** (Dec 4, Arthur's robot: he coloured a knee joint; while the robot transformed, Meta slid onto the CHEST and the chest went red.
+ *  "If I can see it, so should Meta.") THE SELF-CHECK: a thing never jumps to many times its size from one picture to the next. Walking
+ *  out from his picture both ways, a picture whose mask is more than 2.5x bigger or smaller than the last trusted one is "not sure"
+ *  (grey, left alone) - and the next pictures are compared with that last trusted one, so when Meta comes back to the real thing it is
+ *  trusted again. -> the pictures to drop */
+export function jumpyFrames(found: Map<number, { count: number }>, own: number, count: number, J = 2.5): Set<number> {
+  const out = new Set<number>(), o = found.get(own); if (!o) return out;
+  // (his own picture holds what HE marked - often only a part; the thing's real size is taken from the pictures right next to it)
+  const near: number[] = []; for (let k = 1; k <= 5; k += 1) for (const i of [own - k, own + k]) { const m = found.get(i); if (m) near.push(m.count); }
+  near.sort((a, b) => a - b); const start = near.length ? near[near.length >> 1] : o.count;
+  for (const dir of [-1, 1]) { let ref = start;
+    for (let i = own + dir; i >= 0 && i < count; i += dir) { const m = found.get(i); if (!m) continue;
+      if (m.count > J * ref || m.count * J < ref) { out.add(i); continue; } ref = m.count; } }
+  return out;
+}
+
 /** (Dec 4, an unseen clip: boxes drawn as black outlines on white - Meta gives the outlines, his rub took the white faces too, so only 41%
  *  of what he rubbed was "inside" Meta's answer and it was thrown away) the mask with every hole in it filled: a pixel the outside of the
  *  mask's box cannot reach without crossing the mask is the thing's own inside. Holes much bigger than the thing (a ring round a big
@@ -292,12 +324,18 @@ export function trackOn(sharp: SharpLike, file: (i: number) => string, count: nu
       // thing, follows that, and his mark rides on it
       const part = mark ? partOf(own, mark) : 0, askMeta = (m: HalfMask) => firstThis(() => samAsk(file, count, seed.own, m, hw, hh, [], part >= 0.3)).catch(() => null);
       const judge = (a: Awaited<ReturnType<typeof samAsk>>) => { const st = a?.masks ?? null, ask = a?.whole && mark && a.whole.count >= 3 * mark.count ? a.whole : mark, t0 = st?.get(seed.own);
-        return { st, ask, small: ask !== mark, t0, holds: Boolean(st && t0 && ask && inside(ask, withInside(t0)) >= 0.5 && enoughFound(st, count, seed.own)) }; };
+        return { st, scores: a?.scores, ask, small: ask !== mark, t0, holds: Boolean(st && t0 && ask && inside(ask, withInside(t0)) >= 0.5 && enoughFound(st, count, seed.own)) }; };
       let J = judge(mark ? await askMeta(mark) : null);
       // (Dec 4, boxes drawn as thin outlines: Meta reads thin lines badly and its answer did not hold what he marked) asked ONCE more with the
       // shape filled in - only then, so things whose "inside" is something else (a backpack's straps round his head) are asked as before
       if (!J.holds && mark) { const filled = withInside(mark); if (filled.count >= 1.3 * mark.count) { const J2 = judge(await askMeta(filled)); if (J2.holds) J = J2; } }
       const { st, ask, small, t0, holds } = J;
+      if (process.env.MF_SCORES && J.scores) { const v = [...J.scores.entries()].sort((a, b) => a[0] - b[0]); console.log("[multi-frame] scores", JSON.stringify(v.map(([k, x]) => `${k}:${x}`))); }
+      // (Dec 4, the robot) Meta's answer is checked before it is used: pictures where it jumped to something else are dropped (grey)
+      // (Dec 4) Meta's own score says something is there; under 1.5 it is unsure (measured on Arthur's robot: 5-7 when it holds a thing, about 1 while the robot transforms)
+      if (st && holds && J.scores) for (const [i, v] of J.scores) if (i !== seed.own && v < 1.5) st.delete(i);
+      if (process.env.MF_SCORES && st) console.log("[multi-frame] sizes", JSON.stringify([...st.entries()].sort((a, b) => a[0] - b[0]).filter(([k]) => k % 5 === 0).map(([k, m]) => `${k}:${m.count}`)));
+      if (st && holds) { const bad = jumpyFrames(st, seed.own, count); for (const i of bad) st.delete(i); if (bad.size) console.log("[multi-frame] AI tracker self-check: not sure on", bad.size, "pictures (it jumped to something else)"); const v = voteFlicker(st, count); if (v) console.log("[multi-frame] AI tracker: steadied", v, "pictures"); }
       const sm = holds && small && st && mark ? await firstThis(() => rideMark(read, count, seed.own, st, mark)).catch(() => null) : st, m0 = holds ? sm?.get(seed.own) : t0;
       console.log("[multi-frame] AI tracker:", { part: +part.toFixed(2), mark: mark?.count ?? 0, thing: small ? ask?.count : undefined, rides: small && sm ? sm.size : undefined });
       if (holds && sm && m0 && mark && enoughFound(sm, count, seed.own)) {

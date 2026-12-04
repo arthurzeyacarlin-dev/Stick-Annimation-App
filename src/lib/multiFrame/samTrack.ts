@@ -23,17 +23,18 @@ export async function samTrack(file: (i: number) => string, count: number, own: 
 }
 
 /** (Dec 4) whole = true: the model first picks the WHOLE thing his mark is on (on his picture) and follows that; it is handed back as `whole` */
-export async function samAsk(file: (i: number) => string, count: number, own: number, mark: HalfMask, hw: number, hh: number, more: { picture: number; mask: HalfMask }[], whole: boolean): Promise<{ masks: Map<number, HalfMask>; whole: HalfMask | null } | null> {
+export async function samAsk(file: (i: number) => string, count: number, own: number, mark: HalfMask, hw: number, hh: number, more: { picture: number; mask: HalfMask }[], whole: boolean, box?: [number, number, number, number]): Promise<{ masks: Map<number, HalfMask>; whole: HalfMask | null; scores: Map<number, number> } | null> {
   if (!(await samReady())) return null;
   const t = performance.now();
   try {
     const r = await fetch(URL + "/track", { method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(15 * 60_000),
-      body: JSON.stringify({ layers: dirname(file(0)), count, own, hw, hh, whole, mask: pack(mark), more: more.map((x) => ({ picture: x.picture, ...pack(x.mask) })) }) });
-    const j = (await r.json()) as { masks?: Record<string, Packed>; whole?: Packed; error?: string; frames_s?: number; track_s?: number };
+      body: JSON.stringify({ layers: dirname(file(0)), count, own, hw, hh, whole, ...(box ? { box } : {}), mask: pack(mark), more: more.map((x) => ({ picture: x.picture, ...pack(x.mask) })) }) });
+    const j = (await r.json()) as { masks?: Record<string, Packed>; whole?: Packed; scores?: Record<string, number>; error?: string; frames_s?: number; track_s?: number };
     if (!r.ok || !j.masks) { console.error("[multi-frame] AI tracker:", j.error ?? r.status); return null; }
     const out = new Map<number, HalfMask>(); for (const [k, p] of Object.entries(j.masks)) { const m = unpack(p); if (m.count >= 4) out.set(Number(k), m); }
     console.log(`[multi-frame] AI tracker: found on ${out.size} of ${count} in ${((performance.now() - t) / 1000).toFixed(1)} s (frames ${j.frames_s} s, tracking ${j.track_s} s)${j.whole ? `, the whole thing ${j.whole.count} px for his ${mark.count}` : ""}`);
-    return { masks: out, whole: j.whole ? unpack(j.whole) : null };
+    const scores = new Map<number, number>(); for (const [k, v] of Object.entries(j.scores ?? {})) scores.set(Number(k), v);
+    return { masks: out, whole: j.whole ? unpack(j.whole) : null, scores };
   } catch (e) { console.error("[multi-frame] AI tracker failed:", e); return null; }
 }
 

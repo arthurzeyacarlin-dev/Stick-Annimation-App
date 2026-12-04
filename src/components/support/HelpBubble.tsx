@@ -64,7 +64,8 @@ export function HelpBubble() {
     return () => { window.clearTimeout(first); window.clearInterval(timer); window.removeEventListener("focus", onFocus); };
   }, [askUnread]);
   // the quiet blue dot: a struggle the app can't name (brain.ts)
-  useEffect(() => subscribeTeach(() => setDot(Boolean(currentBrain()?.hasDot()))), []);
+  const [, bump] = useState(0);   // (the tutorial's welcome/end card hides Help me: redraw when it changes)
+  useEffect(() => subscribeTeach(() => { setDot(Boolean(currentBrain()?.hasDot())); bump((n) => n + 1); }), []);
   // (Dec 4) in the editor the button sits at the bottom right of the drawing area (above the timeline, left of the panel): every screen corner there holds a tool or the timeline
   useEffect(() => {
     const place = () => {

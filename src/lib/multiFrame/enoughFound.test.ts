@@ -36,3 +36,11 @@ test("(Dec 4, Arthur's scooter) his mark covers part of the thing, Meta grabs th
   const f = new Map<number, { count: number }>(); for (let i = 0; i < 50; i += 1) f.set(i, { count: i === 0 ? 300 : 2000 + 5 * i });
   assert.equal(jumpyFrames(f, 0, 50).size, 0);
 });
+
+import { unsureBelow } from "./trackServer.ts";
+test("(Dec 4, Arthur's jog text) Meta scores thin text ~1.6 everywhere: nothing is dropped; the robot (usually ~7) keeps the 1.5 cut", () => {
+  const text = new Map<number, number>(), robot = new Map<number, number>(), all = new Map<number, unknown>();
+  for (let i = 0; i < 100; i += 1) { text.set(i, 1.45 + (i % 5) * 0.06); robot.set(i, i < 30 ? 0.9 : 7); all.set(i, 1); }
+  assert.ok(unsureBelow(text, all) < 1.44, "no text picture is dropped");
+  assert.equal(unsureBelow(robot, all), 1.5, "the robot's unsure pictures (0.9) still go");
+});

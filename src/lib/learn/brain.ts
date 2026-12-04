@@ -139,7 +139,7 @@ export const HELP_IDS = ["export-empty", "off:x", "fill-gap", "fill-spills", "cr
 const DONE_ON: Record<string, Note["kind"][]> = {
   "export-empty": ["ai-open", "ai-sent", "stroke"], "fill-gap": ["tool"], "fill-spills": ["tool"], "ai-cant": ["mf-on"], "ai-failed": ["ai-sent", "ai-open"],
   "mf-cant": ["undo"], "mf-wrong": ["mf-change-waiting"], "mf-suggest": ["mf-on"], "phone-tools": ["tool"], "play-one": ["frame-add", "ai-open"],
-  "two-ways": ["mf-on", "ai-sent"],
+  "two-ways": ["mf-on", "ai-sent"], "lost": ["stroke", "ai-open", "ai-sent", "mf-on", "frame-add", "project-open"],
 };
 
 type Hits = Map<string, number[]>;
@@ -151,7 +151,7 @@ export class Brain {
   private hits: Hits = new Map();
   private pending: { card: Card; at: number } | null = null;
   private current: { card: Card; at: number; place: Place | null } | null = null;
-  private lastCardAt = -Infinity;
+  private lastCardAt = -Infinity; private lostAt = -Infinity;
   private closes: number[] = [];
   private silent = false;
   private dotFor: string | null = null;            // the struggle the Help me dot stands for (its answer comes first)
@@ -205,8 +205,10 @@ export class Brain {
       case "place": {
         if (this.places.at(-1)?.place === n.place) return;
         this.places = [...this.places.filter((p) => t - p.at <= MIN), { place: n.place, at: t }].slice(-8);
-        // going here and there: 4+ switches in a minute, back to the same screen a 3rd time, nothing worked in between. Wandering
-        // alone is never a card (it looks the same as exploring): only the quiet dot, and Help me says where to start.
+        // going here and there: 4+ switches in a minute, back to the same screen a 3rd time, nothing worked in between (an explorer who
+        // opens every page once is never this).
+        // (Dec 4, 18:57, Arthur acted confused and "the app's not really doing anything... only a blue dot") this now becomes the
+        // "Looking for something?" card with the next step for the screen he is on (tick()); closed once = never again
         if (this.places.length >= 5 && this.places.filter((p) => p.place === n.place).length >= 3) { this.places = []; this.dot("wander"); }
         return;
       }
@@ -228,7 +230,7 @@ export class Brain {
         if (n.frames > 0 && n.frames <= 1) { if (this.sign("play-one", 2, MIN)) this.help("play-one"); return; }
         this.plays += 1; this.success(); return;
       // a dead end that says so on the screen itself: the first time the screen speaks; trying again = the card
-      case "export-open": if (n.empty) { if (this.sign("export-empty", 2, 3 * MIN)) this.help("export-empty"); } else this.success(); return;
+      case "export-open": if (n.empty) this.help("export-empty"); else this.success(); return;   // (Dec 4, 18:57, Arthur: export with no video = help at once)
       case "project-open": this.success(); return;
       case "tool":
         this.hits.delete("tap-no-tool");
@@ -297,6 +299,8 @@ export class Brain {
     const t = this.now(); this.view = v;
     this.keptCheck(t);
     if (this.current && this.current.place !== v.place) this.current = null;   // (he went to another screen: the card stays behind, nothing counted)
+    // (a card with a known cause takes the place of the general "Looking for something?" card)
+    if (this.current?.card.id === "lost" && this.pending) this.current = null;
     const cur = this.current;
     if (cur) {
       if (cur.card.kind === "must") {
@@ -319,11 +323,16 @@ export class Brain {
       const idle = this.lastActAt <= this.failAt; this.failAt = -Infinity;
       if (idle) this.help("ai-failed");
     }
+    // (Dec 4, 18:57) going here and there, or hunting through the tools: the "Looking for something?" card, with Help me's own next
+    // step for the screen he is on. The usual limits hold: one card per 3 minutes, closed once = never again, not while he is busy.
+    if (!this.pending && !this.current && (this.dotFor === "wander" || this.dotFor === "find") && this.cardsOn() && !this.record.closed.includes("lost") && t - this.lastCardAt >= RULES.betweenCards && t - this.lostAt >= RULES.betweenCards) {
+      const a = this.answer(v); this.pending = { card: { id: "lost", kind: "help", title: "Looking for something?", text: `${a.title}: ${a.text}`, steps: a.steps, actions: a.actions?.length ? a.actions : [ASK_AI] }, at: t };
+    }
     const p = this.pending;
     if (!p) return null;
     if (t - p.at > RULES.waitFree) { this.pending = null; this.dot(p.card.id); return null; }
     if (!this.free(v) || !this.cardsOn()) return null;
-    this.pending = null; this.lastCardAt = t; this.dotFor = null;
+    this.pending = null; if (p.card.id === "lost") this.lostAt = t; else this.lastCardAt = t; this.dotFor = null;
     this.current = { card: p.card, at: t, place: v.place };
     return p.card;
   }

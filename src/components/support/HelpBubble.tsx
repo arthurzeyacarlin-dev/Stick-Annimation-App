@@ -315,9 +315,10 @@ function TicketThread({ ticket, onBack, onSent }: { ticket: MyTicket; onBack: ()
 function HelpIcon() {
   return (
     <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M21 12a8.5 8.5 0 0 1-12.3 7.6L3 21l1.4-5.4A8.5 8.5 0 1 1 21 12Z" />
-      <path d="M9.6 9.4a2.5 2.5 0 0 1 4.8 1c0 1.7-2.4 2.1-2.4 3.4" />
-      <path d="M12 16.9h.01" />
+      {/* (Dec 4, Arthur: "I don't like the icon... choose a better icon") a life ring: the sign for help */}
+      <circle cx="12" cy="12" r="9.5" />
+      <circle cx="12" cy="12" r="4" />
+      <path d="m5.3 5.3 3.9 3.9M14.8 14.8l3.9 3.9M14.8 9.2l3.9-3.9M9.2 14.8l-3.9 3.9" />
     </svg>
   );
 }

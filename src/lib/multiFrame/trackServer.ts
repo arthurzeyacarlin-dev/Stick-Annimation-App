@@ -303,6 +303,11 @@ export function withInside(m: HalfMask): HalfMask {
 /** (Dec 4, Arthur: "Meta sometimes freezes up" - his apple tree: the yellow head is only in the close-up shots, 94 of 266 pictures. Meta was
  *  right, but "under half the pictures" threw its answer away and the old slow followers ran too.) Meta's answer is used when it finds the
  *  thing on half the clip, OR on one unbroken stretch round his picture (one shot) that is long enough; the rest is then honestly "not found". */
+/** (Dec 4) the score under which Meta is unsure on this clip: 1.5, or half of what the thing usually scores where it was found, if that is lower */
+export function unsureBelow(scores: ReadonlyMap<number, number>, found: ReadonlyMap<number, unknown>): number {
+  const v = [...scores].filter(([i]) => found.has(i)).map(([, x]) => x).sort((a, b) => a - b); if (!v.length) return 1.5;
+  return Math.min(1.5, 0.5 * v[v.length >> 1]);
+}
 export function enoughFound(found: Map<number, unknown>, count: number, own: number): boolean {
   if (found.size >= 0.5 * count) return true;
   let run = found.has(own) ? 1 : 0; if (!run) return false;
@@ -333,9 +338,13 @@ export function trackOn(sharp: SharpLike, file: (i: number) => string, count: nu
       if (process.env.MF_SCORES && J.scores) { const v = [...J.scores.entries()].sort((a, b) => a[0] - b[0]); console.log("[multi-frame] scores", JSON.stringify(v.map(([k, x]) => `${k}:${x}`))); }
       // (Dec 4, the robot) Meta's answer is checked before it is used: pictures where it jumped to something else are dropped (grey)
       // (Dec 4) Meta's own score says something is there; under 1.5 it is unsure (measured on Arthur's robot: 5-7 when it holds a thing, about 1 while the robot transforms)
-      if (st && holds && J.scores) for (const [i, v] of J.scores) if (i !== seed.own && v < 1.5) st.delete(i);
+      // (Dec 4, Arthur's jog text: Meta scores thin text low everywhere - about 1.6 - so "under 1.5" dropped pictures where the text WAS there, and the
+      // eraser then took those pictures as the clean place behind it and painted the text back) unsure = under 1.5 AND under half of what
+      // this clip's thing usually scores (the robot: usually ~7, so 1.5 as before; the text: usually ~1.6, so nothing dropped)
+      if (st && holds && J.scores) { const cut = unsureBelow(J.scores, st); for (const [i, v] of J.scores) if (i !== seed.own && v < cut) st.delete(i); }
       if (process.env.MF_SCORES && st) console.log("[multi-frame] sizes", JSON.stringify([...st.entries()].sort((a, b) => a[0] - b[0]).filter(([k]) => k % 5 === 0).map(([k, m]) => `${k}:${m.count}`)));
       if (st && holds) { const bad = jumpyFrames(st, seed.own, count); for (const i of bad) st.delete(i); if (bad.size) console.log("[multi-frame] AI tracker self-check: not sure on", bad.size, "pictures (it jumped to something else)"); const v = voteFlicker(st, count); if (v) console.log("[multi-frame] AI tracker: steadied", v, "pictures"); }
+      if (process.env.MF_DUMP && st) for (const i of process.env.MF_DUMP.split(",").map(Number)) { const m = st.get(i); console.log("[multi-frame] dump", i, m ? `${m.x0},${m.y0} ${m.w}x${m.h} n=${m.count}` : "none", "mark", mark ? `${mark.x0},${mark.y0} ${mark.w}x${mark.h} n=${mark.count}` : "-", "holds", holds); }
       const sm = holds && small && st && mark ? await firstThis(() => rideMark(read, count, seed.own, st, mark)).catch(() => null) : st, m0 = holds ? sm?.get(seed.own) : t0;
       console.log("[multi-frame] AI tracker:", { part: +part.toFixed(2), mark: mark?.count ?? 0, thing: small ? ask?.count : undefined, rides: small && sm ? sm.size : undefined });
       if (holds && sm && m0 && mark && enoughFound(sm, count, seed.own)) {

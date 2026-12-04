@@ -3,7 +3,7 @@
 // the clip. It hands back the same thing the old followers did - a mask per picture at half size - so the painting code stays as it was.
 // Proven on Arthur's own clip (axe 156/156, tree 26/26, background 26/26; docs/AI_TRACKER_PROOF_DEC4.md).
 import { dirname } from "node:path";
-import type { HalfMask } from "./pieceTrack.ts";
+import type { Half, HalfMask } from "./pieceTrack.ts";
 
 const URL = process.env.SAM_URL ?? "http://127.0.0.1:58791";
 type Packed = { x0: number; y0: number; w: number; h: number; count: number; bits: string };
@@ -19,16 +19,21 @@ export async function samReady(): Promise<boolean> {
 
 /** the thing he marked on picture `own` (a half-size mask), found on every picture. more = his corrections on other pictures. null = no tracker / it failed */
 export async function samTrack(file: (i: number) => string, count: number, own: number, mark: HalfMask, hw: number, hh: number, more: { picture: number; mask: HalfMask }[] = []): Promise<Map<number, HalfMask> | null> {
+  return (await samAsk(file, count, own, mark, hw, hh, more, false))?.masks ?? null;
+}
+
+/** (Dec 4) whole = true: the model first picks the WHOLE thing his mark is on (on his picture) and follows that; it is handed back as `whole` */
+export async function samAsk(file: (i: number) => string, count: number, own: number, mark: HalfMask, hw: number, hh: number, more: { picture: number; mask: HalfMask }[], whole: boolean): Promise<{ masks: Map<number, HalfMask>; whole: HalfMask | null } | null> {
   if (!(await samReady())) return null;
   const t = performance.now();
   try {
     const r = await fetch(URL + "/track", { method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(15 * 60_000),
-      body: JSON.stringify({ layers: dirname(file(0)), count, own, hw, hh, mask: pack(mark), more: more.map((x) => ({ picture: x.picture, ...pack(x.mask) })) }) });
-    const j = (await r.json()) as { masks?: Record<string, Packed>; error?: string; frames_s?: number; track_s?: number };
+      body: JSON.stringify({ layers: dirname(file(0)), count, own, hw, hh, whole, mask: pack(mark), more: more.map((x) => ({ picture: x.picture, ...pack(x.mask) })) }) });
+    const j = (await r.json()) as { masks?: Record<string, Packed>; whole?: Packed; error?: string; frames_s?: number; track_s?: number };
     if (!r.ok || !j.masks) { console.error("[multi-frame] AI tracker:", j.error ?? r.status); return null; }
     const out = new Map<number, HalfMask>(); for (const [k, p] of Object.entries(j.masks)) { const m = unpack(p); if (m.count >= 4) out.set(Number(k), m); }
-    console.log(`[multi-frame] AI tracker: found on ${out.size} of ${count} in ${((performance.now() - t) / 1000).toFixed(1)} s (frames ${j.frames_s} s, tracking ${j.track_s} s)`);
-    return out;
+    console.log(`[multi-frame] AI tracker: found on ${out.size} of ${count} in ${((performance.now() - t) / 1000).toFixed(1)} s (frames ${j.frames_s} s, tracking ${j.track_s} s)${j.whole ? `, the whole thing ${j.whole.count} px for his ${mark.count}` : ""}`);
+    return { masks: out, whole: j.whole ? unpack(j.whole) : null };
   } catch (e) { console.error("[multi-frame] AI tracker failed:", e); return null; }
 }
 
@@ -67,4 +72,82 @@ export function posePlaces(masks: Map<number, HalfMask>, own: number, ax: number
 export async function samPrepare(file: (i: number) => string, count: number, hw: number, hh: number): Promise<void> {
   if (!(await samReady())) return;
   try { await fetch(URL + "/prepare", { method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(5 * 60_000), body: JSON.stringify({ layers: dirname(file(0)), count, hw, hh }) }); } catch { /* made when it is first needed */ }
+}
+
+/** (Dec 4, Arthur's excavator: a tiny rub-out on its big yellow body was "found" on 119 of 360 pictures - a scratch is no thing to follow)
+ *  is his mark only a PART of something bigger? Its own colour goes on past the edge of his mark (a scratch on a body), instead of stopping
+ *  at an outline or the paper (a whole cup, a whole window he filled). 0..1 = the share of his mark's edge where it goes on. */
+export function partOf(p: Half, mark: HalfMask): number {
+  const W = p.w, H = p.h, on: number[] = [], at = (x: number, y: number) => x >= 0 && y >= 0 && x < mark.w && y < mark.h && mark.m[y * mark.w + x] === 1;
+  for (let y = 0; y < mark.h; y += 1) for (let x = 0; x < mark.w; x += 1) if (mark.m[y * mark.w + x]) { const X = mark.x0 + x, Y = mark.y0 + y; if (X >= 0 && Y >= 0 && X < W && Y < H) on.push(Y * W + X); }
+  if (on.length < 12) return 0;
+  const cs = [0, 1, 2].map((c) => { const v = on.map((q) => p.rgb[3 * q + c]).sort((a, b) => a - b); return v[v.length >> 1]; });
+  if (cs[0] + cs[1] + cs[2] > 700) return 0;
+  const like = (X: number, Y: number) => { if (X < 0 || Y < 0 || X >= W || Y >= H) return false; const q = 3 * (Y * W + X); return Math.abs(p.rgb[q] - cs[0]) + Math.abs(p.rgb[q + 1] - cs[1]) + Math.abs(p.rgb[q + 2] - cs[2]) < 70; };
+  let edge = 0, goes = 0;
+  for (let y = 0; y < mark.h; y += 1) for (let x = 0; x < mark.w; x += 1) { if (!mark.m[y * mark.w + x]) continue; for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { if (at(x + dx, y + dy)) continue; edge += 1; if (like(mark.x0 + x + 2 * dx, mark.y0 + y + 2 * dy)) goes += 1; } }
+  return edge ? goes / edge : 0;
+}
+
+/** (Dec 4) his small change rides on the tracked thing: on every picture it is looked for INSIDE that thing only (near where it was one
+ *  picture before, and at its place in the thing's box), by how the THING looks round it (not what is behind it) - its place, its size and
+ *  its turn (an excavator's boom swings). After a camera cut it is looked for over the whole thing. A picture where it does not look like
+ *  itself is left out (said "not sure"), never guessed. poses: where it went (half pixels from where it was), size, turn in degrees. */
+export async function rideMark(read: (i: number) => Promise<Half>, count: number, own: number, things: Map<number, HalfMask>, mark: HalfMask, poses?: Map<number, { cx: number; cy: number; s: number; a: number }>): Promise<Map<number, HalfMask>> {
+  const box = (m: HalfMask) => { let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1; for (let y = 0; y < m.h; y += 1) for (let x = 0; x < m.w; x += 1) if (m.m[y * m.w + x]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return { x0: m.x0 + x0, y0: m.y0 + y0, x1: m.x0 + x1, y1: m.y0 + y1 }; };
+  const t0 = things.get(own), out = new Map<number, HalfMask>([[own, mark]]); if (!t0) return out;
+  const P0 = await read(own), W = P0.w, H = P0.h, b0 = box(t0), mcx = mark.x0 + mark.w / 2, mcy = mark.y0 + mark.h / 2;
+  const pad = Math.max(6, Math.round(0.6 * Math.max(mark.w, mark.h))), half = Math.max(mark.w, mark.h) / 2 + pad;
+  const inT = (t: HalfMask, X: number, Y: number) => { const x = X - t.x0, y = Y - t.y0; return x >= 0 && y >= 0 && x < t.w && y < t.h && t.m[y * t.w + x] === 1; };
+  // (how the thing looks round his mark, on his picture: up to ~700 points, only on the thing)
+  const all: number[] = [], on: number[] = []; const step = Math.max(1, Math.round((2 * half) / 26));
+  for (let oy = -half; oy <= half; oy += step) for (let ox = -half; ox <= half; ox += step) { const X = Math.round(mcx + ox), Y = Math.round(mcy + oy); if (X < 0 || Y < 0 || X >= W || Y >= H) continue; const q = 3 * (Y * W + X), row = [ox, oy, P0.rgb[q], P0.rgb[q + 1], P0.rgb[q + 2]]; all.push(...row); if (inT(t0, X, Y)) on.push(...row); }
+  const pts = on.length >= 100 ? on : all; if (pts.length < 100) return out;
+  const few = pts.filter((_, j) => Math.floor(j / 5) % 4 === 0);
+  const cost = (P: Half, cx: number, cy: number, s: number, a: number, ps = pts) => { const c = Math.cos(a) * s, n = Math.sin(a) * s; let d = 0, k = 0; for (let j = 0; j < ps.length; j += 5) { const X = Math.round(cx + c * ps[j] - n * ps[j + 1]), Y = Math.round(cy + n * ps[j] + c * ps[j + 1]); k += 1; if (X < 0 || Y < 0 || X >= P.w || Y >= P.h) { d += 255; continue; } const q = 3 * (Y * P.w + X); d += (Math.abs(P.rgb[q] - ps[j + 2]) + Math.abs(P.rgb[q + 1] - ps[j + 3]) + Math.abs(P.rgb[q + 2] - ps[j + 4])) / 3; } return d / k; };
+  const onThing = (t: HalfMask, x: number, y: number) => { for (let dy = -2; dy <= 2; dy += 1) for (let dx = -2; dx <= 2; dx += 1) if (inT(t, Math.round(x) + dx, Math.round(y) + dy)) return true; return false; };
+  const place = (t: HalfMask, cx: number, cy: number, s: number, a: number): HalfMask => { const R = Math.ceil(Math.hypot(mark.w, mark.h) * s / 2) + 1, w = 2 * R + 1, x0 = Math.round(cx) - R, y0 = Math.round(cy) - R, m = new Uint8Array(w * w), c0 = Math.cos(-a) / s, n0 = Math.sin(-a) / s; let c = 0;
+    for (let y = 0; y < w; y += 1) for (let x = 0; x < w; x += 1) { const dx = x0 + x - cx, dy = y0 + y - cy, u = Math.floor(mark.w / 2 + c0 * dx - n0 * dy), v = Math.floor(mark.h / 2 + n0 * dx + c0 * dy); if (u < 0 || v < 0 || u >= mark.w || v >= mark.h || !mark.m[v * mark.w + u]) continue; if (!onThing(t, x0 + x, y0 + y)) continue; m[y * w + x] = 1; c += 1; }
+    return { x0, y0, w, h: w, m, count: c }; };
+  type Pose = { c: number; cx: number; cy: number; s: number; a: number };
+  const D = Math.PI / 180;
+  for (const dir of [1, -1]) {
+    let prev: Pose = { c: 0, cx: mcx, cy: mcy, s: 1, a: 0 }, last: Half = P0, trust = true, since = 0;
+    for (let i = own + dir; i >= 0 && i < count; i += dir) {
+      const t = things.get(i); if (!t) { trust = false; continue; }
+      const P = await read(i), b = box(t), sw = (b.x1 - b.x0 + 1) / (b0.x1 - b0.x0 + 1), sh = (b.y1 - b.y0 + 1) / (b0.y1 - b0.y0 + 1), sb = Math.sqrt(sw * sh);
+      // (a camera CUT: almost the whole picture changed from the last one - where it was before says nothing any more)
+      { let d = 0, k = 0; for (let q = 0; q < W * H; q += 97) { d += Math.abs(P.rgb[3 * q] - last.rgb[3 * q]) + Math.abs(P.rgb[3 * q + 1] - last.rgb[3 * q + 1]) + Math.abs(P.rgb[3 * q + 2] - last.rgb[3 * q + 2]); k += 3; } if (d / k > 35) trust = false; }
+      last = P;
+      let best: Pose = { c: Infinity, cx: 0, cy: 0, s: 1, a: 0 };
+      if (!trust && (since += 1) % 6 !== 1) continue;   // (lost after a cut: looked for over the whole thing every 6th picture, not guessed)
+      for (const g of trust ? [prev, { c: 0, cx: b.x0 + (mcx - b0.x0) * sw, cy: b.y0 + (mcy - b0.y0) * sh, s: sb, a: prev.a }] : []) {
+        const r = Math.max(4, Math.round(0.6 * half * g.s));
+        for (const a of [g.a - 8 * D, g.a - 4 * D, g.a, g.a + 4 * D, g.a + 8 * D]) for (const s of [g.s * 0.93, g.s, g.s * 1.07]) for (let dy = -r; dy <= r; dy += 2) for (let dx = -r; dx <= r; dx += 2) { const x = g.cx + dx, y = g.cy + dy; if (!onThing(t, x, y)) continue; const c = cost(P, x, y, s, a, few); if (c < best.c) best = { c, cx: x, cy: y, s, a }; }
+      }
+      // (Dec 4, his excavator: the camera cuts to a new shot, three times bigger) not found near where it was: looked for once over the whole thing
+      if (!trust || (best.c > 40 && (out.has(i - dir) || (i - own) % 12 === 0))) {
+        const stp = Math.max(2, Math.round(Math.min(b.x1 - b.x0, b.y1 - b.y0) / 40)); let wide: Pose = { c: Infinity, cx: 0, cy: 0, s: 1, a: 0 };
+        for (let f = 0.6; f <= 1.45; f *= 1.15) { const s = sb * f, k = Math.max(stp, Math.round(2 * s)); for (let a = -60 * D; a <= 60.1 * D; a += 12 * D) for (let y = b.y0; y <= b.y1; y += k) for (let x = b.x0; x <= b.x1; x += k) { if (!inT(t, x, y)) continue; const c = cost(P, x, y, s, a, few); if (c < wide.c) wide = { c, cx: x, cy: y, s, a }; } }
+        // (only when it is clearly THERE: on a plain yellow boom every place looks alike - then "not sure", and his one drag of the box fixes it)
+        if (wide.c < best.c) { let other = Infinity; const far = Math.max(6, 0.5 * half * wide.s);
+          for (let f = 0.6; f <= 1.45; f *= 1.15) { const s = sb * f, k = Math.max(stp, Math.round(2 * s)); for (let a = -60 * D; a <= 60.1 * D; a += 12 * D) for (let y = b.y0; y <= b.y1; y += k) for (let x = b.x0; x <= b.x1; x += k) { if (Math.hypot(x - wide.cx, y - wide.cy) < far || !inT(t, x, y)) continue; const c = cost(P, x, y, s, a, few); if (c < other) other = c; } }
+          (globalThis as { RIDE_DEBUG?: unknown[] }).RIDE_DEBUG?.push({ i, wide: Math.round(wide.c), other: Math.round(other) });
+          // (or two ways agree: where it looks like itself, and the same place in the thing's outline as on his picture - the fender after the cut)
+          let g: Pose = { c: Infinity, cx: 0, cy: 0, s: 1, a: 0 }; { const gx = b.x0 + (mcx - b0.x0) * sw, gy = b.y0 + (mcy - b0.y0) * sh, r = Math.max(4, Math.round(0.6 * half * sb));
+            for (const a of [-8 * D, -4 * D, 0, 4 * D, 8 * D]) for (const s of [sb * 0.93, sb, sb * 1.07]) for (let dy = -r; dy <= r; dy += 2) for (let dx = -r; dx <= r; dx += 2) { const x = gx + dx, y = gy + dy; if (!onThing(t, x, y)) continue; const c = cost(P, x, y, s, a, few); if (c < g.c) g = { c, cx: x, cy: y, s, a }; } }
+          const agree = g.c < 25 && Math.hypot(g.cx - wide.cx, g.cy - wide.cy) < Math.max(6, 0.06 * Math.max(b.x1 - b.x0, b.y1 - b.y0));
+          (globalThis as { RIDE_DEBUG?: unknown[] }).RIDE_DEBUG?.push({ i, guess: Math.round(g.c), agree });
+          best = wide.c < 25 && other > 1.5 * wide.c + 5 ? wide : agree ? g : { ...best, c: Infinity }; }
+      }
+      if (best.c === Infinity) continue;
+      // (finer, with every point)
+      best = { ...best, c: cost(P, best.cx, best.cy, best.s, best.a) };
+      for (let round = 0; round < 2; round += 1) { const b2 = best; for (const a of [b2.a - 2 * D, b2.a, b2.a + 2 * D]) for (const s of [b2.s * 0.97, b2.s, b2.s * 1.03]) for (let dy = -2; dy <= 2; dy += 1) for (let dx = -2; dx <= 2; dx += 1) { const c = cost(P, b2.cx + dx, b2.cy + dy, s, a); if (c < best.c) best = { c, cx: b2.cx + dx, cy: b2.cy + dy, s, a }; } }
+      (globalThis as { RIDE_DEBUG?: unknown[] }).RIDE_DEBUG?.push({ i, ...best, box: b, sb });
+      if (best.c > 45) continue;   // (it does not look like the place he changed: not sure)
+      prev = best; trust = true; since = 0; poses?.set(i, { cx: best.cx - mcx, cy: best.cy - mcy, s: best.s, a: best.a / D }); const m = place(t, best.cx, best.cy, best.s, best.a); if (m.count >= 4) out.set(i, m);
+    }
+  }
+  return out;
 }

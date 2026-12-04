@@ -449,9 +449,10 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   }, [bridge, ownActive, readOnly]);
   const downRef = useRef(false);   // a pointer is down on the canvas: a stroke may be under way
   const baseline = useRef(new Map<number, PageInk | null>());   // (Dec 4) each frame as it looked before his current change on it started
+  const touched = useRef({ version: -1, frames: new Set<number>() });   // (Dec 4) frames he drew on since the clip's pictures last changed
   useEffect(() => {
     // (before any stroke, button or key changes the frame: its drawing is remembered as it is - read as it is kept, nothing is touched)
-    const before = (event: Event) => { ownRemember(); if (event.type === "pointerdown" && event.target instanceof Element && event.target.closest("[data-workspace-canvas-host]")) { downRef.current = true; const f = bridge().info()?.frameIndex; if (f !== undefined) { acted.current.frames.add(f); acted.current.last = f;
+    const before = (event: Event) => { ownRemember(); if (event.type === "pointerdown" && event.target instanceof Element && event.target.closest("[data-workspace-canvas-host]")) { downRef.current = true; const f = bridge().info()?.frameIndex; if (f !== undefined) { acted.current.frames.add(f); acted.current.last = f; touched.current.frames.add(f);
       // (Dec 4, Arthur: "I erased a tiny thing and it says I changed too much") how this frame looks just BEFORE his new change starts: what is
       // already on it (an older change of his, never put or taken back) is never counted as part of the new one
       if (!baseline.current.has(f) && !(last.current && last.current.frame === f)) { try { const ink = bridge().frameInk(f) as PageInk | null; baseline.current.set(f, ink ? { ...ink, data: new Uint8ClampedArray(ink.data) } as PageInk : null); } catch { /* measured as before */ } } } } };
@@ -737,6 +738,11 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       if (staleCanvas.current?.version !== cur) { let off = 0, n2 = 0; const spots = [...Array.from({ length: 8 }, (_, k) => Math.round(((k + 0.5) * (count - 1)) / 8)), frame - 4, frame + 4, frame + 9].filter((f, k, all) => f >= 0 && f < count && f !== frame && !acted.current.frames.has(f) && all.indexOf(f) === k); for (const f of spots) { n2 += 1; const p2 = placed ? placed[f] : fixPictureOfFrame(f, timing), pic = await whole(pics, p2); if (!pic) continue; for (const st of patches.current.get(p2) ?? []) applyExample(pic, st); if (exampleDiff(pic as FixPicture, b.frameInk(f) as PageInk | null).changed > 60) off += 1; if (off >= 2) break; } staleCanvas.current = { version: cur, yes: off >= 2 }; if (off) why("the canvas is not this version on", { of: n2, off }); }
       const older = staleCanvas.current.yes ? patches.current.get(picture) : undefined; if (older?.length) for (const st of older) applyExample(raw, st);
       // (Dec 4) what was on this frame before his current change began is laid on the picture it is measured against: only the NEW change counts
+      // (Dec 4, after the page was opened again: old changes saved on frame 1 came back as one huge "your change") a frame he has not touched
+      // since the page opened: how it looks now is where his next change starts - nothing already on it is a change of his
+      // (and after a change was put on the frames, the pictures are new: every frame starts again from how it looks now)
+      if (touched.current.version !== cur) { if (touched.current.version !== -1) { baseline.current.clear(); touched.current.frames.clear(); } touched.current.version = cur; }
+      if (!baseline.current.has(frame) && !touched.current.frames.has(frame) && !(last.current && last.current.frame === frame)) baseline.current.set(frame, now ? { ...now, data: new Uint8ClampedArray(now.data) } as PageInk : null);
       { const base = baseline.current.get(frame); if (base !== undefined) { const old = exampleDiff(raw as FixPicture, base, []); if (old.changed >= 12) applyExample(raw, stepOf(old)); } }
       const full = onlyRub(exampleDiff(raw as FixPicture, now, mine.map(inPicture)));   // everything he changed on this frame since the pictures were read
       // (Dec 3, Oliver: move, resize, turn) HE TOOK A THING WITH THE LASSO AND PUT IT ELSEWHERE, BIGGER OR TURNED: the drawing tool said exactly what he did. The

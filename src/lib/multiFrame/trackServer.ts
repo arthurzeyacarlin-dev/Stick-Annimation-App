@@ -13,7 +13,7 @@ import { twinRun, twinsOf } from "./twinTrack.ts";
 import { cleanOf } from "./bodyGuide.ts";
 import { goneStill } from "./goneStill.ts";
 import { cameraOf, moves, slideMask, stillHalf, stillSeen } from "./cameraShift.ts";
-import { inside, samPrepare, samTrack } from "./samTrack.ts";
+import { inside, partOf, rideMark, samAsk, samPrepare, samReady } from "./samTrack.ts";
 import { headThing } from "./headPart.ts";
 import { manThing } from "./manPart.ts";
 import { betterFrame, seatsOf } from "./betterFrame.ts";
@@ -249,7 +249,9 @@ export const stampOf = (file0: string): string => { try { return `${file0}|${sta
 const judged = keep("tracks", () => [] as { key: string; value: Promise<Tracked | null> }[]);
 const halfReader = (sharp: SharpLike, file: (i: number) => string, hw: number, hh: number) => async (i: number): Promise<Half> => { const r = await sharp(file(i)).flatten({ background: "#ffffff" }).resize(hw, hh, { kernel: "linear", fit: "fill" }).raw().toBuffer({ resolveWithObject: true }); const n = r.info.width * r.info.height, rgb = new Uint8Array(n * 3), ch = r.info.channels; for (let q = 0; q < n; q += 1) { rgb[q * 3] = r.data[q * ch]; rgb[q * 3 + 1] = r.data[q * ch + 1]; rgb[q * 3 + 2] = r.data[q * ch + 2]; } return { w: r.info.width, h: r.info.height, rgb }; };
 /** read the animation AHEAD (called when Multi-Frame is turned on): his first mark then has nothing to wait for */
-export async function readAhead(sharp: SharpLike, file: (i: number) => string, count: number): Promise<void> { const meta = await sharp(file(0)).metadata(); void samPrepare(file, count, Math.floor((meta.width ?? 2) / 2), Math.floor((meta.height ?? 2) / 2)); await jumpMapOf(stampOf(file(0)), count, halfReader(sharp, file, Math.floor((meta.width ?? 2) / 2), Math.floor((meta.height ?? 2) / 2))); }
+export async function readAhead(sharp: SharpLike, file: (i: number) => string, count: number): Promise<void> { const meta = await sharp(file(0)).metadata(); void samPrepare(file, count, Math.floor((meta.width ?? 2) / 2), Math.floor((meta.height ?? 2) / 2));
+  // (Dec 4, Arthur: "it's a little laggy and slow") the old motion read-ahead took up to 80 s and fought the AI tracker for the computer: with the AI tracker there it is only made when an old follower really needs it
+  if (await samReady()) return; await jumpMapOf(stampOf(file(0)), count, halfReader(sharp, file, Math.floor((meta.width ?? 2) / 2), Math.floor((meta.height ?? 2) / 2))); }
 export function trackOn(sharp: SharpLike, file: (i: number) => string, count: number, seed: TrackSeed, readSeen: (i: number) => Promise<{ width: number; height: number; data: Uint8ClampedArray | Uint8Array }>): Promise<Tracked | null> {
   if (process.env.MF_NO_JUMP || count < 2) return trackOld(sharp, file, count, seed, readSeen);
   const key = `${stampOf(file(0))}|${seedKey(file(0), seed)}`, hit = judged.find((k) => k.key === key); if (hit) return hit.value;
@@ -259,15 +261,21 @@ export function trackOn(sharp: SharpLike, file: (i: number) => string, count: nu
     // Meta's SAM 2.1 (samTrack.ts). Not running, or its answer does not hold what he marked: everything below, as before.
     if (!seed.moved) {
       const inS = seedTest(seed), mark = om ?? (() => { const W = own.w, H = own.h; let x0 = W, y0 = H, x1 = -1, y1 = -1; const on: number[] = []; for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) { const q = y * W + x; if (inS(x, y) && own.rgb[3 * q] + own.rgb[3 * q + 1] + own.rgb[3 * q + 2] < 720) { on.push(q); x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); } } if (on.length < 12) return null; const w = x1 - x0 + 1, h = y1 - y0 + 1, m = new Uint8Array(w * h); for (const q of on) m[(((q / W) | 0) - y0) * w + (q % W) - x0] = 1; return { x0, y0, w, h, m, count: on.length } as HalfMask; })();
-      const sm = mark ? await firstThis(() => samTrack(file, count, seed.own, mark, hw, hh)).catch(() => null) : null, m0 = sm?.get(seed.own);
-      if (sm && m0 && mark && inside(mark, m0) >= 0.5 && sm.size >= 0.5 * count) {
+      // (Dec 4, his excavator: a tiny scratch is no thing to follow) his mark is only a part of something bigger: the model picks the WHOLE
+      // thing, follows that, and his mark rides on it
+      const part = mark ? partOf(own, mark) : 0, asked = mark ? await firstThis(() => samAsk(file, count, seed.own, mark, hw, hh, [], part >= 0.3)).catch(() => null) : null;
+      const st = asked?.masks ?? null, ask = asked?.whole && mark && asked.whole.count >= 3 * mark.count ? asked.whole : mark, small = ask !== mark, t0 = st?.get(seed.own);
+      const holds = Boolean(st && t0 && ask && inside(ask, t0) >= 0.5 && st.size >= 0.5 * count);
+      const sm = holds && small && st && mark ? await firstThis(() => rideMark(read, count, seed.own, st, mark)).catch(() => null) : st, m0 = holds ? sm?.get(seed.own) : t0;
+      console.log("[multi-frame] AI tracker:", { part: +part.toFixed(2), mark: mark?.count ?? 0, thing: small ? ask?.count : undefined, rides: small && sm ? sm.size : undefined });
+      if (holds && sm && m0 && mark && sm.size >= 0.5 * count) {
         if (seed.gone) for (const m of sm.values()) m.all = true;   // (taken off: the whole place goes back to what is behind it)
         const lost = new Set<number>(); for (let i = 0; i < count; i += 1) if (!sm.has(i)) lost.add(i);
         const out: Tracked = { way: "ai tracker", ...(seed.gone ? { gone: sm } : {}), masks: new Map(sm), lost, unsure: new Set(), mid: midOf(own, m0), mk: makeupOf(own, segment(own), m0), wait: async () => undefined, done: Promise.resolve(), live: (i: number) => sm.get(i) ?? null };
         Object.defineProperty(out, "still", { configurable: true, enumerable: true, get() { const p = (async () => { const pick: number[] = []; for (let k = 0; k < 9; k += 1) pick.push(Math.round((k * (count - 1)) / 8)); return stillBehind(await Promise.all([...new Set(pick)].map(async (i) => ({ pic: await readSeen(i), hm: sm.get(i) ?? null }))), true); })(); Object.defineProperty(out, "still", { value: p, enumerable: true }); return p; } });
         return out;
       }
-      if (sm) console.log("[multi-frame] AI tracker answer not used:", { own: Boolean(m0), holds: m0 && mark ? +inside(mark, m0).toFixed(2) : 0, found: sm.size, of: count });
+      if (st) console.log("[multi-frame] AI tracker answer not used:", { own: Boolean(t0), holds: t0 && ask ? +inside(ask, t0).toFixed(2) : 0, found: st.size, rides: sm?.size ?? 0, of: count });
     }
     // (Dec 3, big objects) he rubbed out a thing that stands still: what he rubbed is the thing
     // (Dec 3, Fill on a head) the head itself gets a colour, or goes

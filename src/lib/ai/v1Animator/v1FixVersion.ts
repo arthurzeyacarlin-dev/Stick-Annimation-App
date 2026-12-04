@@ -12,7 +12,7 @@ import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, 
 import { dirname, join } from "node:path";
 import { followBox } from "../../multiFrame/followLook.ts";
 import { linePool } from "../../multiFrame/linePool.ts";
-import { applyTracked, isInk, slideStill, type HalfMask, type Still } from "../../multiFrame/pieceTrack.ts";
+import { applyTracked, isInk, slideStill, type Half, type HalfMask, type Still } from "../../multiFrame/pieceTrack.ts";
 import { placeWhole, readAhead, addedPose, decidedMask, restoreDrags, trackFromBox } from "../../multiFrame/trackServer.ts";
 import { flightLog } from "../../multiFrame/flightLog.ts";
 import { bodyAhead, bodyGuide, cleanOf, necksOf, strokeOnLimb, whatIsThere, whoIsRead } from "../../multiFrame/bodyGuide.ts";
@@ -20,7 +20,7 @@ import { headGuide } from "../../multiFrame/headGuide.ts";
 import { lookGuide } from "../../multiFrame/lookGuide.ts";
 import { sceneGuide, slidesOf } from "../../multiFrame/sceneGuide.ts";
 import { smoothPlaces } from "../../multiFrame/placeSmooth.ts";
-import { inside, posePlaces, samTrack } from "../../multiFrame/samTrack.ts";
+import { inside, posePlaces, rideMark, samAsk, samTrack } from "../../multiFrame/samTrack.ts";
 import { bodyBack } from "../../multiFrame/bodyBack.ts";
 import { behindHim, isOnScenery, onScenery, type OnScenery } from "../../multiFrame/behindHim.ts";
 import { firstThis, keep } from "../../multiFrame/keep.ts";
@@ -789,8 +789,21 @@ async function samPlaces(file: (i: number) => string, count: number, at: { pictu
   const w = a1 - a0 + 1, h = b1 - b0 + 1, m = new Uint8Array(w * h); for (const q of best) m[(((q / hw) | 0) - b0) * w + (q % hw) - a0] = 1;
   const mark: HalfMask = { x0: a0, y0: b0, w, h, m, count: best.length };
   const masks = await firstThis(() => samTrack(file, count, at.picture, mark, hw, hh)).catch(() => null), m0 = masks?.get(at.picture);
-  if (!masks || !m0 || inside(mark, m0) < 0.5 || masks.size < 0.5 * count) return null;
-  return posePlaces(masks, at.picture, (at.x + at.w / 2) / 2, (at.y + at.h / 2) / 2);
+  const held = masks && m0 && inside(mark, m0) >= 0.5 ? masks.size : 0;
+  if (held >= 0.9 * count) return posePlaces(masks!, at.picture, (at.x + at.w / 2) / 2, (at.y + at.h / 2) / 2);
+  // (Dec 4, his excavator: a hole on one yellow panel was lost where the camera cuts to a new shot, 192 of 360) the model picks the WHOLE
+  // thing that panel belongs to, follows that, and his drawing is looked for inside it on every picture (place and size)
+  const asked = await firstThis(() => samAsk(file, count, at.picture, mark, hw, hh, [], true)).catch(() => null), w0 = asked?.masks.get(at.picture);
+  if (asked?.whole && w0 && inside(mark, w0) >= 0.5 && asked.masks.size > held) {
+    const cache = new Map<number, Half>();
+    const read = async (i: number): Promise<Half> => { const c = cache.get(i); if (c) return c; const b = await sharp(file(i)).flatten({ background: "#ffffff" }).resize(hw, hh, { kernel: "linear", fit: "fill" }).raw().toBuffer(), v = { w: hw, h: hh, rgb: new Uint8Array(b) }; if (cache.size > 4) cache.clear(); cache.set(i, v); return v; };
+    const bx = Math.max(0, Math.floor(at.x / 2)), by = Math.max(0, Math.floor(at.y / 2)), bw = Math.max(2, Math.min(hw - bx, Math.ceil(at.w / 2))), bh = Math.max(2, Math.min(hh - by, Math.ceil(at.h / 2)));
+    const box: HalfMask = { x0: bx, y0: by, w: bw, h: bh, m: new Uint8Array(bw * bh).fill(1), count: bw * bh };
+    const poses = new Map<number, { cx: number; cy: number; s: number; a: number }>(); await firstThis(() => rideMark(read, count, at.picture, asked.masks, box, poses)).catch(() => null);
+    console.log(`[multi-frame] ride on the whole thing: ${poses.size + 1} of ${count} (one panel: ${held})`);
+    if (poses.size + 1 > held) return [[at.picture, 0, 0, 0, 1], ...[...poses].map(([i, p]) => [i, Math.round(2 * p.cx), Math.round(2 * p.cy), Math.round(p.a * 10) / 10, Math.round(p.s * 1000) / 1000])].sort((a, b) => a[0] - b[0]);
+  }
+  return held >= 0.5 * count ? posePlaces(masks!, at.picture, (at.x + at.w / 2) / 2, (at.y + at.h / 2) / 2) : null;
 }
 async function ridePlaces(dir: string, at: { picture: number; x: number; y: number; w: number; h: number }, set: readonly (readonly number[])[], stroke: readonly number[], where?: "him" | "scenery"): Promise<number[][]> {
   const sharp = (await import("sharp")).default as never, names = pngNames(join(dir, "layers")); if (names.length < 2 || names.length > 800) return [];
@@ -830,8 +843,8 @@ async function ridePlaces(dir: string, at: { picture: number; x: number; y: numb
 export async function readPicturesAhead(dir: string): Promise<void> {
   const sharp = (await import("sharp")).default, names = pngNames(join(dir, "layers")); if (names.length < 2 || names.length > 800) return;
   const file = (i: number) => join(dir, "layers", names[i]);
-  const clean = cleanOf(file, names.length); await bodyAhead(sharp as never, clean, names.length, dirname(clean(0))).catch(() => undefined);   // (a figure first: most clips have one)
-  await readAhead(sharp as never, file, names.length);
+  await readAhead(sharp as never, file, names.length);   // (Dec 4: the AI tracker's pictures first - it is asked first; quick when it runs)
+  const clean = cleanOf(file, names.length); await bodyAhead(sharp as never, clean, names.length, dirname(clean(0))).catch(() => undefined);
 }
 /** start (Nov 28 19:10, "it draws the box for me, and I drag it where it is wrong") = HE put the box right on that picture (dx, dy from
  *  where he made the change): the following starts THERE, from how that picture looks under his box, forwards and backwards. */

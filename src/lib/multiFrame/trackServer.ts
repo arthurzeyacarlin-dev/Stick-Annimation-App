@@ -252,6 +252,17 @@ const halfReader = (sharp: SharpLike, file: (i: number) => string, hw: number, h
 export async function readAhead(sharp: SharpLike, file: (i: number) => string, count: number): Promise<void> { const meta = await sharp(file(0)).metadata(); void samPrepare(file, count, Math.floor((meta.width ?? 2) / 2), Math.floor((meta.height ?? 2) / 2));
   // (Dec 4, Arthur: "it's a little laggy and slow") the old motion read-ahead took up to 80 s and fought the AI tracker for the computer: with the AI tracker there it is only made when an old follower really needs it
   if (await samReady()) return; await jumpMapOf(stampOf(file(0)), count, halfReader(sharp, file, Math.floor((meta.width ?? 2) / 2), Math.floor((meta.height ?? 2) / 2))); }
+/** (Dec 4, Arthur: "Meta sometimes freezes up" - his apple tree: the yellow head is only in the close-up shots, 94 of 266 pictures. Meta was
+ *  right, but "under half the pictures" threw its answer away and the old slow followers ran too.) Meta's answer is used when it finds the
+ *  thing on half the clip, OR on one unbroken stretch round his picture (one shot) that is long enough; the rest is then honestly "not found". */
+export function enoughFound(found: Map<number, unknown>, count: number, own: number): boolean {
+  if (found.size >= 0.5 * count) return true;
+  let run = found.has(own) ? 1 : 0; if (!run) return false;
+  for (let i = own - 1; i >= 0 && found.has(i); i -= 1) run += 1;
+  for (let i = own + 1; i < count && found.has(i); i += 1) run += 1;
+  return run >= Math.max(12, 0.1 * count) && found.size >= Math.max(12, 0.15 * count);
+}
+
 export function trackOn(sharp: SharpLike, file: (i: number) => string, count: number, seed: TrackSeed, readSeen: (i: number) => Promise<{ width: number; height: number; data: Uint8ClampedArray | Uint8Array }>): Promise<Tracked | null> {
   if (process.env.MF_NO_JUMP || count < 2) return trackOld(sharp, file, count, seed, readSeen);
   const key = `${stampOf(file(0))}|${seedKey(file(0), seed)}`, hit = judged.find((k) => k.key === key); if (hit) return hit.value;
@@ -265,11 +276,13 @@ export function trackOn(sharp: SharpLike, file: (i: number) => string, count: nu
       // thing, follows that, and his mark rides on it
       const part = mark ? partOf(own, mark) : 0, asked = mark ? await firstThis(() => samAsk(file, count, seed.own, mark, hw, hh, [], part >= 0.3)).catch(() => null) : null;
       const st = asked?.masks ?? null, ask = asked?.whole && mark && asked.whole.count >= 3 * mark.count ? asked.whole : mark, small = ask !== mark, t0 = st?.get(seed.own);
-      const holds = Boolean(st && t0 && ask && inside(ask, t0) >= 0.5 && st.size >= 0.5 * count);
+      const holds = Boolean(st && t0 && ask && inside(ask, t0) >= 0.5 && enoughFound(st, count, seed.own));
       const sm = holds && small && st && mark ? await firstThis(() => rideMark(read, count, seed.own, st, mark)).catch(() => null) : st, m0 = holds ? sm?.get(seed.own) : t0;
       console.log("[multi-frame] AI tracker:", { part: +part.toFixed(2), mark: mark?.count ?? 0, thing: small ? ask?.count : undefined, rides: small && sm ? sm.size : undefined });
-      if (holds && sm && m0 && mark && sm.size >= 0.5 * count) {
+      if (holds && sm && m0 && mark && enoughFound(sm, count, seed.own)) {
         if (seed.gone) for (const m of sm.values()) m.all = true;   // (taken off: the whole place goes back to what is behind it)
+        // (Dec 4, specks) and what he rubbed off on his picture goes with it, wherever the thing still stands on that same place (leftBits checks)
+        if (seed.gone) for (const m of sm.values()) m.zone = { x0: mark.x0, y0: mark.y0, w: mark.w, h: mark.h, m: mark.m };
         const lost = new Set<number>(); for (let i = 0; i < count; i += 1) if (!sm.has(i)) lost.add(i);
         const out: Tracked = { way: "ai tracker", ...(seed.gone ? { gone: sm } : {}), masks: new Map(sm), lost, unsure: new Set(), mid: midOf(own, m0), mk: makeupOf(own, segment(own), m0), wait: async () => undefined, done: Promise.resolve(), live: (i: number) => sm.get(i) ?? null };
         Object.defineProperty(out, "still", { configurable: true, enumerable: true, get() { const p = (async () => { const pick: number[] = []; for (let k = 0; k < 9; k += 1) pick.push(Math.round((k * (count - 1)) / 8)); return stillBehind(await Promise.all([...new Set(pick)].map(async (i) => ({ pic: await readSeen(i), hm: sm.get(i) ?? null }))), true); })(); Object.defineProperty(out, "still", { value: p, enumerable: true }); return p; } });

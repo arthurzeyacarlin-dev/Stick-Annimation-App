@@ -13,7 +13,7 @@ export type Pic = { width: number; height: number; data: ArrayLike<number> };
 /** a frame at half size, as it looks on the white page (3 values a pixel) */
 export type Half = { w: number; h: number; rgb: Uint8Array };
 /** the thing on one frame: its half-size pixels inside a box */
-export type HalfMask = { x0: number; y0: number; w: number; h: number; m: Uint8Array; count: number; /** (Dec 2, the brain) the mask already holds the thing's own soft edge: take off only a hair round it */ tight?: boolean; /** (Dec 3, goneStill.ts) the whole place is put back to how it looks without the thing: every pixel of it, nothing looked for */ all?: boolean; /** (Dec 3 night, manPart.ts) a whole figure that goes */ man?: boolean; /** (Dec 2, lines) the OTHER lines' own ink right round it - never touched by its change */ keep?: { x0: number; y0: number; w: number; h: number; m: Uint8Array }; /** (lines) where another line goes straight through it: [ax, ay, bx, by, half-width], half-size */ lines?: number[][] };
+export type HalfMask = { x0: number; y0: number; w: number; h: number; m: Uint8Array; count: number; /** (Dec 2, the brain) the mask already holds the thing's own soft edge: take off only a hair round it */ tight?: boolean; /** (Dec 3, goneStill.ts) the whole place is put back to how it looks without the thing: every pixel of it, nothing looked for */ all?: boolean; /** (Dec 3 night, manPart.ts) a whole figure that goes */ man?: boolean; /** (Dec 2, lines) the OTHER lines' own ink right round it - never touched by its change */ keep?: { x0: number; y0: number; w: number; h: number; m: Uint8Array }; /** (lines) where another line goes straight through it: [ax, ay, bx, by, half-width], half-size */ lines?: number[][]; /** (Dec 4, Arthur: specks of rubbed-out text) what he rubbed off on HIS picture (its ink, half size): where the thing stands still, that place goes whole */ zone?: { x0: number; y0: number; w: number; h: number; m: Uint8Array } };
 
 export function toHalf(pic: Pic): Half {
   const W = pic.width, H = pic.height, w = W >> 1, h = H >> 1, d = pic.data, rgb = new Uint8Array(w * h * 3);
@@ -681,6 +681,124 @@ export function isInk(tr: { /** (a black head) */ ink?: boolean; limb?: unknown;
   return true;
 }
 
+/** (Dec 4, Arthur rubbed out a line of text: thin black bits of the letters stayed as specks on every picture) LEFT-OVER BITS.
+ *  The follower's mask is a little tight on thin parts, and the outline rule never takes black next to it (a stick figure there
+ *  must stay). So it checks itself before it goes: a bit OUTSIDE the mask, in the thing's own colours (not the colours round it),
+ *  that lies all within D pixels of the mask, is a bit of the thing - it goes, with its soft edge. Anything that goes on further
+ *  out (a figure's arm, a ground line) is something else and stays. -> the mask with those bits (the same one when there are none) */
+export function leftBits(pic: { width: number; height: number; data: Uint8ClampedArray | Uint8Array }, all: { x0: number; y0: number; w: number; h: number; mask: Uint8Array; count: number; box: [number, number, number, number] }, D = 12, zone?: { x0: number; y0: number; w: number; h: number; mask: Uint8Array } | null): typeof all & { own?: number[][]; round?: number[][] } {
+  const W = pic.width, H = pic.height, d = pic.data, F = 2 * D + 8;
+  const bx0 = zone ? Math.min(all.x0, zone.x0) : all.x0, by0 = zone ? Math.min(all.y0, zone.y0) : all.y0, bx1 = zone ? Math.max(all.x0 + all.w, zone.x0 + zone.w) - 1 : all.x0 + all.w - 1, by1 = zone ? Math.max(all.y0 + all.h, zone.y0 + zone.h) - 1 : all.y0 + all.h - 1;
+  const x0 = Math.max(0, bx0 - F), y0 = Math.max(0, by0 - F), x1 = Math.min(W - 1, bx1 + F), y1 = Math.min(H - 1, by1 + F);
+  const w = x1 - x0 + 1, h = y1 - y0 + 1; if (w <= 0 || h <= 0 || all.count < 12) return all;
+  const inA = new Uint8Array(w * h), inZ = new Uint8Array(w * h), dist = new Uint8Array(w * h);
+  for (let y = 0; y < all.h; y += 1) for (let x = 0; x < all.w; x += 1) if (all.mask[y * all.w + x]) { const X = all.x0 + x - x0, Y = all.y0 + y - y0; if (X >= 0 && Y >= 0 && X < w && Y < h) inA[Y * w + X] = 1; }
+  let nZ = 0; if (zone) for (let y = 0; y < zone.h; y += 1) for (let x = 0; x < zone.w; x += 1) if (zone.mask[y * zone.w + x]) { const X = zone.x0 + x - x0, Y = zone.y0 + y - y0; if (X >= 0 && Y >= 0 && X < w && Y < h) { inZ[Y * w + X] = 1; nZ += 1; } }
+  // (how far from the mask - and from what he rubbed off, while that is believed - in thirds of a pixel: 3 straight, 4 slanted)
+  const measure = (withZone: boolean) => { dist.fill(255); for (let q = 0; q < w * h; q += 1) if (inA[q] || (withZone && inZ[q])) dist[q] = 0;
+    for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) { const q = y * w + x; let v = dist[q];
+      if (x) v = Math.min(v, dist[q - 1] + 3); if (y) v = Math.min(v, dist[q - w] + 3); if (x && y) v = Math.min(v, dist[q - w - 1] + 4); if (y && x + 1 < w) v = Math.min(v, dist[q - w + 1] + 4); dist[q] = v; }
+    for (let y = h - 1; y >= 0; y -= 1) for (let x = w - 1; x >= 0; x -= 1) { const q = y * w + x; let v = dist[q];
+      if (x + 1 < w) v = Math.min(v, dist[q + 1] + 3); if (y + 1 < h) v = Math.min(v, dist[q + w] + 3); if (x + 1 < w && y + 1 < h) v = Math.min(v, dist[q + w + 1] + 4); if (x && y + 1 < h) v = Math.min(v, dist[q + w - 1] + 4); dist[q] = v; } };
+  measure(nZ > 0);
+  const seen = (q: number, c: number) => { const i = ((y0 + ((q / w) | 0)) * W + x0 + (q % w)) * 4, a = d[i + 3]; return (d[i + c] * a) / 255 + 255 - a; };
+  // (its own colours and the colours round it, 512 kinds; a colour both have says nothing)
+  const binOf = (q: number) => ((Math.min(255, seen(q, 0)) >> 5) << 6) | ((Math.min(255, seen(q, 1)) >> 5) << 3) | (Math.min(255, seen(q, 2)) >> 5);
+  const inN = new Float64Array(512), outN = new Float64Array(512); let nIn = 0, nOut = 0;
+  for (let q = 0; q < w * h; q += 1) { if (inA[q]) { inN[binOf(q)] += 1; nIn += 1; } else if (dist[q] > 6 * D && dist[q] <= 3 * F) { outN[binOf(q)] += 1; nOut += 1; } }
+  if (!nIn || !nOut) return all;
+  const pal = (N: Float64Array, n: number) => { const out: number[][] = []; for (let b = 0; b < 512; b += 1) if (N[b] >= 0.02 * n) out.push([((b >> 6) << 5) + 16, (((b >> 3) & 7) << 5) + 16, ((b & 7) << 5) + 16]); return out; };
+  const near = (r: number, g: number, b: number, P: number[][]) => { let best = 1e9; for (const p of P) best = Math.min(best, Math.abs(r - p[0]) + Math.abs(g - p[1]) + Math.abs(b - p[2])); return best; };
+  // (its own colours: what in the mask is NOT the colour round it - on a picture where only a few bits of it are left in its place,
+  // those bits, not the paper they lie on)
+  const round = pal(outN, nOut); if (!round.length) return all;
+  const keyN = new Float64Array(512); let nKey = 0;
+  for (let b = 0; b < 512; b += 1) if (inN[b] && near(((b >> 6) << 5) + 16, (((b >> 3) & 7) << 5) + 16, ((b & 7) << 5) + 16, round) > 60) { keyN[b] = inN[b]; nKey += inN[b]; }
+  const own: number[][] = []; for (let b = 0; b < 512; b += 1) if (keyN[b] >= Math.max(5, 0.04 * nKey)) own.push([((b >> 6) << 5) + 16, (((b >> 3) & 7) << 5) + 16, ((b & 7) << 5) + 16]);
+  if (!own.length) return all;
+  const like = (q: number) => { const r = seen(q, 0), g = seen(q, 1), b = seen(q, 2), o = near(r, g, b, own); return o <= 60 && o < near(r, g, b, round); };
+  // (what he rubbed off is believed on this picture only when the thing still stands there: most of that place still shows it.
+  // Where it moved away - or someone else walks past that place - only the mask counts, as before)
+  if (nZ) { let k = 0; for (let q = 0; q < w * h; q += 1) if (inZ[q] && (inA[q] || like(q))) k += 1; if (k < 0.5 * nZ) measure(false); }
+  // (each bit: followed through its own colours; it stays when it reaches further out than D)
+  const add = new Uint8Array(w * h), done = new Uint8Array(w * h), st: number[] = [], bit: number[] = [];
+  for (let q0 = 0; q0 < w * h; q0 += 1) {
+    if (inA[q0] || done[q0] || dist[q0] > 6 * D || !like(q0)) continue;
+    let far = false, mid = false; bit.length = 0; done[q0] = 1; st.push(q0);
+    while (st.length) { const q = st.pop()!, x = q % w, y = (q / w) | 0; bit.push(q); if (dist[q] > 3 * D) mid = true; if (dist[q] > 6 * D || x === 0 || y === 0 || x === w - 1 || y === h - 1) far = true;
+      for (let dy = -1; dy <= 1; dy += 1) for (let dx = -1; dx <= 1; dx += 1) { const nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue; const k = ny * w + nx; if (done[k] || inA[k] || !like(k)) continue; done[k] = 1; st.push(k); } }
+    // (a small bit a little further off - the dot of an i - goes too; a big one there is something else)
+    if (!far && (!mid || bit.length <= Math.min(400, Math.max(30, 0.01 * all.count)))) for (const q of bit) add[q] = 1;
+  }
+  // (and its soft edge: a pixel next to a bit or to the mask that is not plainly the colour round it, nor something else's colour)
+  const soft: number[] = [];
+  for (let y = 1; y < h - 1; y += 1) for (let x = 1; x < w - 1; x += 1) { const q = y * w + x; if (add[q] || inA[q]) continue; let by = false; for (let dy = -1; dy <= 1 && !by; dy += 1) for (let dx = -1; dx <= 1; dx += 1) { const k = q + dy * w + dx; if (add[k] || inA[k]) { by = true; break; } }
+    if (!by) continue; const r = seen(q, 0), g = seen(q, 1), b = seen(q, 2), o = near(r, g, b, round);
+    if (o > 24 && near(r, g, b, own) + o <= near(own[0][0], own[0][1], own[0][2], round) + 90 && !done[q]) soft.push(q); }
+  for (const q of soft) add[q] = 1;
+  let more = 0; for (let q = 0; q < w * h; q += 1) if (add[q]) more += 1;
+  if (process.env.LB_DEBUG) console.log("leftBits", { own: own.length, round: round.length, more, mask: all.count });
+  if (!more) return { ...all, own, round };
+  const mask = new Uint8Array(w * h); let count = 0, mx0 = w, my0 = h, mx1 = -1, my1 = -1;
+  for (let q = 0; q < w * h; q += 1) if (inA[q] || add[q]) { mask[q] = 1; count += 1; const x = q % w, y = (q / w) | 0; if (x < mx0) mx0 = x; if (x > mx1) mx1 = x; if (y < my0) my0 = y; if (y > my1) my1 = y; }
+  return { x0, y0, w, h, mask, count, box: [x0 + mx0, y0 + my0, mx1 - mx0 + 1, my1 - my0 + 1], own, round };
+}
+
+/** (Dec 4, Arthur: "I don't want any of the specks") THE LOOK AFTER IT WENT. On the finished picture: a small blob still in the
+ *  thing's own colours (leftBits found them) in the place it went from, or right by it, that goes on nowhere further out, is a speck
+ *  of it - it is closed from the colours round it, layer by layer. Something that goes on further out (a figure in front of the place,
+ *  his arm across it) is not a speck and stays. -> pixels closed */
+export function closeSpecks(pic: { width: number; height: number; data: Uint8ClampedArray | Uint8Array }, g: { x0: number; y0: number; w: number; h: number; mask: Uint8Array; count: number; own?: number[][]; round?: number[][] }, D = 12): number {
+  const own = g.own, round = g.round; if (!own?.length || !round?.length || g.count < 12) return 0;
+  const W = pic.width, H = pic.height, d = pic.data, F = 2 * D + 8;
+  const x0 = Math.max(0, g.x0 - F), y0 = Math.max(0, g.y0 - F), x1 = Math.min(W - 1, g.x0 + g.w - 1 + F), y1 = Math.min(H - 1, g.y0 + g.h - 1 + F);
+  const w = x1 - x0 + 1, h = y1 - y0 + 1; if (w <= 0 || h <= 0) return 0;
+  const dist = new Uint8Array(w * h).fill(255);
+  for (let y = 0; y < g.h; y += 1) for (let x = 0; x < g.w; x += 1) if (g.mask[y * g.w + x]) { const X = g.x0 + x - x0, Y = g.y0 + y - y0; if (X >= 0 && Y >= 0 && X < w && Y < h) dist[Y * w + X] = 0; }
+  for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) { const q = y * w + x; let v = dist[q];
+    if (x) v = Math.min(v, dist[q - 1] + 3); if (y) v = Math.min(v, dist[q - w] + 3); if (x && y) v = Math.min(v, dist[q - w - 1] + 4); if (y && x + 1 < w) v = Math.min(v, dist[q - w + 1] + 4); dist[q] = v; }
+  for (let y = h - 1; y >= 0; y -= 1) for (let x = w - 1; x >= 0; x -= 1) { const q = y * w + x; let v = dist[q];
+    if (x + 1 < w) v = Math.min(v, dist[q + 1] + 3); if (y + 1 < h) v = Math.min(v, dist[q + w] + 3); if (x + 1 < w && y + 1 < h) v = Math.min(v, dist[q + w + 1] + 4); if (x && y + 1 < h) v = Math.min(v, dist[q + w - 1] + 4); dist[q] = v; }
+  const at = (q: number) => 4 * ((y0 + ((q / w) | 0)) * W + x0 + (q % w));
+  const seen = (q: number, c: number) => { const i = at(q), a = d[i + 3]; return (d[i + c] * a) / 255 + 255 - a; };
+  const near = (r: number, gg: number, b: number, P: number[][]) => { let best = 1e9; for (const p of P) best = Math.min(best, Math.abs(r - p[0]) + Math.abs(gg - p[1]) + Math.abs(b - p[2])); return best; };
+  const like = (q: number) => { const r = seen(q, 0), gg = seen(q, 1), b = seen(q, 2), o = near(r, gg, b, own); return o <= 60 && o < near(r, gg, b, round); };
+  const wait = new Uint8Array(w * h), done = new Uint8Array(w * h), st: number[] = [], bit: number[] = [];
+  for (let q0 = 0; q0 < w * h; q0 += 1) {
+    if (done[q0] || dist[q0] > 3 * D || !like(q0)) continue;
+    let far = false; bit.length = 0; done[q0] = 1; st.push(q0);
+    while (st.length) { const q = st.pop()!, x = q % w, y = (q / w) | 0; bit.push(q); if (dist[q] > 6 * D || x === 0 || y === 0 || x === w - 1 || y === h - 1) far = true;
+      for (let dy = -1; dy <= 1; dy += 1) for (let dx = -1; dx <= 1; dx += 1) { const nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue; const k = ny * w + nx; if (done[k] || !like(k)) continue; done[k] = 1; st.push(k); } }
+    // (a blob as big as half the thing is no speck: something stands there)
+    if (!far && bit.length <= Math.max(400, 0.05 * g.count)) for (const q of bit) wait[q] = 1;
+  }
+  // (with its soft edge)
+  const soft: number[] = [];
+  for (let y = 1; y < h - 1; y += 1) for (let x = 1; x < w - 1; x += 1) { const q = y * w + x; if (wait[q] || done[q]) continue; let by = false; for (let dy = -1; dy <= 1 && !by; dy += 1) for (let dx = -1; dx <= 1; dx += 1) if (wait[q + dy * w + dx]) { by = true; break; }
+    if (by && near(seen(q, 0), seen(q, 1), seen(q, 2), round) > 24) soft.push(q); }
+  for (const q of soft) wait[q] = 1;
+  let left: number[] = []; for (let q = 0; q < w * h; q += 1) if (wait[q]) left.push(q);
+  if (process.env.LB_DEBUG) console.log("closeSpecks", left.length);
+  let n = 0;
+  for (let pass = 0; pass < 60 && left.length; pass += 1) { const next: number[] = [], put: [number, number[]][] = [];
+    for (const q of left) { const x = q % w, y = (q / w) | 0, s = [0, 0, 0, 0]; let m = 0;
+      for (let dy = -1; dy <= 1; dy += 1) for (let dx = -1; dx <= 1; dx += 1) { if (!dx && !dy) continue; const xx = x + dx, yy = y + dy; if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue; const k = yy * w + xx; if (wait[k]) continue; const j = at(k); for (let c = 0; c < 4; c += 1) s[c] += d[j + c]; m += 1; }
+      if (m) put.push([q, s.map((v) => Math.round(v / m))]); else next.push(q); }
+    for (const [q, v] of put) { const i = at(q); for (let c = 0; c < 4; c += 1) d[i + c] = v[c]; wait[q] = 0; n += 1; }
+    if (!put.length) break; left = next; }
+  return n;
+}
+
+/** (Dec 4) what he rubbed off on his picture (hm.zone, half size), on this picture in full pixels, one half pixel wider (its soft edge) */
+function zoneOf(pic: { width: number; height: number }, hm: HalfMask, flip: boolean): { x0: number; y0: number; w: number; h: number; mask: Uint8Array } | null {
+  const z = hm.zone; if (!z) return null; const W = pic.width, H = pic.height, G = 1;
+  const lx0 = Math.max(0, 2 * (z.x0 - G)), lx1 = Math.min(W - 1, 2 * (z.x0 + z.w + G) - 1), y0 = Math.max(0, 2 * (z.y0 - G)), y1 = Math.min(H - 1, 2 * (z.y0 + z.h + G) - 1);
+  if (lx1 < lx0 || y1 < y0) return null; const x0 = flip ? W - 1 - lx1 : lx0, w = lx1 - lx0 + 1, h = y1 - y0 + 1, mask = new Uint8Array(w * h);
+  const on = (u: number, v: number) => { for (let b = -G; b <= G; b += 1) for (let a = -G; a <= G; a += 1) { const uu = u + a - z.x0, vv = v + b - z.y0; if (uu >= 0 && vv >= 0 && uu < z.w && vv < z.h && z.m[vv * z.w + uu]) return true; } return false; };
+  for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) { const P = x0 + x, LX = flip ? W - 1 - P : P; if (on(LX >> 1, (y0 + y) >> 1)) mask[y * w + x] = 1; }
+  return { x0, y0, w, h, mask };
+}
+
 /** THE EDIT on one picture, on the thing's own pixels there (hm = where it is on this frame). to = new colour (mid = its middle
  *  lightness on his frame, its light and dark kept); fade = more see-through by that much; grow = [times, ax, ay]; none = it goes.
  *  What is behind it comes from the still place where that is seen, else is closed smoothly from around it. -> pixels changed */
@@ -688,8 +806,13 @@ export function applyTracked(pic: { width: number; height: number; data: Uint8Cl
   const W = pic.width, H = pic.height, d = pic.data;
   if (edit.place) { const { place, ...rest } = edit; return placeThing(pic, hm, place, flip, still, hm.all && still ? null : fullMask(pic, hm, flip), () => applyTracked(pic, hm, { ...rest, to: null }, flip, still)); }
   if (hm.all && !edit.to && !edit.fade && !edit.grow && still && still.width === W && still.height === H) { let n = 0;
-    for (let y = 0; y < hm.h * 2; y += 1) for (let x = 0; x < hm.w * 2; x += 1) { if (!hm.m[(y >> 1) * hm.w + (x >> 1)]) continue; const LX = hm.x0 * 2 + x, Y = hm.y0 * 2 + y; if (LX >= W || Y >= H) continue; const k = Y * W + LX, i = 4 * (Y * W + (flip ? W - 1 - LX : LX)); if (!still.ok[k]) continue; for (let c = 0; c < 4; c += 1) d[i + c] = still.data[4 * k + c]; n += 1; }
-    joinSomeone(pic, hm, flip, still); return n; }
+    // (Dec 4, Arthur's rubbed-out text: specks) the place is first checked for bits of it the mask left at its edge (leftBits)
+    const px0 = flip ? Math.max(0, W - 2 * (hm.x0 + hm.w)) : 2 * hm.x0, pw = Math.max(1, Math.min(W, px0 + 2 * hm.w) - px0), ph = Math.max(1, Math.min(H, 2 * (hm.y0 + hm.h)) - 2 * hm.y0), pm = new Uint8Array(pw * ph); let pc = 0;
+    for (let y = 0; y < ph; y += 1) for (let x = 0; x < pw; x += 1) { const P = px0 + x, LX = flip ? W - 1 - P : P, u = (LX >> 1) - hm.x0, v = ((2 * hm.y0 + y) >> 1) - hm.y0; if (u >= 0 && v >= 0 && u < hm.w && v < hm.h && hm.m[v * hm.w + u]) { pm[y * pw + x] = 1; pc += 1; } }
+    const g = leftBits(pic, { x0: px0, y0: 2 * hm.y0, w: pw, h: ph, mask: pm, count: pc, box: [px0, 2 * hm.y0, pw, ph] }, 12, zoneOf(pic, hm, flip));
+    for (let y = 0; y < g.h; y += 1) for (let x = 0; x < g.w; x += 1) { if (!g.mask[y * g.w + x]) continue; const P = g.x0 + x, Y = g.y0 + y; if (P >= W || Y >= H) continue; const LX = flip ? W - 1 - P : P, k = Y * W + LX, i = 4 * (Y * W + P);
+      if (!still.ok[k]) continue; for (let c = 0; c < 4; c += 1) d[i + c] = still.data[4 * k + c]; n += 1; }
+    joinSomeone(pic, hm, flip, still); return n + closeSpecks(pic, g); }
   if (hm.man && !edit.to && !edit.fade && !edit.grow) return manGoes(pic, hm, flip, still);
   const f = fullMask(pic, hm, flip);
   if (f.count < 12) return 0;
@@ -714,7 +837,9 @@ export function applyTracked(pic: { width: number; height: number; data: Uint8Cl
     return painted;
   }
   // (it goes, or it gets see-through: what is behind it, from the still place - else closed smoothly from around it)
-  const all = withOutline(pic, f);
+  let all = withOutline(pic, f);
+  // (Dec 4, Arthur rubbed out text: "it still has a few specks... I don't want any") the bits of it the mask left at its edge go too
+  if (!edit.fade) all = leftBits(pic, all, 12, zoneOf(pic, hm, flip));
   // (Dec 3: a thin strip of it between two parts that were made out - the light middle of a leg - goes too, when it all goes)
   if (!edit.fade) { const m = all.mask, G = 4, add: number[] = [];
     for (let y = 0; y < all.h; y += 1) for (let x = 0; x < all.w; x += 1) { const q = y * all.w + x; if (m[q]) continue; let l = false, r2 = false, u = false, o = false;

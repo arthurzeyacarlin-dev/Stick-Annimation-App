@@ -56,7 +56,7 @@ export type View = {
   aiTalking: boolean;
   /** a plan card with its price is waiting for Animate */
   planCard: boolean;
-  /** a clip is playing and he has not watched one whole play yet */
+  /** a clip is playing (no tip then, except the two-ways must-read once he has watched it: brain.pick) */
   playing: boolean;
   /** a menu or a dialog is open, or the pointer is down (drawing, dragging) */
   busy: boolean;
@@ -76,7 +76,7 @@ export type Note =
   | { kind: "animate"; from: "home" | "plan" } | { kind: "ai-open" } | { kind: "ai-close"; typed: boolean } | { kind: "ai-sent"; text: string }
   | { kind: "gate-change" } | { kind: "ai-cant"; fromFrame?: number | null; toFrame?: number | null } | { kind: "ai-failed" }
   | { kind: "credits-short"; need: number } | { kind: "confirm-email" }
-  | { kind: "landed" } | { kind: "played" } | { kind: "frame-click" } | { kind: "export-open" } | { kind: "project-open" }
+  | { kind: "landed" } | { kind: "played" } | { kind: "watched" } | { kind: "frame-click" } | { kind: "export-open" } | { kind: "project-open" }
   | { kind: "tool"; tool: string } | { kind: "stroke"; onAi: boolean } | { kind: "fill"; onAi: boolean } | { kind: "erase"; onAi: boolean }
   | { kind: "undo" } | { kind: "frame-add" } | { kind: "layer" } | { kind: "canvas-tap-no-tool" }
   | { kind: "mf-on" } | { kind: "mf-change-waiting" } | { kind: "mf-go" } | { kind: "mf-done" } | { kind: "mf-box-unsure" } | { kind: "mf-box-drag" }
@@ -181,7 +181,7 @@ export class Brain {
       case "animate": f.lastTouched = "ai"; this.did("home-animate", ...(n.from === "plan" ? ["gate-price"] : [])); return;
       case "ai-open": f.aiOpenAt = t; f.lastTouched = "ai"; return;
       case "ai-close": f.aiOpenAt = -Infinity; if (!n.typed) f.aiClosedEmptyAt = t; return;
-      case "ai-sent": f.lastTouched = "ai"; f.aiClosedEmptyAt = -Infinity; this.did("ai-type", "gate-change", ...(/^\s*(and\s+)?then\b/i.test(n.text) ? ["longer"] : []), ...(f.landedAt > -Infinity ? ["two-ways"] : [])); return;
+      case "ai-sent": f.lastTouched = "ai"; f.aiClosedEmptyAt = -Infinity; this.did("ai-type", "gate-change", ...(/^\s*(and\s+)?then\b/i.test(n.text) ? ["longer"] : []), ); return;   // (asking the AI again is not knowing Multi-Frame: the two ways still come)
       case "gate-change": f.gateChangeAt = t; this.did("gate-price"); return;
       case "ai-cant": this.stuck("ai-cant", WORDS["ai-cant"], [{ label: "Show me", do: "show-mf", detail: n.fromFrame != null && n.toFrame != null ? { fromFrame: n.fromFrame, toFrame: n.toFrame } : {} }], ["ai-last"]); return;
       case "ai-failed": this.stuck("ai-failed", WORDS["ai-failed"], undefined, ["ai-box"]); return;
@@ -189,7 +189,9 @@ export class Brain {
       case "credits-short": this.stuckSaid.delete("credits-short"); this.stuck("credits-short", WORDS["credits-short"].replace("{n}", String(Math.max(1, Math.ceil(n.need)))), undefined, ["credits-card"]); return;
       case "confirm-email": f.confirmAt = t; return;
       case "landed": f.landedAt = t; f.watched = false; if (this.record.made > 0 || f.plays > 0) f.changes += 1; this.setRecord({ ...this.record, made: this.record.made + 1 }); return;
-      case "played": f.plays += 1; if (f.landedAt > -Infinity) f.watched = true; this.did("play"); return;
+      case "played": f.plays += 1; this.did("play"); return;
+      // (Dec 4, PM's test: a looping clip never "ends") about one whole play, or he paused it: he has watched it
+      case "watched": f.watched = true; return;
       case "frame-click": this.did("timeline", ...(f.mfDoneAt > -Infinity ? ["mf-check"] : [])); return;
       case "export-open": this.did("export"); return;
       case "project-open": this.did("home-open"); return;
@@ -241,9 +243,20 @@ export class Brain {
     if (this.pending && t - this.pending.at > STUCK_KEEP_MS) this.pending = null;
     if (level === "off") this.pending = null;
     // quiet rules (they always win; a question he asked himself is answered at once)
-    const quiet = v.writing || v.busy || v.playing || f.cardsUp.size > 0 || (v.aiMaking && v.aiOpen);
+    const quiet = v.writing || v.busy || f.cardsUp.size > 0 || (v.aiMaking && v.aiOpen);
     if (quiet && !askedNow) return null;
     if (!askedNow && t - f.placeSince < LOOK_FIRST_MS) return null;
+    // (Dec 4, PM's test: a tip showed while a looping clip played) NO TIP WHILE A CLIP PLAYS. The one exception: the two-ways
+    // must-read after his first animation, once he has watched it (a clip that loops would otherwise never let it come).
+    if (v.playing && !askedNow) {
+      const tw = "two-ways";
+      if (this.current?.tip.id === tw && this.wants(tw, v, t)) return this.current.tip;
+      if (level === "full" && !this.learned(tw) && !this.closedVisit.has(tw) && this.wants(tw, v, t)) {
+        const tip = this.tip(tw, v);
+        if (tip.targets.some((k) => v.visible(k))) { this.current = { tip, shownAt: t, asked: false }; return tip; }
+      }
+      return null;
+    }
     this.checkLost(v);
     const onScreen = (tip: Tip) => !tip.targets.length || tip.targets.some((k) => v.visible(k));
     // a tip that is up stays up while it still fits (no jumping from tip to tip), unless a stuck moment or must-read comes
@@ -291,7 +304,8 @@ export class Brain {
     const f = this.f, ed = v.place === "editor";
     switch (id) {
       case "gate-price": return v.planCard;
-      case "two-ways": return ed && v.hasAnimation && f.landedAt > -Infinity && (f.watched || t - f.landedAt >= 20_000) && !v.aiOpen && !v.multiFrame;
+      // (after his first animation: it just landed, or he opened one he made and watched it)
+      case "two-ways": return ed && v.hasAnimation && (f.watched || (f.landedAt > -Infinity && t - f.landedAt >= 20_000)) && !v.aiOpen && !v.multiFrame;
       case "mf-step1": return ed && v.multiFrame && !v.mfWaiting;
       case "mf-step2": return ed && v.multiFrame && v.mfWaiting;
       case "mf-check": return ed && f.mfDoneAt > -Infinity && !v.mfWaiting;

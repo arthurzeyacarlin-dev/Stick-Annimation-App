@@ -83,7 +83,7 @@ function readView(pathname: string): View {
     hasAnimation: Boolean(s?.hasAnimation),
     aiOpen, aiMaking: /^(running|finishing)$/.test(s?.busy ?? ""), aiTalking: s?.busy === "thinking",
     planCard: Boolean(s?.waiting) && Boolean(document.querySelector("[data-v1-gate]")),
-    playing: playingNow && Date.now() - playingSince < 14_000,   // (about one whole play, then it's no longer "busy")
+    playing: playingNow,   // (Dec 4: the whole time it plays, a looping clip too: no tip then)
     busy, writing: userIsWriting(),
     multiFrame: document.body.dataset.multiFrame === "on",
     mfWaiting: Boolean(document.querySelector("[data-v1-fix-range-go]:not(:disabled)")),
@@ -177,12 +177,17 @@ export function NextTip() {
   useEffect(() => {
     // (Dec 4) Multi-Frame's own moments, heard from its panel's tags (V1FixBar.tsx is not changed for it): turned on, a change
     // waiting for the blue button, done
-    const mfWas = { on: false, waiting: false, done: false };
+    const mfWas = { on: false, waiting: false, done: false, watched: false, wasPlaying: false, playedFor: 0 };
     const look = () => {
       const brain = currentBrain();
       const seen = readView(pathRef.current);
       const doneNow = Boolean(document.querySelector(".fxp-done, [data-v1-fix-done]"));
       const changed = Boolean(document.querySelector("[data-v1-fix-range-go]"));
+      // he WATCHED it: about 10 s of play (a clip that loops never ends by itself), or he stopped it after it ran a bit
+      const playedFor = playingSince ? Date.now() - playingSince : 0;
+      if (brain && ((seen.playing && playedFor >= 10_000 && !mfWas.watched) || (!seen.playing && mfWas.playedFor >= 2_000 && !mfWas.watched))) { brain.note({ kind: "watched" }); mfWas.watched = true; }
+      if (!seen.playing && !mfWas.wasPlaying) mfWas.watched = false;
+      mfWas.wasPlaying = seen.playing; mfWas.playedFor = playedFor;
       if (brain) {
         if (seen.multiFrame && !mfWas.on) brain.note({ kind: "mf-on" });
         if (changed && !mfWas.waiting) brain.note({ kind: "mf-change-waiting" });   // (the change is made: its blue button is there)

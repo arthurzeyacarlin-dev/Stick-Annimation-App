@@ -63,7 +63,7 @@ test("Story A: animate right away - quiet on Home, must-read on the first plan c
   s.go(1000); assert.equal(s.pick(), "ai-making", "closed the window while it makes: told once");
   s.at({ aiMaking: false, hasAnimation: true }); s.say({ kind: "landed" }, { kind: "card-up", id: "its-yours" });
   s.go(30_000); assert.equal(s.pick(), null, "the It's yours card is up: no second card");
-  s.say({ kind: "card-down", id: "its-yours" }, { kind: "played" });
+  s.say({ kind: "card-down", id: "its-yours" }, { kind: "played" }, { kind: "watched" });
   s.go(1000); assert.equal(s.pick(), "two-ways", "Must-read #2 after the card is gone and he watched");
   s.say({ kind: "press" }, { kind: "mf-on" });
   s.at({ multiFrame: true }); s.go(1000);
@@ -232,4 +232,29 @@ test("after pressing a tip's own button, the next must-read comes at once (no 20
   s.say({ kind: "closed", id: "two-ways", how: "action" }, { kind: "mf-on" });
   s.at({ multiFrame: true }); s.go(500);
   assert.equal(s.pick(), "mf-step1");
+});
+
+test("(Dec 4, PM's test) no tip while a clip plays, even a looping one; the two ways still come once he has watched it", () => {
+  const s = setup();
+  s.at({ place: "editor", hasAnimation: true }); s.go(3000);
+  s.say({ kind: "landed" }, { kind: "card-up", id: "its-yours" }); s.go(2000);
+  s.say({ kind: "card-down", id: "its-yours" });   // closed "It's yours" quickly
+  s.say({ kind: "press" }, { kind: "played" }); s.at({ playing: true });
+  for (let i = 0; i < 9; i += 1) { s.go(1000); assert.equal(s.pick(), null, `${i + 1} s into the first play: quiet`); }
+  s.say({ kind: "watched" }); s.go(500);
+  assert.equal(s.pick(), "two-ways", "watched once (it loops on): the two ways, once");
+  s.say({ kind: "closed", id: "two-ways", how: "got-it" });
+  for (let i = 0; i < 60; i += 1) { s.go(1000); const got = s.pick(); assert.equal(got, null, `looping, ${i} s: ${got}`); }
+  s.at({ playing: false }); s.go(30_000); assert.equal(s.pick(), "timeline", "after he stops it, the next tip may come");
+});
+
+test("asking the AI again after the first clip does not skip the two ways; reopening that project later still gets them", () => {
+  const s = setup();
+  s.at({ place: "editor", hasAnimation: true, aiOpen: true }); s.go(3000);
+  s.say({ kind: "landed" }, { kind: "ai-sent", text: "make him jump higher" });
+  assert.equal(s.brain.learned("two-ways"), false);
+  const later = new Brain({ ...s.brain.record }, () => s.now());
+  later.pick({ ...viewOf(s), aiOpen: false, planCard: false, hasAnimation: true });
+  s.go(4000); later.note({ kind: "watched" });
+  assert.equal(later.pick({ ...viewOf(s), aiOpen: false, planCard: false, hasAnimation: true })?.id, "two-ways");
 });

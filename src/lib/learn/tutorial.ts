@@ -62,7 +62,7 @@ export class Tutorial {
     if (!this.active) return;
     const s = this.record.step;
     if (what === "done" && s === "end") { this.close(); return; }
-    if (what === "next") { if (s === "home") this.go("ask"); else if (s === "editor") this.go("watch"); return; }
+    if (what === "next") { if (s === "home") this.go("ask"); else if (s === "editor") this.go("watch"); else if (s === "ai-edit-wait") this.go("longer"); else if (s === "longer-wait") this.go("export-open"); return; }
     if (s === "edit-pick" && (what === "mf" || what === "ai")) { this.go(what === "mf" ? "mf-on" : "ai-edit"); return; }
     if (what === "skip") { if (NUMBER[s] === 4) this.go("longer"); else if (NUMBER[s] === 5) this.go("export-open"); }
   }
@@ -95,7 +95,7 @@ export class Tutorial {
   /** the coach card for the step he is on (null = nothing to show: not active, or the welcome/end cards, which the screen draws itself) */
   coach(v: { place: Place; phone: boolean; aiOpen: boolean; planCard: boolean; hasAnimation: boolean }): Coach | null {
     if (!this.active || this.record.step === "end") return null;
-    const s = this.record.step, n = NUMBER[s], where: Coach["where"] = s === "home" ? "home" : s === "ask" ? (v.place === "editor" && v.aiOpen ? "editor" : "home") : s === "plan" || s === "making" ? "any" : s === "export-go" ? "export" : "editor";
+    const s = this.record.step, n = NUMBER[s], where: Coach["where"] = s === "home" ? "home" : s === "ask" ? (v.place === "editor" && v.aiOpen ? "editor" : "home") : s === "plan" || s === "making" ? "editor" : s === "export-go" ? "export" : "editor";
     const c = (title: string, text: string, lit: string[], buttons: Coach["buttons"] = [], dim = false): Coach => ({ id: s, n, of: STEPS, title, text, lit, dim, where, buttons });
     const skip = { label: "Skip this step", do: "skip" as const };
     const twoCant = this.cant >= 2;
@@ -107,8 +107,9 @@ export class Tutorial {
         return c("Tell the AI what happens", "Type anything, like 'a stick figure does a backflip', then press Animate. Nothing is made yet: you see a plan and its price first.", ['[data-tour="animate-home"]'], [{ label: "Give me an idea", do: "idea" }], true);
       case "plan":
         if (this.failed) return c("That didn't work, and no credits were used", "Press Try again, or say it a bit differently.", ['form[aria-label="AI Animator message composer"]']);
-        if (!v.planCard) return c("The AI is writing your plan…", "One moment. If it asks you a question, pick an answer and press Continue.", ["[data-v1-question]", "[data-v1-gate]"]);
-        return c("This is the plan and its price", "Nothing is made and no credits are used until you say yes. Not right? Press Change it and say what should be different. Right? Press Animate.", ["[data-v1-show-picture]", "[data-v1-gate] [data-v1-animate]", "[data-v1-gate]"], [], true);
+        if (!v.aiOpen && !v.planCard) return c("Your plan is in the AI box", "Press the AI box at the top to open it and see your plan.", [".ai-top-field", '[data-pe-tab="ai"]']);
+        if (!v.planCard) return c("Waiting for your plan…", "It comes in a moment. If the AI asks a question, pick an answer and press Continue. Nothing coming? Type what you want in the box below and send it again.", ["[data-v1-question]", "[data-v1-gate]", 'form[aria-label="AI Animator message composer"]']);
+        return c("This is the plan and its price", "Nothing is made and no credits are used until you say yes. Not right? Press Change it and say what should be different. Right? Press the blue button.", ["[data-v1-show-picture]", "[data-v1-gate] button.v1-primary", "[data-v1-gate]"], [], true);
       case "making":
         if (this.failed) return c("That didn't work, and no credits were used", "Press Try again, or say it a bit differently.", ['form[aria-label="AI Animator message composer"]']);
         return c("Your animation is being made", "This takes a minute or two. The whole way, so you know what comes next: Animate → Watch → Change it → Make it longer → Export.", []);
@@ -117,9 +118,11 @@ export class Tutorial {
       case "edit-pick":
         return c("Now edit your video", "Two ways: Multi-Frame (free) - change one thing on ONE frame and it does it on every frame. Or ask the AI - say what to change; you see the price first.", ['[data-tour="fix-frames"]', ".ai-top-field"], [{ label: "Multi-Frame", do: "mf", main: true }, { label: "Ask the AI", do: "ai" }, skip]);
       case "ai-edit":
-        return c("Ask the AI to change it", "Type what to change, like 'make him jump higher', and send it. You see the plan and its price before anything is made.", [".ai-top-field", 'form[aria-label="AI Animator message composer"]', '[data-pe-tab="ai"]'], [skip]);
+        return c("Ask the AI to change it", "Type what to change, like 'make him jump higher', and send it. You see the plan and its price before anything is made.", v.aiOpen ? ['form[aria-label="AI Animator message composer"]'] : [".ai-top-field", '[data-pe-tab="ai"]'], [skip]);
       case "ai-edit-wait":
-        return c("The AI is on it", "Check the plan and its price, then press Animate. Your changed animation lands on the canvas.", ["[data-v1-gate] [data-v1-animate]", "[data-v1-gate]"], [skip]);
+        // (Dec 4, 21:41: "make him wave faster" was done at once, for free - no plan, no Animate, nothing "landed": the step needs its own way on)
+        if (!v.aiOpen && !v.planCard) return c("The AI's answer is in the AI box", "Press the AI box at the top to see it. A plan with a price? Press Animate. Already changed? Press It's done.", [".ai-top-field", '[data-pe-tab="ai"]'], [{ label: "It's done", do: "next", main: true }, skip]);
+        return c("The AI is on it", "A plan with a price? Press Animate, and your changed animation lands on the canvas. Already changed? Press It's done.", ["[data-v1-gate] button.v1-primary", "[data-v1-gate]"], [{ label: "It's done", do: "next", main: true }, skip]);
       case "watch":
         return c("It's yours. Watch it.", "These are real frames on your canvas. Press Play (or Space).", [".ai-landed-primary", '[data-tour="play"]']);
       case "mf-on":
@@ -132,7 +135,7 @@ export class Tutorial {
       case "longer":
         return c("Make it longer", "Now press here and say what happens next, like 'Then he bows'. You see the price before anything is made.", ['[data-tour="longer"]', ".ai-top-field", '[data-pe-tab="ai"]'], [skip]);
       case "longer-wait":
-        return c("Making the next part…", "It is added to the end of your animation. This takes a minute or two.", []);
+        return c("Making the next part…", "Check the plan and its price, then press Animate: it is added to the end of your animation. Already done? Press It's done.", ["[data-v1-gate] button.v1-primary"], [{ label: "It's done", do: "next", main: true }]);
       case "export-open":
         return c("Your video is done: export it", "Exporting is free. Press Export.", ['[data-tour="editor-export"]']);
       case "export-go":

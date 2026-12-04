@@ -195,7 +195,8 @@ const lostRuns = (unseen: readonly number[], l: Last, sp: readonly number[], gon
 /** how long the first search of a clip can take (measured in the app: 195 frames 15 s, 411 frames 31 s); every later one is quicker */
 /** (Dec 3 night) a clip painted all over (a cave, a beach) is slower to read and to write: about a minute, not 15 seconds. Told from his own frame's picture */
 const heavyClip = { now: false }, paintedAll = (pic: { width: number; height: number; data: ArrayLike<number> }) => { let on = 0, n = 0; for (let i = 3; i < pic.data.length; i += 4 * 997) { n += 1; if (pic.data[i] > 200) on += 1; } return n > 0 && on / n > 0.5; };
-const firstWait = (frames: number) => (frames < 40 ? "" : ` The first time on a clip can take about ${5 * Math.max(1, Math.round((frames * (heavyClip.now ? 0.29 : 0.077)) / 5))} seconds.`);
+/** (Dec 4, 20:30 review) "64 of 242", a bar, and the time left from the AI tracker's own measured speed */
+const counter = (f: { found: number; of: number; left: number }) => <><b data-v1-fix-count="">{f.found} of {f.of}</b><span className="fxb-findbar" aria-hidden="true"><i style={{ width: `${Math.round((100 * f.found) / Math.max(1, f.of))}%` }} /></span>{f.left > 0 ? `about ${f.left} s left` : ""}</>;
 /** the frames it is on, in words: "frames 28-30", "frame 12, frames 40-44" */
 const framesWords = (sp: readonly number[], unseen: readonly number[], own: number): string => {
   const no = new Set(unseen), runs: string[] = []; let s0 = -1;
@@ -375,6 +376,10 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   // around his correction are looked at again from it. stay = "it doesn't move" (same place on every frame, no box).
   const stay = false;      // (the "it doesn't move" tick box: taken out Nov 28 21:17 - "only keep the buttons that are priorities")
   const [finding, setFinding] = useState(false);
+  // (Dec 4, 20:30 review: "about 20 seconds" was never true) THE REAL COUNTER while it is finding: pictures done by the AI tracker, of how many,
+  // and the time left from its own measured speed - asked once a second, never a fixed guess
+  const [findCount, setFindCount] = useState<{ found: number; of: number; left: number } | null>(null);
+  const findCtl = useRef<AbortController | null>(null);
   // (Dec 3 night, rows 6b and 6c) does his drawing go with the figure or stay with the scenery? What was found, and what he said with the two buttons
   const [onScene, setOnScene] = useState<boolean | null>(null), sceneRef = useRef<boolean | null>(null), whereRef = useRef<{ frame: number; where: "him" | "scenery" } | null>(null);
   sceneRef.current = onScene;
@@ -1089,6 +1094,8 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   const previewsRef = useRef<Record<number, { x: number; y: number; w: number; h: number; bits: string }>>({});
   const findAll = useCallback(async () => {
     const c = controller(), l = last.current; if (!c || !l || l.own || l.remove || !l.smart) return;
+    // (Dec 4, 20:30 review) a new look stops the old question (the AI tracker on the server stops by itself: the newest mark wins)
+    findCtl.current?.abort(); const ctl = new AbortController(); findCtl.current = ctl;
     setFinding(true); previewsRef.current = {};   // (what was found for another change is not shown in the colour of this one)
     // (Nov 30, Arthur: "it's taking literally forever") his change was looked at afresh while this was still finding (he went to
     // another frame, drew again): this answer is for the old look and is dropped - and the finding STARTS AGAIN for the new one by
@@ -1106,22 +1113,30 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
         for (let f = 0; f < l.count; f += 1) { if (f === l.frame || keys.has(f)) continue; if (f < lo || f > hi) { if (movesRef.current[f]) next[f] = movesRef.current[f]; continue; } const q = byPicture.get(pic(f)); if (q) next[f] = [q[1], q[2], q[3] ?? 0, q[4] ?? 1]; }
         setMoves(l.smart ? next : smoothPose(next, keys, l.frame));
       };
-      if (l.count > 70) {
-        const lo = Math.max(0, l.frame - 30), hi = Math.min(l.count - 1, l.frame + 30);
-        const near = await c.findPlaces(ready.n, [ready.op], { from: pic(lo), to: pic(hi) });
-        if (dropped()) return;
-        if (typeof near !== "string" && near.previews) previewsRef.current = { ...near.previews };
+      // (Dec 4, 20:30 review) 8 frames each side first, then 30, then all: the AI tracker sends the pictures near his first
+      for (const r of [8, 30]) if (l.count > 2 * r + 10) {
+        const lo = Math.max(0, l.frame - r), hi = Math.min(l.count - 1, l.frame + r);
+        const near = await c.findPlaces(ready.n, [ready.op], { from: pic(lo), to: pic(hi) }, undefined, ctl.signal);
+        if (ctl.signal.aborted || dropped()) return;
+        if (typeof near !== "string" && near.previews) previewsRef.current = { ...previewsRef.current, ...near.previews };
         if (typeof near !== "string") show(near.places, lo, hi);
       }
-      const got = await c.findPlaces(ready.n, [ready.op], { from: pic(0), to: pic(l.count - 1) });
-      if (dropped()) return;
+      const got = await c.findPlaces(ready.n, [ready.op], { from: pic(0), to: pic(l.count - 1) }, undefined, ctl.signal);
+      if (ctl.signal.aborted || dropped()) return;
       foundFor.current = l;
       if (typeof got !== "string" && got.previews) previewsRef.current = { ...got.previews };
       if (typeof got === "string") { say(got); return; }   // (it could not look just now: said, and he can place the box himself or look again)
       show(got.places, 0, l.count - 1);
-    } catch { foundFor.current = l; }
-    finally { setFinding(false); }
+    } catch { if (!ctl.signal.aborted) foundFor.current = l; }
+    finally { if (findCtl.current === ctl) setFinding(false); }
   }, [controller, lookFor, say]);
+  useEffect(() => {
+    if (!finding) { setFindCount(null); return; }
+    const c = controller(), n = c?.current.snapshot?.current ?? 0; let stop = false;
+    const ask = async () => { if (stop || !c || !n) return; const p = await c.findProgress(n); if (!stop) setFindCount(p && !p.done ? { found: p.found, of: p.of, left: Math.round((p.of - p.found) * p.sPerPicture) } : null); };
+    void ask(); const t = window.setInterval(() => { void ask(); }, 1000);
+    return () => { stop = true; window.clearInterval(t); };
+  }, [finding, controller]);
   againRef.current = () => { void findAll(); };
   // LIVE, 2: he dragged the box right on frame k: the frames around it are looked at again FROM there (up to half-way to the next
   // frame he placed, on either side; everything, when there is none)
@@ -1613,13 +1628,13 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
               {!l.remove && <div className="fxp-step" data-now="">
                 <i>2</i>
                 <div><b>{l.own || l.show ? "Show where it goes" : !l.smart ? "Show me the thing" : "Check the blue box"}</b>
-                  {l.show ? <span data-v1-fix-auto="" data-v1-fix-show="">{finding ? <><i className="fxb-spin" aria-hidden="true" /> Looking what it belongs to…{firstWait(n)}</>
+                  {l.show ? <span data-v1-fix-auto="" data-v1-fix-show="">{finding ? <><i className="fxb-spin" aria-hidden="true" /> Looking what it belongs to…{findCount ? <> {counter(findCount)}</> : null}</>
                     : Object.keys(guideRef.current).length ? <>{onScene ? "It stays there, and who walks by goes in front of it" : "It rides along"}: it is on <b>{n - unseen.length} of {n}</b> frames. Slide through. Where it's wrong, drag the <b>blue box</b> right, and I correct the frames around it. Grey frames are left alone.</>
                       : <>Slide to another frame and drag the <b>blue box</b> where it goes. Do that on a few frames: I fill in the ones in between. {keysRef.current.size ? <>It is on <b>{n - unseen.length} of {n}</b> frames now. Frames before your first and after your last one are left alone.</> : <>Nothing is set yet.</>}</>}</span>
                   : !l.smart && !l.own ? <span data-v1-fix-auto="" data-v1-fix-teach="">Put the <b>blue box</b> around the thing you want changed: drag it by its label, pull its sides to make it fit. I learn from your box and make the change myself on every frame. I never copy your drawing.</span>
                   : !live ? <span data-v1-fix-auto="">It goes in the same place on every frame you choose.</span>
                     : l.own ? <span data-v1-fix-auto="">Slide through the frames. Drag the <b>blue box</b> where it should be: I do the frames in between.</span>
-                    : waiting ? <span data-v1-fix-auto="" data-v1-fix-finding=""><i className="fxb-spin" aria-hidden="true" /> Finding it on every frame…{firstWait(n)}</span>
+                    : waiting ? <span data-v1-fix-auto="" data-v1-fix-finding=""><i className="fxb-spin" aria-hidden="true" /> {findCount ? <>Finding it… {counter(findCount)}</> : "Finding it on every frame…"}</span>
                     : unseen.length ? (() => { const it = (l?.smart?.many ?? 1) > 1 ? "them" : "it", on = n - unseen.length, holes = missedInside(unseen, l.frame, sp);
                       // (Nov 30, Arthur: "if there's something for a few frames he thinks there needs to be 100 frames") where it is NOT, it
                       // simply is not there: said so, and nothing is asked of him there. Only a frame in the MIDDLE of where it is, that it
@@ -1775,6 +1790,8 @@ body[data-multi-frame="on"] [data-workspace-tool] { outline: 1.5px solid var(--d
 .fxb-card .fxb-x { border-color: transparent; background: transparent; color: var(--da-muted, #b4b4bd); padding: 3px 8px; font-size: 16px; line-height: 1; min-height: 30px; min-width: 30px; border-radius: 8px; }
 .fxb-card .fxb-x:hover:not(:disabled) { background: var(--da-hover, #3a3a41); border-color: var(--da-hover, #3a3a41); color: #fff; box-shadow: var(--da-glow-hover, inset 0 1px 0 rgba(255, 255, 255, .09), 0 0 16px rgba(255, 255, 255, .05)), 0 0 14px rgba(255, 255, 255, .12); }
 @keyframes fxb-spin { to { transform: rotate(360deg); } }
+.fxb-findbar { display: inline-block; vertical-align: middle; width: 72px; height: 6px; margin: 0 6px; border-radius: 3px; background: rgba(127, 127, 140, .25); overflow: hidden; }
+.fxb-findbar > i { display: block; height: 100%; background: var(--da-accent, #0066ff); transition: width .4s linear; }
 /* THE MULTI-FRAME PANEL (top of the Properties panel): the app's own gray card, its own blue, its own buttons */
 .workspace-properties-scroll:not([data-workspace-right-panel-content="properties"]) > [data-multi-frame-panel] { display: none !important; }
 .fxp { box-sizing: border-box; margin: 0 0 14px; padding: 12px; display: flex; flex-direction: column; gap: 10px; border-radius: 12px; border: 1px solid var(--da-accent, #0066ff); background: var(--da-panel, #1a1a1e); color: var(--da-text, #f5f5f6); font: 13px/1.4 var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif); box-shadow: 0 0 18px rgba(0, 102, 255, .22); }

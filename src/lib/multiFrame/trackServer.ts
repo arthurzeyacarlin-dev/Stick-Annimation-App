@@ -13,7 +13,7 @@ import { twinRun, twinsOf } from "./twinTrack.ts";
 import { cleanOf } from "./bodyGuide.ts";
 import { goneStill } from "./goneStill.ts";
 import { cameraOf, moves, slideMask, stillHalf, stillSeen } from "./cameraShift.ts";
-import { inside, partOf, rideMark, samAsk, samPrepare, samReady } from "./samTrack.ts";
+import { inside, partOf, rideMark, samPrepare, samReady, samRun, type SamRun } from "./samTrack.ts";
 import { headThing } from "./headPart.ts";
 import { manThing } from "./manPart.ts";
 import { betterFrame, seatsOf } from "./betterFrame.ts";
@@ -45,7 +45,7 @@ function segPool(size = Math.max(1, Math.min(3, cpus().length - 2))) {
 }
 
 export type TrackSeed = { own: number; x: number; y: number; w: number; h: number; bits: string; /** (Dec 3) he rubbed it out: it goes */ gone?: boolean; /** (movePlace.ts) it is moved, made bigger or turned: a head is told by the head helper first */ moved?: boolean };
-export type Tracked = { /** (movePlace.ts) the thing whole, as it is on his frame: for frames where a part of it lies outside the picture */ whole?: Promise<Whole | null>; colours?: Promise<Float32Array | null>; look?: Promise<{ x: number; y: number; w: number; h: number; data: Uint8Array } | null>; seats?: () => Promise<Map<number, [number, number]> | null>; /** (movePlace.ts) where the thing's middle is on every frame, how far it is turned and how much bigger it is against his frame, and whether someone stands in front of it */ mids?: Map<number, [number, number]>; turns?: Map<number, number>; bigs?: Map<number, number>; under?: boolean; /** painted as a black line or black shape (isInk) */ ink?: boolean; /** (Dec 3) a still thing that goes: the place it stands on, on the frames where it stands there */ gone?: Map<number, HalfMask>; /** (Dec 2) the jump tracker + the judge: what the one answer is made from */ way?: string; /** (Dec 2) it is a part of a body: an arm, a leg, the body line */ body?: BodyThing; jump?: { map: JumpMap; facts: JumpFact[]; old: Map<number, HalfMask>; still: boolean; /** it has look-alikes: followed together with them, by movement */ twins?: ReturnType<typeof twinsOf>; w: number; h: number }; graph?: { brain: Brain; inStroke: (x: number, y: number) => boolean }; label?: { pal: Uint8Array; dark: boolean }; limb?: LimbModel; part?: { model: PartModel; wholes: Map<number, HalfMask>; tips: Map<number, number>; w: number; h: number }; masks: Map<number, HalfMask>; lost: Set<number>; mid: number; mk?: Makeup; memory?: Memory; unsure?: Set<number>; still?: Promise<Still | null>; /** (Dec 4, cameraShift.ts) the camera on every picture from his picture (full pixels): the clean place slides along */ cam?: ({ x: number; y: number; fit: number } | null)[]; wait?: (a: number, b: number) => Promise<void>; done?: Promise<void>; live?: (i: number) => HalfMask | null };
+export type Tracked = { /** (movePlace.ts) the thing whole, as it is on his frame: for frames where a part of it lies outside the picture */ whole?: Promise<Whole | null>; colours?: Promise<Float32Array | null>; look?: Promise<{ x: number; y: number; w: number; h: number; data: Uint8Array } | null>; seats?: () => Promise<Map<number, [number, number]> | null>; /** (movePlace.ts) where the thing's middle is on every frame, how far it is turned and how much bigger it is against his frame, and whether someone stands in front of it */ mids?: Map<number, [number, number]>; turns?: Map<number, number>; bigs?: Map<number, number>; under?: boolean; /** painted as a black line or black shape (isInk) */ ink?: boolean; /** (Dec 3) a still thing that goes: the place it stands on, on the frames where it stands there */ gone?: Map<number, HalfMask>; /** (Dec 2) the jump tracker + the judge: what the one answer is made from */ way?: string; /** (Dec 2) it is a part of a body: an arm, a leg, the body line */ body?: BodyThing; jump?: { map: JumpMap; facts: JumpFact[]; old: Map<number, HalfMask>; still: boolean; /** it has look-alikes: followed together with them, by movement */ twins?: ReturnType<typeof twinsOf>; w: number; h: number }; graph?: { brain: Brain; inStroke: (x: number, y: number) => boolean }; label?: { pal: Uint8Array; dark: boolean }; limb?: LimbModel; part?: { model: PartModel; wholes: Map<number, HalfMask>; tips: Map<number, number>; w: number; h: number }; masks: Map<number, HalfMask>; lost: Set<number>; mid: number; mk?: Makeup; memory?: Memory; unsure?: Set<number>; still?: Promise<Still | null>; /** (Dec 4, cameraShift.ts) the camera on every picture from his picture (full pixels): the clean place slides along */ cam?: ({ x: number; y: number; fit: number } | null)[]; wait?: (a: number, b: number) => Promise<void>; done?: Promise<void>; live?: (i: number) => HalfMask | null; /** (Dec 4) the AI tracker: what was asked, and the facts he gave on other frames (his drags) */ ai?: AiAsk };
 type SharpLike = (input: string) => { metadata(): Promise<{ width?: number; height?: number }>; flatten(o: { background: string }): { resize(w: number, h: number, o: object): { raw(): { toBuffer(o: { resolveWithObject: true }): Promise<{ data: Buffer; info: { width: number; height: number; channels: number } }> } } } };
 
 const kept = keep("old tracks", () => [] as { key: string; value: Promise<Tracked | null> }[]);
@@ -316,6 +316,95 @@ export function enoughFound(found: Map<number, unknown>, count: number, own: num
   return run >= Math.max(12, 0.1 * count) && found.size >= Math.max(12, 0.15 * count);
 }
 
+/** (Dec 4) the AI tracker's question, kept on its answer: his drags on other frames go back to Meta as facts */
+type AiAsk = { ask: HalfMask; mark: HalfMask; more: { picture: number; mask: HalfMask }[]; hw: number; hh: number; small: boolean; part: number };
+const forgetTrack = (key: string): void => { for (let i = judged.length - 1; i >= 0; i -= 1) if (judged[i].key === key) judged.splice(i, 1); };
+type Cand = { name: string; ask: HalfMask; masks: Map<number, HalfMask>; scores: Map<number, number> };
+/** the three answers of one run, in the order they are tried: his mark first; when his mark is only a PART of something bigger (a scratch on
+ *  an excavator's body, partOf >= 0.3) the whole thing first, as before */
+function candidatesOf(run: SamRun, mark: HalfMask, filled: HalfMask | null, part: number): Cand[] {
+  const m: Cand = { name: "mark", ask: mark, masks: run.masks, scores: run.scores };
+  const w: Cand | null = run.whole && run.groups.includes("whole") ? { name: "whole thing", ask: run.whole, masks: run.wholeMasks, scores: run.wholeScores } : null;
+  const f: Cand | null = filled && run.groups.includes("filled") ? { name: "filled in", ask: filled, masks: run.filledMasks, scores: run.filledScores } : null;
+  return (part >= 0.3 ? [w, m, f] : [m, f, w]).filter((c): c is Cand => c !== null);
+}
+/** (Dec 4, 20:30 review, step 3: "holds 0.04" on a thin line) does Meta's answer hold what he asked - judged at META'S OWN GRAIN. Meta answers
+ *  on a coarse grid (at size 384 one square is ~5-10 half pixels), so a line thinner than a square comes back as a band, or not at all on his
+ *  own picture (there Meta only echoes his mark on its grid). 0..1 = the share of what he asked that lies within one grid square (grow, half
+ *  pixels) of Meta's answer on his picture - or, when that is empty or too thin, on the picture right next to it. Nothing hard-coded: the
+ *  grid comes from the service. */
+export function holdsOf(ask: HalfMask, t0: HalfMask | undefined, grow = 0, near: (HalfMask | undefined)[] = []): number {
+  let best = 0; for (const t of [t0, ...near]) { if (!t?.count) continue; best = Math.max(best, inside(ask, grown(withInside(t), grow))); if (best >= 0.5) break; }
+  return best;
+}
+/** the mask grown by r half pixels on every side (a square round every pixel) */
+export function grown(m: HalfMask, r: number): HalfMask {
+  if (r <= 0) return m;
+  const w = m.w + 2 * r, h = m.h + 2 * r, row = new Uint8Array(w * m.h), out = new Uint8Array(w * h); let count = 0;
+  // (a pixel x of the mask lights x .. x + 2r of the grown one: first along the rows, then down the columns)
+  for (let y = 0; y < m.h; y += 1) { let until = -1; for (let x = 0; x < w; x += 1) { if (x < m.w && m.m[y * m.w + x]) until = x + 2 * r; if (until >= x) row[y * w + x] = 1; } }
+  for (let x = 0; x < w; x += 1) { let until = -1; for (let y = 0; y < h; y += 1) { if (y < m.h && row[y * w + x]) until = y + 2 * r; if (until >= y) { out[y * w + x] = 1; count += 1; } } }
+  return { x0: m.x0 - r, y0: m.y0 - r, w, h, m: out, count };
+}
+/** Meta's answer for one candidate, checked: not sure where Meta's own score is low (unsureBelow) or it jumped to something else
+ *  (jumpyFrames) - those pictures are grey; the edges steadied (voteFlicker). Facts (his drags) are kept as he gave them. */
+function checked(c: Cand, count: number, own: number, facts: { picture: number; mask: HalfMask }[] = []): { st: Map<number, HalfMask>; grey: Set<number> } {
+  const st = new Map(c.masks), grey = new Set<number>(), fact = new Set(facts.map((f) => f.picture));
+  const cut = unsureBelow(c.scores, st); for (const [i, v] of c.scores) if (i !== own && !fact.has(i) && v < cut && st.delete(i)) grey.add(i);
+  const bad = jumpyFrames(st, own, count); for (const i of bad) if (!fact.has(i)) { st.delete(i); grey.add(i); }
+  if (bad.size) console.log("[multi-frame] AI tracker self-check: not sure on", bad.size, "pictures (it jumped to something else)");
+  const v = voteFlicker(st, count); if (v) console.log("[multi-frame] AI tracker: steadied", v, "pictures");
+  for (const f of facts) { if (f.mask.count) st.set(f.picture, f.mask); else st.delete(f.picture); grey.delete(f.picture); }
+  return { st, grey };
+}
+/** (Dec 4, 20:30 review) THE AI TRACKER'S ANSWER from one run. It is handed back as soon as his own picture is in: the pictures near his come
+ *  as Meta finds them (wait / live); the checks that need the whole clip run when the run is done, and the pictures shown so far may then
+ *  turn grey. undefined = Meta did not answer (the old way); null = the run was stopped by a newer mark (nobody waits for it). */
+async function aiTracked(run: SamRun, o: { count: number; seed: TrackSeed; own: Half; mark: HalfMask; filled: HalfMask | null; part: number; read: (i: number) => Promise<Half>; readSeen: (i: number) => Promise<{ width: number; height: number; data: Uint8ClampedArray | Uint8Array }>; hw: number; hh: number; forget: () => void }): Promise<Tracked | null | undefined> {
+  const { count, seed, own, mark } = o;
+  await run.wait(seed.own, seed.own);
+  if (!run.found()) return run.stopped ? null : undefined;
+  const cands = candidatesOf(run, mark, o.filled, o.part), grain = run.grid ? Math.ceil(Math.max(o.hw, o.hh) / run.grid) : 0;
+  const holds = (c: Cand) => holdsOf(c.ask, c.masks.get(seed.own), grain, [c.masks.get(seed.own - 1), c.masks.get(seed.own + 1)]);
+  // (so far: the first answer that holds his mark on his own picture; the whole thing needs the whole clip for his mark to ride on it)
+  { const nb = seed.own < count - 1 ? seed.own + 1 : seed.own - 1; await run.wait(nb, nb); }   // (the picture right after his comes next in the stream)
+  const first = cands.find((c) => holds(c) >= 0.5) ?? cands[0], early = first.name !== "whole thing";
+  const m00 = early ? first.ask : mark;   // (on his own picture what he marked is the fact)
+  const out: Tracked = { way: "ai tracker", masks: new Map(), lost: new Set(), unsure: new Set(), mid: midOf(own, m00), mk: makeupOf(own, segment(own), m00), ...(seed.gone ? { gone: new Map<number, HalfMask>() } : {}) };
+  const zone = { x0: mark.x0, y0: mark.y0, w: mark.w, h: mark.h, m: mark.m };
+  // (taken off: the whole place goes back to what is behind it, and what he rubbed off on his picture goes with it - leftBits checks; own copies,
+  // the run's masks are shared with every other asker of the same mark)
+  const put = (i: number, m: HalfMask) => { const v = seed.gone ? { ...m, all: true, zone } : m; out.masks.set(i, v); out.gone?.set(i, v); };
+  let final = false;
+  out.done = (async () => {
+    const ok = await run.done;
+    const all = cands.map((c) => { const h = holds(c); return { c, h, ok: h >= 0.5 && enoughFound(c.masks, count, seed.own) }; });
+    const best = all.find((x) => x.ok) ?? [...all].sort((x, y) => y.h - x.h || y.c.masks.size - x.c.masks.size)[0], held = best.h >= 0.5, small = best.c.name === "whole thing";
+    let { st, grey } = held ? checked(best.c, count, seed.own) : { st: new Map<number, HalfMask>(), grey: new Set<number>() };
+    if (!held) for (let i = 0; i < count; i += 1) if (i !== seed.own) grey.add(i);   // (it does not hold what he marked on his own picture: nothing else is trusted)
+    // (the whole thing was followed: his mark rides on it, inside it only)
+    if (held && small) { const r = await firstThis(() => rideMark(o.read, count, seed.own, st, mark)).catch(() => null); if (r) { for (const i of st.keys()) if (!r.has(i)) grey.add(i); st = r; } }
+    st.set(seed.own, small || !held ? mark : best.c.ask);   // (step 3: on his own picture what he marked is the fact, not Meta's coarse echo of it)
+    out.masks.clear(); out.gone?.clear(); for (const [i, m] of st) put(i, m);
+    out.lost.clear(); out.unsure!.clear();
+    // (Meta said "not there" = not there; where it is not sure, or its whole answer is in doubt, the frame is grey - his drag there is a fact)
+    for (let i = 0; i < count; i += 1) if (!st.has(i)) { if (grey.has(i) || !best.ok || !ok) out.unsure!.add(i); else out.lost.add(i); }
+    const m0 = st.get(seed.own)!; out.mid = midOf(own, m0); out.mk = makeupOf(own, segment(own), m0);
+    out.ai = { ask: small ? mark : best.c.ask, mark, more: [], hw: o.hw, hh: o.hh, small, part: o.part };
+    final = true;
+    console.log(`[multi-frame] AI tracker: ${ok ? "" : "stopped early - "}used the ${best.c.name} (holds ${best.h.toFixed(2)} at Meta's grain of ${grain} px on his picture${small ? `, his mark rides on it: ${st.size}` : ""}), found on ${st.size} of ${count}, not sure on ${out.unsure!.size}${o.part ? `, part ${o.part.toFixed(2)}` : ""}`);
+    if (!ok) o.forget();   // (stopped or failed half-way: asked again next time)
+  })().catch((e) => { console.error("[multi-frame] AI tracker check:", e); final = true; });
+  // (before the whole clip is in: the pictures asked for, as Meta found them so far)
+  const soFar = (i: number) => (early && !final ? (i === seed.own ? first.ask : first.masks.get(i)) : undefined);
+  out.wait = async (a, b) => { const a2 = Math.max(0, a), b2 = Math.min(count - 1, b); await run.wait(a2, b2); if (final) return;
+    if (!early || run.ended || (a2 === 0 && b2 === count - 1)) { await out.done; return; }
+    for (let i = a2; i <= b2; i += 1) { const m = soFar(i); if (m) put(i, m); else if (run.found() && !out.masks.has(i)) out.lost.add(i); } };
+  out.live = (i: number) => out.masks.get(i) ?? soFar(i) ?? null;
+  Object.defineProperty(out, "still", { configurable: true, enumerable: true, get() { const p = (async () => { await out.done; const pick: number[] = []; for (let k = 0; k < 9; k += 1) pick.push(Math.round((k * (count - 1)) / 8)); return stillBehind(await Promise.all([...new Set(pick)].map(async (i) => ({ pic: await o.readSeen(i), hm: out.masks.get(i) ?? null }))), true); })(); Object.defineProperty(out, "still", { value: p, enumerable: true }); return p; } });
+  return out;
+}
+
 export function trackOn(sharp: SharpLike, file: (i: number) => string, count: number, seed: TrackSeed, readSeen: (i: number) => Promise<{ width: number; height: number; data: Uint8ClampedArray | Uint8Array }>): Promise<Tracked | null> {
   if (process.env.MF_NO_JUMP || count < 2) return trackOld(sharp, file, count, seed, readSeen);
   const key = `${stampOf(file(0))}|${seedKey(file(0), seed)}`, hit = judged.find((k) => k.key === key); if (hit) return hit.value;
@@ -325,39 +414,17 @@ export function trackOn(sharp: SharpLike, file: (i: number) => string, count: nu
     // Meta's SAM 2.1 (samTrack.ts). Not running, or its answer does not hold what he marked: everything below, as before.
     if (!seed.moved) {
       const inS = seedTest(seed), mark = om ?? (() => { const W = own.w, H = own.h; let x0 = W, y0 = H, x1 = -1, y1 = -1; const on: number[] = []; for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) { const q = y * W + x; if (inS(x, y) && own.rgb[3 * q] + own.rgb[3 * q + 1] + own.rgb[3 * q + 2] < 720) { on.push(q); x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); } } if (on.length < 12) return null; const w = x1 - x0 + 1, h = y1 - y0 + 1, m = new Uint8Array(w * h); for (const q of on) m[(((q / W) | 0) - y0) * w + (q % W) - x0] = 1; return { x0, y0, w, h, m, count: on.length } as HalfMask; })();
-      // (Dec 4, his excavator: a tiny scratch is no thing to follow) his mark is only a part of something bigger: the model picks the WHOLE
-      // thing, follows that, and his mark rides on it
-      const part = mark ? partOf(own, mark) : 0, askMeta = (m: HalfMask) => firstThis(() => samAsk(file, count, seed.own, m, hw, hh, [], part >= 0.3)).catch(() => null);
-      const judge = (a: Awaited<ReturnType<typeof samAsk>>) => { const st = a?.masks ?? null, ask = a?.whole && mark && a.whole.count >= 3 * mark.count ? a.whole : mark, t0 = st?.get(seed.own);
-        return { st, scores: a?.scores, ask, small: ask !== mark, t0, holds: Boolean(st && t0 && ask && inside(ask, withInside(t0)) >= 0.5 && enoughFound(st, count, seed.own)) }; };
-      let J = judge(mark ? await askMeta(mark) : null);
-      // (Dec 4, boxes drawn as thin outlines: Meta reads thin lines badly and its answer did not hold what he marked) asked ONCE more with the
-      // shape filled in - only then, so things whose "inside" is something else (a backpack's straps round his head) are asked as before
-      if (!J.holds && mark) { const filled = withInside(mark); if (filled.count >= 1.3 * mark.count) { const J2 = judge(await askMeta(filled)); if (J2.holds) J = J2; } }
-      const { st, ask, small, t0, holds } = J;
-      if (process.env.MF_SCORES && J.scores) { const v = [...J.scores.entries()].sort((a, b) => a[0] - b[0]); console.log("[multi-frame] scores", JSON.stringify(v.map(([k, x]) => `${k}:${x}`))); }
-      // (Dec 4, the robot) Meta's answer is checked before it is used: pictures where it jumped to something else are dropped (grey)
-      // (Dec 4) Meta's own score says something is there; under 1.5 it is unsure (measured on Arthur's robot: 5-7 when it holds a thing, about 1 while the robot transforms)
-      // (Dec 4, Arthur's jog text: Meta scores thin text low everywhere - about 1.6 - so "under 1.5" dropped pictures where the text WAS there, and the
-      // eraser then took those pictures as the clean place behind it and painted the text back) unsure = under 1.5 AND under half of what
-      // this clip's thing usually scores (the robot: usually ~7, so 1.5 as before; the text: usually ~1.6, so nothing dropped)
-      if (st && holds && J.scores) { const cut = unsureBelow(J.scores, st); for (const [i, v] of J.scores) if (i !== seed.own && v < cut) st.delete(i); }
-      if (process.env.MF_SCORES && st) console.log("[multi-frame] sizes", JSON.stringify([...st.entries()].sort((a, b) => a[0] - b[0]).filter(([k]) => k % 5 === 0).map(([k, m]) => `${k}:${m.count}`)));
-      if (st && holds) { const bad = jumpyFrames(st, seed.own, count); for (const i of bad) st.delete(i); if (bad.size) console.log("[multi-frame] AI tracker self-check: not sure on", bad.size, "pictures (it jumped to something else)"); const v = voteFlicker(st, count); if (v) console.log("[multi-frame] AI tracker: steadied", v, "pictures"); }
-      if (process.env.MF_DUMP && st) for (const i of process.env.MF_DUMP.split(",").map(Number)) { const m = st.get(i); console.log("[multi-frame] dump", i, m ? `${m.x0},${m.y0} ${m.w}x${m.h} n=${m.count}` : "none", "mark", mark ? `${mark.x0},${mark.y0} ${mark.w}x${mark.h} n=${mark.count}` : "-", "holds", holds); }
-      const sm = holds && small && st && mark ? await firstThis(() => rideMark(read, count, seed.own, st, mark)).catch(() => null) : st, m0 = holds ? sm?.get(seed.own) : t0;
-      console.log("[multi-frame] AI tracker:", { part: +part.toFixed(2), mark: mark?.count ?? 0, thing: small ? ask?.count : undefined, rides: small && sm ? sm.size : undefined });
-      if (holds && sm && m0 && mark && enoughFound(sm, count, seed.own)) {
-        if (seed.gone) for (const m of sm.values()) m.all = true;   // (taken off: the whole place goes back to what is behind it - where that place
-        // fits this picture round the hole (pieceTrack stillFits); Dec 4, the boxes: else the careful way, tile by tile)
-        // (Dec 4, specks) and what he rubbed off on his picture goes with it, wherever the thing still stands on that same place (leftBits checks)
-        if (seed.gone) for (const m of sm.values()) m.zone = { x0: mark.x0, y0: mark.y0, w: mark.w, h: mark.h, m: mark.m };
-        const lost = new Set<number>(); for (let i = 0; i < count; i += 1) if (!sm.has(i)) lost.add(i);
-        const out: Tracked = { way: "ai tracker", ...(seed.gone ? { gone: sm } : {}), masks: new Map(sm), lost, unsure: new Set(), mid: midOf(own, m0), mk: makeupOf(own, segment(own), m0), wait: async () => undefined, done: Promise.resolve(), live: (i: number) => sm.get(i) ?? null };
-        Object.defineProperty(out, "still", { configurable: true, enumerable: true, get() { const p = (async () => { const pick: number[] = []; for (let k = 0; k < 9; k += 1) pick.push(Math.round((k * (count - 1)) / 8)); return stillBehind(await Promise.all([...new Set(pick)].map(async (i) => ({ pic: await readSeen(i), hm: sm.get(i) ?? null }))), true); })(); Object.defineProperty(out, "still", { value: p, enumerable: true }); return p; } });
-        return out;
+      // (Dec 4, 20:30 review: one edit asked Meta 2-5 times, and when its answer "did not hold" the old followers ran after a minute of Meta)
+      // ONE run (samRun): his mark, the whole thing round it (his excavator: a scratch on a big body) and his mark filled in (boxes drawn as thin
+      // outlines) are three objects of the same pass. Meta replied = this is the answer, always; the old followers only when Meta is not there.
+      if (mark && (await samReady())) {
+        const part = partOf(own, mark), fill = withInside(mark), filled = fill.count >= 1.3 * mark.count ? fill : null;
+        const run = samRun(file, count, seed.own, mark, hw, hh, { filled });
+        const ai = await firstThis(() => aiTracked(run, { count, seed, own, mark, filled, part, read, readSeen, hw, hh, forget: () => forgetTrack(key) })).catch((e) => { console.error("[multi-frame] AI tracker:", e); return undefined; });
+        if (ai === null) { forgetTrack(key); return null; }   // (stopped: a newer mark on this clip - nobody waits for this one)
+        if (ai) return ai;
+        console.log("[multi-frame] AI tracker did not answer: the old way");
       }
-      if (st) console.log("[multi-frame] AI tracker answer not used:", { own: Boolean(t0), holds: t0 && ask ? +inside(ask, t0).toFixed(2) : 0, found: st.size, rides: sm?.size ?? 0, of: count });
     }
     // (Dec 3, big objects) he rubbed out a thing that stands still: what he rubbed is the thing
     // (Dec 3, Fill on a head) the head itself gets a colour, or goes
@@ -418,7 +485,7 @@ export function trackOn(sharp: SharpLike, file: (i: number) => string, count: nu
     if (gone) out.still = Promise.resolve(gone.still); else Object.defineProperty(out, "still", { configurable: true, enumerable: true, get() { const p = (async () => { await all; const pick: number[] = []; for (let k = 0; k < 9; k += 1) pick.push(Math.round((k * (count - 1)) / 8)); return stillBehind(await Promise.all([...new Set(pick)].map(async (i) => ({ pic: await readSeen(i), hm: masks.get(i) ?? null })))); })(); Object.defineProperty(out, "still", { value: p, enumerable: true }); return p; } });
     return out;
   })().catch(() => null);
-  judged.unshift({ key, value }); while (judged.length > 2) judged.pop(); return value;
+  judged.unshift({ key, value }); while (judged.length > 8) judged.pop(); return value;   // (Dec 4: 8, not 2 - the painting never tracks again)
 }
 
 // (Nov 30, Arthur: "when the blue box starts drifting, I grab it and I put it on the thing... once, 2 tops. And the system instantly
@@ -448,6 +515,29 @@ export async function trackFromBox(sharp: SharpLike, file: (i: number) => string
   // (Dec 2, THE JUDGE) HIS CORRECTION IS A FACT, never refused: "it is here" (a box put on it, paint), "this bit is not it" (rub), "it is not on
   // this frame" (all rubbed away). It is one more frame the thing is known on, and the whole animation is worked out again with it.
   await base.done;
+  // (Dec 4, 20:30 review) THE AI TRACKER: what he shows on a frame (the box put on it, paint, rub) is a FACT for Meta - one new run with every
+  // fact he gave, so the frames round it are found again too (never a pixel follower after Meta)
+  if (base.ai && !base.ai.small) {
+    const A = base.ai, had = base.masks.get(at.picture) ?? null, home = base.masks.get(seed.own)!; let fact: HalfMask | null;
+    if (at.mark?.kind === "paint") { const add = maskOfTest(markTest(at.mark), A.hw, A.hh); if (!add) return null; fact = had ? unite(had, add) : add; }
+    else if (at.mark?.kind === "rub") fact = rubbedAway(had);
+    else { const near = had ?? home, [hx, hy] = centre(home), [nx, ny] = centre(near); fact = { ...near, x0: near.x0 + Math.round(hx + at.dx / 2 - nx), y0: near.y0 + Math.round(hy + at.dy / 2 - ny), keep: undefined, all: undefined, zone: undefined }; }
+    const none: HalfMask = { x0: 0, y0: 0, w: 1, h: 1, m: new Uint8Array(1), count: 0 };   // (all rubbed away: "it is not on this frame" - a fact too)
+    const more = [...A.more.filter((f) => f.picture !== at.picture && f.picture !== seed.own), ...(at.picture === seed.own ? [] : [{ picture: at.picture, mask: fact ?? none }])];
+    const ask = at.picture === seed.own && fact ? fact : A.ask;
+    const run = samRun(file, count, seed.own, ask, A.hw, A.hh, { more, whole: false });
+    if (await run.done) {
+      const { st, grey } = checked({ name: "mark", ask, masks: run.masks, scores: run.scores }, count, seed.own, more); st.set(seed.own, ask);
+      const zone = { x0: A.mark.x0, y0: A.mark.y0, w: A.mark.w, h: A.mark.h, m: A.mark.m };
+      base.masks.clear(); base.lost.clear(); base.unsure?.clear(); base.gone?.clear();
+      for (const [i, m] of st) { const v = seed.gone ? { ...m, all: true, zone } : m; base.masks.set(i, v); base.gone?.set(i, v); }
+      for (let i = 0; i < count; i += 1) if (!st.has(i)) (grey.has(i) ? base.unsure : base.lost)?.add(i);
+      A.more = more; A.ask = ask;
+      console.log(`[multi-frame] AI tracker with his ${more.length} fact${more.length === 1 ? "" : "s"}: found on ${st.size} of ${count}, not sure on ${grey.size}`);
+      if (!replaying) saveDrag(file(0), seedKey(file(0), seed), { picture: at.picture, dx: at.dx, dy: at.dy, first, last, ...(at.mark ? { mark: at.mark } : {}) });
+      const res = new Map<number, HalfMask>(); for (let i = Math.max(0, first); i <= Math.min(count - 1, last); i += 1) { const m = base.masks.get(i); if (m) res.set(i, m); } return res;
+    }
+  }
   // (Dec 2, "arms and legs") where he put the box or painted = that part of the body is THERE; rubbed all away = not on that frame. The whole story is
   // told again with everything he ever showed
   // (Dec 3, big objects) a big thing that goes: what he shows on a frame is what goes there

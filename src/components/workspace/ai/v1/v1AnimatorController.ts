@@ -601,9 +601,9 @@ export class V1AnimatorController {
   revealed(id: number) { if (this.state.reveal.includes(id)) this.set({ reveal: this.state.reveal.filter((x) => x !== id) }); }
   private idle() { this.set({ busy: null, activity: null, progress: null, thinking: null, stage: null, ...(this.state.byFix ? { byFix: false } : {}) }); }
 
-  private async call(method: "GET" | "POST", body?: Record<string, unknown>, query?: Record<string, string>): Promise<{ ok: boolean; status: number; body: unknown }> {
+  private async call(method: "GET" | "POST", body?: Record<string, unknown>, query?: Record<string, string>, signal?: AbortSignal): Promise<{ ok: boolean; status: number; body: unknown }> {
     const url = query ? `${V1_API}?${new URLSearchParams(query).toString()}` : V1_API;
-    const response = await this.deps.fetch(url, method === "POST" ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) } : { method });
+    const response = await this.deps.fetch(url, method === "POST" ? { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}), ...(signal ? { signal } : {}) } : { method });
     const parsed = await response.json().catch(() => null);
     return { ok: response.ok, status: response.status, body: parsed };
   }
@@ -950,15 +950,23 @@ export class V1AnimatorController {
    *  null = kept; else the plain words why not (nothing changed). */
   /** (Nov 28 18:40) Where the thing of his fix is on the pictures from..to: [picture, dx, dy] each, found by how the pictures look
    *  (no AI, nothing is changed, free). For the blue box: put there for him, corrected by him. A string = the plain words why not. */
-  async findPlaces(version: number, fixes: readonly unknown[], span: { from: number; to: number }, start?: { picture: number; dx: number; dy: number }): Promise<{ places: number[][]; lost: number; previews?: Record<number, { x: number; y: number; w: number; h: number; bits: string }> } | string> {
+  async findPlaces(version: number, fixes: readonly unknown[], span: { from: number; to: number }, start?: { picture: number; dx: number; dy: number }, signal?: AbortSignal): Promise<{ places: number[][]; lost: number; previews?: Record<number, { x: number; y: number; w: number; h: number; bits: string }> } | string> {
     if (!this.canFix() || this.state.snapshot!.current !== version) return "The animation changed meanwhile. Please do it again.";
     try {
-      const { ok, body } = await this.call("POST", { action: "fix", projectId: this.deps.projectId, animationId: this.state.animationId, version, fixes, sameOn: { from: span.from, to: span.to, follow: true, dry: true, ...(start ? { start } : {}) } });
+      // (Dec 4, 20:30 review) signal: a new mark stops the old question (the AI tracker on the server stops by itself: the newest mark wins)
+      const { ok, body } = await this.call("POST", { action: "fix", projectId: this.deps.projectId, animationId: this.state.animationId, version, fixes, sameOn: { from: span.from, to: span.to, follow: true, dry: true, ...(start ? { start } : {}) } }, undefined, signal);
       if (!ok || !isObject(body) || !Array.isArray(body.places)) return errorWords(body, "I couldn't look for it just now. Place the box yourself, or try again.");
       const places = (body.places as unknown[]).filter((p): p is number[] => Array.isArray(p) && p.length >= 3 && p.every((v) => typeof v === "number" && Number.isFinite(v)));
       const previews = isObject(body.previews) ? (body.previews as Record<number, { x: number; y: number; w: number; h: number; bits: string }>) : undefined;
       return { places, lost: typeof body.lost === "number" ? body.lost : 0, ...(previews ? { previews } : {}) };
     } catch { return "I couldn't connect. Place the box yourself, or try again."; }
+  }
+  /** (Dec 4, 20:30 review: "about 20 seconds" was never true) how far the AI tracker really is on this version: pictures done, of how many,
+   *  seconds per picture as measured. Asked once a second while it is finding; answered from the server's memory, nothing changes. */
+  async findProgress(version: number): Promise<{ found: number; of: number; sPerPicture: number; done: boolean } | null> {
+    const got = await this.findPlaces(version, [{ progress: true }], { from: 0, to: 0 }).catch(() => null);
+    const q = typeof got === "object" && got ? got.places[0] : undefined;
+    return q && q.length >= 4 && q[1] > 0 ? { found: q[0], of: q[1], sPerPicture: q[2] / 1000, done: q[3] === 1 } : null;
   }
   /** (Nov 28) after a followed fix: on how many of the chosen pictures the thing could not be seen (those stay as they were) */
   lastFixLost = 0;

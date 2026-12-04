@@ -20,7 +20,7 @@ import { headGuide } from "../../multiFrame/headGuide.ts";
 import { lookGuide } from "../../multiFrame/lookGuide.ts";
 import { sceneGuide, slidesOf } from "../../multiFrame/sceneGuide.ts";
 import { smoothPlaces } from "../../multiFrame/placeSmooth.ts";
-import { inside, posePlaces, rideMark, samAsk, samTrack } from "../../multiFrame/samTrack.ts";
+import { inside, posePlaces, rideMark, samAsk, samProgress, samTrack } from "../../multiFrame/samTrack.ts";
 import { bodyBack } from "../../multiFrame/bodyBack.ts";
 import { behindHim, isOnScenery, onScenery, type OnScenery } from "../../multiFrame/behindHim.ts";
 import { firstThis, keep } from "../../multiFrame/keep.ts";
@@ -840,6 +840,9 @@ async function ridePlaces(dir: string, at: { picture: number; x: number; y: numb
   const body = await firstThis(() => bodyGuide(sharp, file, names.length, at.picture, at, { head: got.body!.head!, colour: got.body!.colour }, set, join(dir, "layers")));
   return body.some((q) => q[4] > 0) ? body : place();
 }
+/** (Dec 4, 20:30 review) the page's counter: how far the AI tracker is on this version's pictures - [found, of, ms per picture, done] (one row
+ *  of places, so it goes the same way as every other dry answer). Nothing is read from disk, nothing changes. */
+export function findProgress(dir: string): number[][] { const p = samProgress(join(dir, "layers")); return p ? [[p.found, p.of, Math.round(p.sPerPicture * 1000), p.done ? 1 : 0]] : []; }
 export async function readPicturesAhead(dir: string): Promise<void> {
   const sharp = (await import("sharp")).default, names = pngNames(join(dir, "layers")); if (names.length < 2 || names.length > 800) return;
   const file = (i: number) => join(dir, "layers", names[i]);

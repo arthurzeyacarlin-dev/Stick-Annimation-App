@@ -35,13 +35,14 @@ export function Tutorial() {
   const [place, setPlace] = useState<string>("other");
   const [phone, setPhone] = useState(false);
   const [hasAnim, setHasAnim] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   useEffect(() => subscribeTeach(() => setTick((n) => n + 1)), []);
   // (the ring follows the real button if the page moves; only updated on a real change)
   useEffect(() => {
     const look = () => {
       const t = currentTutorial(); if (!t) return;
       const v = readView(pathname);
-      setPlace(v.place); setPhone(v.phone); setHasAnim(v.hasAnimation);
+      setPlace(v.place); setPhone(v.phone); setHasAnim(v.hasAnimation); setAiOpen(v.aiOpen);
       const c = t.coach({ place: v.place, phone: v.phone, aiOpen: v.aiOpen, planCard: v.planCard, hasAnimation: v.hasAnimation });
       setCoach((was) => (JSON.stringify(was) === JSON.stringify(c) ? was : c));
       const el = c ? firstVisible(c.lit) : null, r = el ? rectOf(el) : null;
@@ -94,22 +95,24 @@ export function Tutorial() {
 
   if (!t.active || !coach) return null;
   // (Dec 4, 20:43: the Home card followed him into the editor) on another screen than the step's: one quiet line and a way back, no ring
-  if (coach.where !== "any" && coach.where !== place && place !== "other") {
+  if (coach.where !== "any" && coach.where !== place) {
     const back = () => {
       if (coach.where === "home") { router.push("/"); return; }
-      if (coach.where === "editor") { const open = document.querySelector<HTMLElement>('[data-tour="recent"] button, [data-tour="open-project"]'); if (open) open.click(); else router.push("/"); }
+      // (his latest animation first - "Pick up where you left off" - never the whole list)
+      if (coach.where === "editor") { const open = firstVisible(['[data-tour="recent"] button']); if (open) open.click(); else router.push("/"); }
     };
     return box(
       <div className="hcard tut-coach tut-paused" data-phone={phone ? "" : undefined} role="status">
-        <span>Tutorial · step {coach.n} of {coach.of} · paused{coach.where === "home" && place === "editor" ? " · to go on: File → Back to Home" : ""}</span>
-        {coach.where !== "export" && !(coach.where === "home" && place === "editor") && <button type="button" className="hcard-main" onClick={back}>{coach.where === "home" ? "Back to Home" : place === "home" ? "Open my animation" : "Back to it"}</button>}
+        <span>Tutorial · step {coach.n} of {coach.of} · paused{coach.where === "home" && place === "editor" ? " · to go on: File → Back to Home" : coach.where === "home" ? " · to go on: go to Home" : coach.where === "editor" && place !== "home" ? " · to go on: open your animation" : coach.where === "export" ? " · to go on: press Export" : ""}</span>
+        {coach.where !== "export" && !(coach.where === "home" && place === "editor") && !(coach.where === "editor" && place !== "home") && <button type="button" className="hcard-main" onClick={back}>{coach.where === "home" ? "Back to Home" : place === "home" ? "Open my animation" : "Back to it"}</button>}
         <button type="button" className="tut-quiet" onClick={() => setLeaving(true)}>Leave</button>
         {leaving && <span className="tut-confirm">Leave the tutorial? <button type="button" className="hcard-plain" onClick={() => { setLeaving(false); tutorialDo("leave"); }}>Leave</button> <button type="button" className="hcard-main" onClick={() => setLeaving(false)}>Keep going</button></span>}
       </div>);
   }
   // (anchored: bottom centre; top centre only when the lit button would be under the card)
   // (in the editor the bottom holds the timeline: the card sits at the top there, unless the lit button is up there)
-  const top = place === "editor" ? !(ring && ring.top < 200) : Boolean(ring && ring.top + ring.height > window.innerHeight - 230);
+  // (and when the AI window is open: always at the top, never over the box where he types)
+  const top = aiOpen || (place === "editor" ? !(ring && ring.top < 200) : Boolean(ring && ring.top + ring.height > window.innerHeight - 230));
   // (in the editor: over the middle of the drawing area, never over the Multi-Frame panel on the right)
   const cv = place === "editor" ? document.querySelector('[data-tour="canvas"]')?.getBoundingClientRect() : null;
   const canvasMid = cv && cv.width > 300 ? Math.max(200, cv.left + cv.width / 2) : null;

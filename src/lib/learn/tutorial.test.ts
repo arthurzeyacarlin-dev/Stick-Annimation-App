@@ -18,7 +18,7 @@ test("(Arthur, 20:39) the flow: the main interface -> make it -> the editor -> e
   t.press("next"); assert.equal(t.coach(V)!.title, "Tell the AI what happens"); assert.deepEqual(t.coach(V)!.lit, ['[data-tour="animate-home"]']);
   t.note({ kind: "press" }); t.note({ kind: "place", place: "dashboard" }); assert.equal(t.record.step, "ask", "clicking elsewhere never moves it on");
   t.note({ kind: "animate", from: "home" }); assert.equal(t.record.step, "plan");
-  assert.equal(t.coach({ ...V, place: "editor", aiOpen: true })!.title, "The AI is writing your plan…");
+  assert.equal(t.coach({ ...V, place: "editor", aiOpen: true })!.title, "Waiting for your plan…");
   assert.equal(t.coach({ ...V, place: "editor", aiOpen: true, planCard: true })!.title, "This is the plan and its price");
   t.note({ kind: "animate", from: "plan" }); assert.equal(t.record.step, "making");
   t.note({ kind: "landed" }); assert.equal(t.coach(V)!.title, "This is the editor"); assert.equal(t.number, 3);
@@ -78,4 +78,12 @@ test("(Arthur, 20:39: never pops up again and again) left = no card at all, only
 test("a saved record is read back the same (reload, another tab, the phone); junk is ignored", () => {
   assert.deepEqual(readTutorial({ state: "active", step: "mf-go", startedAt: 7 }), { state: "active", step: "mf-go", startedAt: 7 });
   assert.equal(readTutorial({ state: "weird", step: "ask" }), null); assert.equal(readTutorial(null), null);
+});
+
+test("(Dec 4, 21:41) the AI changes it at once with no plan and nothing lands: 'It's done' moves on, the tutorial never gets stuck", () => {
+  const { t } = fresh(); t.start(); t.record.step = "ai-edit-wait";
+  const c = t.coach({ ...V, place: "editor", aiOpen: true })!; assert.equal(c.buttons[0].label, "It's done");
+  assert.equal(t.coach({ ...V, place: "editor", aiOpen: false })!.title, "The AI's answer is in the AI box");
+  t.press("next"); assert.equal(t.record.step, "longer");
+  t.record.step = "longer-wait"; t.press("next"); assert.equal(t.record.step, "export-open");
 });

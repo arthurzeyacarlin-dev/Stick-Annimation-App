@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renam
 import { join } from "node:path";
 import { AI_ACTION_CREDITS, FREE_PLAN_CHANGES, gatePictureEstimate } from "../../account/plans.ts";
 import { changedStepRange, handFixPlace, type V1HandFix } from "./v1HandFix.ts";
-import { followFixOps, headPlaces, makeFixVersion, projectCopy, readV1FixOps, readPicturesAhead } from "./v1FixVersion.ts";
+import { findProgress, followFixOps, headPlaces, makeFixVersion, projectCopy, readV1FixOps, readPicturesAhead } from "./v1FixVersion.ts";
 import { priceOf, storyLeftAfter, type V1Price } from "./v1Price.ts";
 import type { EngineBlockResult } from "../engineBlocks/engineBlocksContract.ts";
 import type {
@@ -1912,6 +1912,8 @@ export function createV1Animator(deps: V1CoreDeps) {
     if (!base || base.n !== onVersion || base.status !== "done" || !report) return changed;
     // (Dec 2) Multi-Frame was turned on: the pictures are read ahead in the background, so his first mark has nothing to wait for. Nothing changes.
     if (follow?.dry && Array.isArray(fixes) && fixes.length === 1 && (fixes[0] as { readAhead?: unknown } | null)?.readAhead === true) { void readPicturesAhead(versionDir(anim, base.n)).catch(() => undefined); return { ok: true, animation: snapshot(anim), places: [] }; }
+    // (Dec 4, 20:30 review) Multi-Frame is finding: how far the AI tracker really is ("Finding it… 64 of 242"). Only read from memory, nothing changes.
+    if (follow?.dry && Array.isArray(fixes) && fixes.length === 1 && (fixes[0] as { progress?: unknown } | null)?.progress === true) return { ok: true, animation: snapshot(anim), places: findProgress(versionDir(anim, base.n)) };
     // (Dec 2) "Set it myself": where the head next to his change is, on every picture. Only looked at, nothing changes.
     const near = follow?.dry && Array.isArray(fixes) && fixes.length === 1 ? (fixes[0] as { headAt?: { picture?: unknown; x?: unknown; y?: unknown; w?: unknown; h?: unknown; set?: unknown; stroke?: unknown; where?: unknown } } | null)?.headAt : undefined;
     if (near) {

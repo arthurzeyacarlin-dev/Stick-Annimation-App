@@ -40,10 +40,10 @@ export type GuideStep = { title: string; text: { computer: string; phone: string
 // one card, no waiting, nothing blocked behind it.)
 export const GUIDE_STEPS: readonly GuideStep[] = [
   {
-    title: "Nice, your animation is ready!",
+    title: "Nice, you made your animation!",
     text: {
-      computer: "Want to change it or make it longer? Tell the AI, the same way you made it. Want to change it by hand? Change one frame with Multi-Frame and it does the same on every other frame. It shows you how, step by step.",
-      phone: "Want to change it or make it longer? Tap AI and tell it, the same way you made it. Want to change it by hand? Change one frame with Multi-Frame and it does the same on every other frame. It shows you how, step by step.",
+      computer: "What's next? Change it or make it longer with the same AI, or change it by hand with Multi-Frame: change one frame and it does every frame. It shows you how.",
+      phone: "What's next? Tap AI to change it or make it longer, or change it by hand with Multi-Frame: change one frame and it does every frame. It shows you how.",
     },
     targets: ["ai", "fix"],
   },

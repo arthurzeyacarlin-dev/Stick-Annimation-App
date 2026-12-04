@@ -19,9 +19,9 @@ test("shows once: only when the account hasn't seen it, within the first 3 anima
 });
 
 test("(Arthur, Dec 4) ONE short card: the same AI to change it or make it longer, Multi-Frame by hand, which teaches itself; no price, no waiting", () => {
-  assert.deepEqual(GUIDE_STEPS.map((s) => [s.title, s.targets.join("+")]), [["Nice, your animation is ready!", "ai+fix"]]);
+  assert.deepEqual(GUIDE_STEPS.map((s) => [s.title, s.targets.join("+")]), [["Nice, you made your animation!", "ai+fix"]]);
   const all = GUIDE_STEPS.flatMap((s) => [s.text.computer, s.text.phone]);
-  for (const text of all) { assert.doesNotMatch(text, /\d+\s*credit|\$\d|cents?\b/i, "no fixed price"); assert.match(text, /change it or make it longer/i); assert.match(text, /Multi-Frame/); assert.match(text, /step by step/); }
+  for (const text of all) { assert.doesNotMatch(text, /\d+\s*credit|\$\d|cents?\b/i, "no fixed price"); assert.match(text, /change it or make it longer/i); assert.match(text, /Multi-Frame/); assert.match(text, /shows you how/); assert.ok(text.length < 200, "quick to read"); }
   for (const s of GUIDE_STEPS) { assert.equal(s.must, undefined, "nothing waits"); assert.doesNotMatch(s.text.phone, /\b(click|press)\b/i); }
   assert.match(GUIDE_STEPS[0].text.phone, /Tap AI/);
 });

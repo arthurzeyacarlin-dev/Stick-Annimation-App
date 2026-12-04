@@ -13,7 +13,7 @@ import { twinRun, twinsOf } from "./twinTrack.ts";
 import { cleanOf } from "./bodyGuide.ts";
 import { goneStill } from "./goneStill.ts";
 import { cameraOf, moves, slideMask, stillHalf, stillSeen } from "./cameraShift.ts";
-import { inside, samTrack } from "./samTrack.ts";
+import { inside, samPrepare, samTrack } from "./samTrack.ts";
 import { headThing } from "./headPart.ts";
 import { manThing } from "./manPart.ts";
 import { betterFrame, seatsOf } from "./betterFrame.ts";
@@ -249,7 +249,7 @@ export const stampOf = (file0: string): string => { try { return `${file0}|${sta
 const judged = keep("tracks", () => [] as { key: string; value: Promise<Tracked | null> }[]);
 const halfReader = (sharp: SharpLike, file: (i: number) => string, hw: number, hh: number) => async (i: number): Promise<Half> => { const r = await sharp(file(i)).flatten({ background: "#ffffff" }).resize(hw, hh, { kernel: "linear", fit: "fill" }).raw().toBuffer({ resolveWithObject: true }); const n = r.info.width * r.info.height, rgb = new Uint8Array(n * 3), ch = r.info.channels; for (let q = 0; q < n; q += 1) { rgb[q * 3] = r.data[q * ch]; rgb[q * 3 + 1] = r.data[q * ch + 1]; rgb[q * 3 + 2] = r.data[q * ch + 2]; } return { w: r.info.width, h: r.info.height, rgb }; };
 /** read the animation AHEAD (called when Multi-Frame is turned on): his first mark then has nothing to wait for */
-export async function readAhead(sharp: SharpLike, file: (i: number) => string, count: number): Promise<void> { const meta = await sharp(file(0)).metadata(); await jumpMapOf(stampOf(file(0)), count, halfReader(sharp, file, Math.floor((meta.width ?? 2) / 2), Math.floor((meta.height ?? 2) / 2))); }
+export async function readAhead(sharp: SharpLike, file: (i: number) => string, count: number): Promise<void> { const meta = await sharp(file(0)).metadata(); void samPrepare(file, count, Math.floor((meta.width ?? 2) / 2), Math.floor((meta.height ?? 2) / 2)); await jumpMapOf(stampOf(file(0)), count, halfReader(sharp, file, Math.floor((meta.width ?? 2) / 2), Math.floor((meta.height ?? 2) / 2))); }
 export function trackOn(sharp: SharpLike, file: (i: number) => string, count: number, seed: TrackSeed, readSeen: (i: number) => Promise<{ width: number; height: number; data: Uint8ClampedArray | Uint8Array }>): Promise<Tracked | null> {
   if (process.env.MF_NO_JUMP || count < 2) return trackOld(sharp, file, count, seed, readSeen);
   const key = `${stampOf(file(0))}|${seedKey(file(0), seed)}`, hit = judged.find((k) => k.key === key); if (hit) return hit.value;

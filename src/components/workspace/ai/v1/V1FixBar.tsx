@@ -448,9 +448,13 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
     ownBefore.current = { key: f?.key ?? "", frame: info.frameIndex, layer: info.layerId, pic: f?.bitmap ? { width: f.bitmap.width, height: f.bitmap.height, data: new Uint8ClampedArray(f.bitmap.data) } : null };
   }, [bridge, ownActive, readOnly]);
   const downRef = useRef(false);   // a pointer is down on the canvas: a stroke may be under way
+  const baseline = useRef(new Map<number, PageInk | null>());   // (Dec 4) each frame as it looked before his current change on it started
   useEffect(() => {
     // (before any stroke, button or key changes the frame: its drawing is remembered as it is - read as it is kept, nothing is touched)
-    const before = (event: Event) => { ownRemember(); if (event.type === "pointerdown" && event.target instanceof Element && event.target.closest("[data-workspace-canvas-host]")) { downRef.current = true; const f = bridge().info()?.frameIndex; if (f !== undefined) { acted.current.frames.add(f); acted.current.last = f; } } };
+    const before = (event: Event) => { ownRemember(); if (event.type === "pointerdown" && event.target instanceof Element && event.target.closest("[data-workspace-canvas-host]")) { downRef.current = true; const f = bridge().info()?.frameIndex; if (f !== undefined) { acted.current.frames.add(f); acted.current.last = f;
+      // (Dec 4, Arthur: "I erased a tiny thing and it says I changed too much") how this frame looks just BEFORE his new change starts: what is
+      // already on it (an older change of his, never put or taken back) is never counted as part of the new one
+      if (!baseline.current.has(f) && !(last.current && last.current.frame === f)) { try { const ink = bridge().frameInk(f) as PageInk | null; baseline.current.set(f, ink ? { ...ink, data: new Uint8ClampedArray(ink.data) } as PageInk : null); } catch { /* measured as before */ } } } } };
     const up = () => { downRef.current = false; };
     window.addEventListener("pointerdown", before, true); window.addEventListener("keydown", before, true);
     window.addEventListener("pointerup", up, true); window.addEventListener("pointercancel", up, true);
@@ -732,6 +736,8 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       // few frames he did nothing on; then a frame he did nothing on is no change of his, and how it looks now is what his next change there is measured against
       if (staleCanvas.current?.version !== cur) { let off = 0, n2 = 0; const spots = [...Array.from({ length: 8 }, (_, k) => Math.round(((k + 0.5) * (count - 1)) / 8)), frame - 4, frame + 4, frame + 9].filter((f, k, all) => f >= 0 && f < count && f !== frame && !acted.current.frames.has(f) && all.indexOf(f) === k); for (const f of spots) { n2 += 1; const p2 = placed ? placed[f] : fixPictureOfFrame(f, timing), pic = await whole(pics, p2); if (!pic) continue; for (const st of patches.current.get(p2) ?? []) applyExample(pic, st); if (exampleDiff(pic as FixPicture, b.frameInk(f) as PageInk | null).changed > 60) off += 1; if (off >= 2) break; } staleCanvas.current = { version: cur, yes: off >= 2 }; if (off) why("the canvas is not this version on", { of: n2, off }); }
       const older = staleCanvas.current.yes ? patches.current.get(picture) : undefined; if (older?.length) for (const st of older) applyExample(raw, st);
+      // (Dec 4) what was on this frame before his current change began is laid on the picture it is measured against: only the NEW change counts
+      { const base = baseline.current.get(frame); if (base !== undefined) { const old = exampleDiff(raw as FixPicture, base, []); if (old.changed >= 12) applyExample(raw, stepOf(old)); } }
       const full = onlyRub(exampleDiff(raw as FixPicture, now, mine.map(inPicture)));   // everything he changed on this frame since the pictures were read
       // (Dec 3, Oliver: move, resize, turn) HE TOOK A THING WITH THE LASSO AND PUT IT ELSEWHERE, BIGGER OR TURNED: the drawing tool said exactly what he did. The
       // same is done with that thing on every frame, with its own pixels there (multiFrame/movePlace.ts)
@@ -1280,7 +1286,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   // is asked. Either way the AI is told about every change by itself. The choice is remembered.
   const turn = useCallback((v: boolean) => {
     setMode(v); try { window.localStorage.setItem(ON_KEY, v ? "1" : "0"); } catch { /* not remembered */ }
-    if (!v) { plainRef.current = false; kindRef.current = null; removingRef.current = false; tintRef.current = false; setRemoving(false); setTinting(false); setRange(null); setMoves({}); setPick(false); setFollow(false); setBar((b) => (b && b.state === "failed" ? b : null)); }
+    if (!v) { plainRef.current = false; kindRef.current = null; removingRef.current = false; tintRef.current = false; setRemoving(false); setTinting(false); setRange(null); setMoves({}); setPick(false); setFollow(false); }   // (Dec 4, Arthur: "I turn it off and on and it forgets") off only PAUSES: his change waiting to be put stays, and shows again when it is on
   }, []);
   // (Nov 29, Arthur: "Multi-Frame, I want it on default to be off") every project opens with it off; he turns it on when he wants it
   // (the Multi-Frame button in the left toolbar asks for the switch to be turned)
@@ -1452,7 +1458,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       </div>}
       {coachStep && !quiet && <div className="fxb-coach fxb-step" role="status" aria-label={`Multi-Frame, step ${coachStep} of 3`} data-v1-fix-coach={coachStep}
         style={phone ? { left: 12, right: 12, top: 64, width: "auto" } : { left: Math.max(72, (area?.left ?? 0) + 12), top: (area?.top ?? 48) + 64, width: 290 }}>
-        <strong><FixIcon size={18} />Multi-Frame · step {coachStep} of 3<CloseButton label="Close" onClick={coachEnd} className="fxb-step-x" /></strong>
+        <strong><FixIcon size={18} />Multi-Frame · step {coachStep} of 3</strong>
         <div>{coachStep === 1 ? <>Change <b>one thing on one frame</b>: pour <b>Fill</b> on it for a new colour, rub it out with the <b>Eraser</b>, or draw something new with the <b>Pencil</b>.</>
           : coachStep === 2 ? <>Now press the <b>blue button</b> in the Multi-Frame panel{phone ? "" : " on the right"}. I&apos;ll do the same on every frame, in the shape the thing has there.</>
           : <>Done! <b>Slide through the frames</b> to check it. One frame not right? Fix just that frame by hand. <b>Undo</b> takes the whole change back.</>}</div>

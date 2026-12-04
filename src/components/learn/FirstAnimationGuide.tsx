@@ -123,7 +123,7 @@ export function FirstAnimationGuide({ landedEvent }: { landedEvent: string }) {
 
   useEffect(() => {
     if (!showing || aiWindowOpen) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { event.stopPropagation(); close(); } };
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") event.stopPropagation(); };   // (no skip: he chooses one of the two)
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [showing, aiWindowOpen]);
@@ -149,9 +149,9 @@ export function FirstAnimationGuide({ landedEvent }: { landedEvent: string }) {
         <strong>{current.title}</strong>
         <span className="da-learn-text">{text}</span>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
-          <button type="button" className="da-learn-primary da-learn-small" onClick={askAi}>Ask the AI</button>
-          <button type="button" className="da-learn-primary da-learn-small" onClick={tryMultiFrame}>Try Multi-Frame</button>
-          <button type="button" className="da-learn-quiet da-learn-small" onClick={close}>Got it</button>
+          {/* (Dec 4, Arthur: "they can choose one... they can't skip through") two choices, no skip */}
+          <button type="button" className="da-learn-primary da-learn-small" onClick={askAi}>With the AI</button>
+          <button type="button" className="da-learn-primary da-learn-small" onClick={tryMultiFrame}>By hand (Multi-Frame)</button>
         </div>
       </div>
     </div>,

@@ -62,3 +62,9 @@ export function posePlaces(masks: Map<number, HalfMask>, own: number, ax: number
   }
   return rows.sort((a, b) => a[0] - b[0]);
 }
+
+/** (read ahead, when Multi-Frame is turned on) the AI tracker makes the clip's pictures ready, so his first change does not wait for them */
+export async function samPrepare(file: (i: number) => string, count: number, hw: number, hh: number): Promise<void> {
+  if (!(await samReady())) return;
+  try { await fetch(URL + "/prepare", { method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(5 * 60_000), body: JSON.stringify({ layers: dirname(file(0)), count, hw, hh }) }); } catch { /* made when it is first needed */ }
+}

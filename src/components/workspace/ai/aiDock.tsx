@@ -320,7 +320,8 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
                   {onPlay && <button type="button" className="ai-landed-primary" onClick={() => { setCard(false); onPlay(); }}>
                     <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12"><path d="M3 1.8v8.4L10 6Z" fill="currentColor" /></svg>Watch it</button>}
                   {/* (Nov 29: one teacher) what comes next is shown by the Workflow row, not told here again */}
-                  <button type="button" onClick={() => { setCard(false); window.dispatchEvent(new Event(WORKFLOW_OPEN_EVENT)); }}>What&apos;s next?</button>
+                  {/* (Dec 4, Arthur: "it only teaches me once... it tries to reteach me again") the hint only after the very first animation */}
+                  {landed.count <= 1 && <button type="button" onClick={() => { setCard(false); window.dispatchEvent(new Event(WORKFLOW_OPEN_EVENT)); }}>What&apos;s next?</button>}
                 </div>
                 <TestimonialAsk where="animation" skipRef={askSkip} />
               </div>

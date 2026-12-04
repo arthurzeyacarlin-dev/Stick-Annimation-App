@@ -18,22 +18,18 @@ test("shows once: only when the account hasn't seen it, within the first 3 anima
   assert.equal(isGuideSeen({ seen: true }), false);
 });
 
-test("the 4 steps say what dad asked, point at the real controls, and never name a credit number", () => {
-  assert.deepEqual(GUIDE_STEPS.map((s) => [s.title, s.targets.join("+")]), [["Watch it", "play"], ["Change it or make it longer", "ai"], ["Change it by hand, on many frames at once", "fix"], ["You and the AI work on the same animation", ""]]);
+test("(Arthur, Dec 4) ONE short card: the same AI to change it or make it longer, Multi-Frame by hand, which teaches itself; no price, no waiting", () => {
+  assert.deepEqual(GUIDE_STEPS.map((s) => [s.title, s.targets.join("+")]), [["Nice, your animation is ready!", "ai+fix"]]);
   const all = GUIDE_STEPS.flatMap((s) => [s.text.computer, s.text.phone]);
-  for (const text of all) assert.doesNotMatch(text, /\d+\s*credit|\$\d|cents?\b/i, "no fixed price (the prices are being changed)");
-  assert.match(GUIDE_STEPS[1].text.computer, /No need to select frames/);
-  assert.match(GUIDE_STEPS[1].text.computer, /price before anything is animated/);
-  assert.match(GUIDE_STEPS[1].text.computer, /then he bows/);
-  // (Nov 28, the human manual editor) a drawn-wrong thing = the Fix button on the picture; the app then guides step by step; the AI keeps it
-  // (Nov 28: the tool is Multi-Frame, and the guide says it out loud: you and the AI work on the same animation)
-  for (const x of [GUIDE_STEPS[2].text.computer, GUIDE_STEPS[2].text.phone]) { assert.match(x, /paint over a thing to give it a new colour, rub a thing out to take it away, or draw something new/); assert.match(x, /understands what you mean/); assert.match(x, /Turn on Multi-Frame/); assert.match(x, /Free\.$/); }
-  for (const x of [GUIDE_STEPS[3].text.computer, GUIDE_STEPS[3].text.phone]) { assert.match(x, /^You never have to choose\./); assert.match(x, /always carries on from the frames you changed/); }
-  assert.match(GUIDE_STEPS[3].text.computer, /Tell the AI/);
-  // phones say "tap", computers say "press" / "click"
-  for (const s of GUIDE_STEPS) assert.doesNotMatch(s.text.phone, /\b(click|press)\b/i);
-  assert.match(GUIDE_STEPS[0].text.computer, /Press play/);
-  assert.match(GUIDE_STEPS[1].text.phone, /^Tap AI/);
+  for (const text of all) { assert.doesNotMatch(text, /\d+\s*credit|\$\d|cents?\b/i, "no fixed price"); assert.match(text, /change it or make it longer/i); assert.match(text, /Multi-Frame/); assert.match(text, /step by step/); }
+  for (const s of GUIDE_STEPS) { assert.equal(s.must, undefined, "nothing waits"); assert.doesNotMatch(s.text.phone, /\b(click|press)\b/i); }
+  assert.match(GUIDE_STEPS[0].text.phone, /Tap AI/);
+});
+test("an account that saw the older guide (v2) never sees it again", () => {
+  assert.equal(isGuideSeen({ schema: "first-animation-guide/v2", seenAt: "x" }), true);
+  assert.equal(isGuideSeen({ schema: "first-animation-guide/v3", seenAt: "x" }), true);
+  assert.equal(isGuideSeen({ schema: "first-animation-guide/v1", seenAt: "x" }), false);
+  assert.equal(isGuideSeen(null), false);
 });
 
 test("the card never leaves the screen and never covers the bottom bar (computer and phone sizes)", () => {
@@ -62,7 +58,7 @@ test("the card never leaves the screen and never covers the bottom bar (computer
   assert.equal(placeGuideCard({ left: 20, top: 140, width: 36, height: 36 }, { width: 375, height: 812 }).barAtTop, false);
 });
 
-test("the guide goes first: the 'It's yours' card waits while it is checking or showing", () => {
+test("(Dec 4) the 'It's yours' card goes first: the guide phase wakes its listeners on every change", () => {
   let calls = 0;
   const stop = subscribeGuidePhase(() => { calls += 1; });
   assert.equal(getGuidePhase(), "idle");

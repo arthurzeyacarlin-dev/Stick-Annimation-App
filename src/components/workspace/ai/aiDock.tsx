@@ -245,8 +245,9 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
   // a small card shows only when the ask is due.
   const askSkip = useRef<(() => void) | null>(null);
   const [phoneAsk, setPhoneAsk] = useState(false);
-  // (dad, Nov 26 14:54) the after-first-animation guide goes FIRST; the card (and its ask) wait until it is closed
-  const guideIdle = useSyncExternalStore(subscribeGuidePhase, () => getGuidePhase() === "idle", () => true);
+  // (Arthur, Dec 4) the "It's yours" card goes FIRST; the after-first-animation guide waits until it is gone (and he watched).
+  // The card only waits the moment the guide is deciding (at most 5 s) or showing.
+  const guideIdle = useSyncExternalStore(subscribeGuidePhase, () => getGuidePhase() === "idle" || getGuidePhase() === "waiting", () => true);
   useEffect(() => {
     if (layout === "spot" || !landed.at || landed.count > 3) return;
     let alive = true;
@@ -282,6 +283,8 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
   return (
     <>
       <style>{aiDockStyles}</style>
+      {/* (Dec 4, root cause: the guide was only on the page in the phone layout, so on a computer it never showed) */}
+      {mounted && <FirstAnimationGuide landedEvent={LANDED_EVENT} />}
       {/* (Nov 29, Arthur: "I still don't know the flow") the flow, always on the screen, as the buttons that do it */}
       {mounted && <FlowStrip hasAnimation={Boolean(status?.hasAnimation)} busy={Boolean(status?.busy)} hidden={open}
         onAnimate={openAiAnimator} onByHand={() => openFixFrames()} onLonger={() => { prefillAiAnimator("Then "); openAiAnimator(); }} onExport={onExport}/>}

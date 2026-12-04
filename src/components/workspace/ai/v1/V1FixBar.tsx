@@ -16,6 +16,8 @@ import { applyOwnStep, ownDiff, type OwnPic } from "@/src/lib/multiFrame/ownFram
 import { MultiFrameIcon } from "@/src/components/ui/ToolIcons";
 import type { EngineDrawingBridge } from "../engineDrawingBridge";
 import { setStuckAiLayer } from "@/src/lib/learn/stuckWatch";
+import { CloseButton } from "@/src/components/ui/CloseButton";
+import { lessonWanted, markLessonSeen, subscribeGuidance } from "@/src/lib/learn/guidance";
 import { setAiLayerForBackground } from "@/src/lib/background/h3Background";
 import type { V1AnimatorController, V1VersionPictures } from "./v1AnimatorController.ts";
 
@@ -1277,7 +1279,9 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   useEffect(() => {
     const toggle = () => turn(!modeRef.current);
     window.addEventListener("diamond:multi-frame-toggle", toggle);
-    return () => window.removeEventListener("diamond:multi-frame-toggle", toggle);
+    // (Dec 4) the first-animation guide's "Try Multi-Frame": always ON
+    const on = () => turn(true); window.addEventListener("diamond:multi-frame-on", on);
+    return () => { window.removeEventListener("diamond:multi-frame-toggle", toggle); window.removeEventListener("diamond:multi-frame-on", on); };
   }, [turn]);
   useEffect(() => {
     document.body.dataset.multiFrame = !can ? "na" : mode ? "on" : "off";   // (the toolbar's Multi-Frame button shows this)
@@ -1332,7 +1336,13 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
     const t = window.setInterval(() => setWait((w) => (w > 0 ? w - 1 : 0)), 1000);
     return () => window.clearInterval(t);
   }, [coach]);
-  const gotIt = (on: boolean) => { setCoach(false); try { window.localStorage.setItem(COACH_KEY, "1"); } catch { /* shown again next time */ } if (on) turn(true); };
+  // (Arthur, Dec 4: "Multi-Frame will teach you how to use the tool, step by step") THE COACH: once per account (Settings: Start guided
+  // tour shows it again), it says only the NEXT step, and moves on by itself when he does it. No list to read, nothing waits, X closes it.
+  const [coachGone, setCoachGone] = useState(true);
+  // (only for a new account: the first-animation guide or Settings opened it - an account that used Multi-Frame before never sees it)
+  useEffect(() => { const look = () => { let ok = false; try { ok = window.localStorage.getItem("da-mf-coach-ok") === "1"; } catch { /* no storage */ } setCoachGone(!ok || !lessonWanted({ id: "multi-frame-coach", text: "" }, false)); }; look(); const t = window.setInterval(look, 2000); const off = subscribeGuidance(look); return () => { window.clearInterval(t); off(); }; }, []);
+  const coachStep: 1 | 2 | 3 | null = coachGone || !mode || busy || noAi || guideUp ? null : done ? 3 : bar && bar.state !== "failed" ? 2 : 1;
+  const coachEnd = () => { setCoachGone(true); try { window.localStorage.removeItem("da-mf-coach-ok"); } catch { /* the lesson is marked seen anyway */ } void markLessonSeen("multi-frame-coach"); };
   // ---- (Nov 29, Arthur: "step 1, grab the pencil tool. Step 2, do this. No... they're just going to be skipping and skipping")
   // The teaching card NO LONGER comes by itself. The flow row over the canvas (FlowStrip.tsx) has "Change it: by hand" lit as soon
   // as an animation is there, that button turns Multi-Frame on, and its panel says in one line what to do. (The card's own
@@ -1432,18 +1442,13 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
         <div className="fxb-words"><strong>Multi-Frame needs an animation on the canvas.</strong><span>Make one first: type what you want to see in the AI box at the top.</span></div>
         <div className="fxb-actions"><button type="button" className="fxb-x" aria-label="Close" onClick={() => setNoAi(false)}>×</button></div>
       </div>}
-      {coach && !quiet && !busy && !done && <div className="fxb-coach" role="dialog" aria-label="Multi-Frame: change many frames at once"
-        style={phone ? { left: 12, right: 12, bottom: 132, width: "auto" } : { left: area ? Math.max(192, Math.min(window.innerWidth - 192, area.left + area.width / 2)) : "50%", top: (area?.top ?? 48) + 12, transform: "translateX(-50%)" }} data-v1-fix-coach="">
-        <FixDemo />
-        <strong><FixIcon size={20} />Multi-Frame: change many frames at once</strong>
-        <ol>
-          <li><div>Turn on <b>Multi-Frame</b>{phone ? "" : ", the blue button at the top of the tools"}. {phone ? "Every tool gets a blue outline: they all work with it." : "Everything it needs shows in the Properties panel on the right."}</div></li>
-          <li><div>Change <b>one frame</b>: <b>paint over a thing</b> to give it a new colour (the Fill tool does it in one click), <b>rub a thing out</b> to take it away, or draw something new.</div></li>
-          <li><div>I understand what you mean and <b>do it on every frame myself</b>, in the shape the thing has there. Not your brush strokes: the thing itself.</div></li>
-          <li><div>{phone ? "Choose the frames, and press the one button." : <>A <b>blue box</b> shows where. Drag it if it is wrong, then press the one button.</>}</div></li>
-        </ol>
-        <span>It is made for animations the AI made. You never have to choose between you and the AI: change it by hand with Multi-Frame, ask the AI, or both. The AI always knows what you changed and carries on from it. Free.</span>
-        <div className="fxb-actions"><button type="button" className="fxb-primary" data-v1-fix-on="" disabled={wait > 0} onClick={() => gotIt(true)}>{wait > 0 ? `Turn it on (${wait})` : "Turn it on"}</button><button type="button" disabled={wait > 0} onClick={() => gotIt(false)}>Not now</button></div>
+      {coachStep && !quiet && <div className="fxb-coach fxb-step" role="status" aria-label={`Multi-Frame, step ${coachStep} of 3`} data-v1-fix-coach={coachStep}
+        style={phone ? { left: 12, right: 12, top: 64, width: "auto" } : { left: Math.max(72, (area?.left ?? 0) + 12), top: (area?.top ?? 48) + 64, width: 290 }}>
+        <strong><FixIcon size={18} />Multi-Frame · step {coachStep} of 3<CloseButton label="Close" onClick={coachEnd} className="fxb-step-x" /></strong>
+        <div>{coachStep === 1 ? <>Change <b>one thing on one frame</b>: pour <b>Fill</b> on it for a new colour, rub it out with the <b>Eraser</b>, or draw something new with the <b>Pencil</b>.</>
+          : coachStep === 2 ? <>Now press the <b>blue button</b> in the Multi-Frame panel{phone ? "" : " on the right"}. I&apos;ll do the same on every frame, in the shape the thing has there.</>
+          : <>Done! <b>Slide through the frames</b> to check it. One frame not right? Fix just that frame by hand. <b>Undo</b> takes the whole change back.</>}</div>
+        {coachStep === 3 && <div className="fxb-actions"><button type="button" className="fxb-primary" onClick={coachEnd}>Got it</button></div>}
       </div>}
       {showBarNow && <div className="fxb-card" role="status" style={low} data-v1-fix-bar="" data-state={bar?.state ?? "ready"}>
         {!bar && ownLayer && !OWN_LAYERS ? <>
@@ -1717,6 +1722,7 @@ const FIX_CSS = `
 .fxb-coach li { counter-increment: fxb; display: grid; grid-template-columns: 20px 1fr; gap: 8px; align-items: start; }
 .fxb-coach li::before { content: counter(fxb); width: 20px; height: 20px; border-radius: 50%; background: var(--da-accent, #0066ff); color: #fff; font-size: 12px; font-weight: 700; display: grid; place-items: center; }
 .fxb-coach .fxb-primary { align-self: flex-end; }
+.fxb-step { gap: 6px; } .fxb-step strong { justify-content: flex-start; } .fxb-step .fxb-step-x { margin-left: auto; } .fxb-step div { color: var(--da-text, #f5f5f6); }
 .fxb-card { transform: translate(-50%, -100%); width: max-content; max-width: min(94vw, 620px); display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px 10px 14px; border-color: var(--da-accent, #0066ff); }
 .fxb-words { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 220px; } .fxb-words strong { font-size: 14px; display: flex; align-items: center; gap: 8px; white-space: normal; } .fxb-words span { color: var(--da-muted, #b4b4bd); font-size: 12px; }
 .fxb-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; flex: none; } .fxb-card button { white-space: nowrap; }

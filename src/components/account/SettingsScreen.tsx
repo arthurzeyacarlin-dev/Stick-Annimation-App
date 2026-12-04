@@ -87,7 +87,7 @@ export function SettingsScreen() {
               the editor's own Multi-Frame teaching shows again the next time an animation is opened */}
           <div className={`${styles.row} ${styles.choiceRow}`}>
             <span className={styles.text}><strong>Guided tour</strong><small>A short walk through the app, from the start. The editor shows you Multi-Frame again too.</small></span>
-            <button type="button" className="da-plain-button" onClick={() => { showFixGuideAgain(); void showWorkflowAgain(); void resetGuidance(); startLearnMode(); router.push("/"); }}>Start guided tour</button>
+            <button type="button" className="da-plain-button" onClick={() => { showFixGuideAgain(); try { window.localStorage.setItem("da-first-guide-again", "1"); window.localStorage.setItem("da-mf-coach-ok", "1"); } catch { /* not remembered */ } void showWorkflowAgain(); void resetGuidance(); startLearnMode(); router.push("/"); }}>Start guided tour</button>
           </div>
           {/* (Nov 29, Arthur: "if I've been using Diamond Animator for a year, I want to hide it. No more guidance") how much the app guides */}
           <div className={`${styles.row} ${styles.choiceRow}`}>

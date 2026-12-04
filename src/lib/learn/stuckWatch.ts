@@ -39,7 +39,12 @@ export function userIsWriting(): boolean {
   if (isTextBox(box) && hasWords(box)) return true;
   return Date.now() - lastWritingAt < WRITING_QUIET_MS;
 }
-const say = (sign: Sign | null) => { if (sign && !userIsWriting()) teach(sign.lesson); };
+// (Dec 4, Arthur: "the app thought I was having pressure, but I was not... it needs to be easy, fast, and actually helpful, not irritating")
+// a tip only when he is free to read it, and each tip at most ONCE per visit: never while a clip plays, the AI window is open, a guide or
+// coach card is up, or he writes.
+const saidThisVisit = new Set<string>();
+const busyElsewhere = () => typeof document !== "undefined" && Boolean(document.querySelector('[data-tour="play"][aria-label="Pause"], .ai-spot-scrim[data-open="true"], [data-first-animation-guide], [data-v1-fix-coach], .da-learn-bar, .ai-landed'));
+const say = (sign: Sign | null) => { if (!sign || userIsWriting() || busyElsewhere() || saidThisVisit.has(sign.lesson.id)) return; saidThisVisit.add(sign.lesson.id); teach(sign.lesson); };
 
 let aiLayer: () => string | null = () => null;
 /** (Multi-Frame, V1FixBar) which layer holds the AI's animation */

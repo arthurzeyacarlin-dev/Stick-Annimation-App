@@ -10,6 +10,10 @@ import { brainSay, currentBrain, subscribeTeach } from "@/src/lib/learn/teach";
 import { readView, showMe, findTarget, openAi } from "@/src/components/learn/HelpCard";
 import type { Answer } from "@/src/lib/learn/brain";
 import { HELP_ASK } from "@/src/lib/learn/helpAsk";
+// (Dec 4, 19:06, Arthur: "be consistent with colors, button hover, shapes... the message boxes look different") the real Assistant page's own parts
+import chat from "@/src/components/assistant/diamondAssistant.module.css";
+import { AssistantText } from "@/src/components/assistant/AssistantText";
+import { ChatSendButton, ChatToolsRow, chatComposerStyles } from "@/src/components/ui/ChatComposerParts";
 import styles from "./HelpBubble.module.css";
 
 // SPEC-0027 (Nov 26, dad: beta users' problems fixed within 1 hour) + (Dec 4, Arthur: help on demand "almost like an AI"):
@@ -184,33 +188,34 @@ function HelpNow({ answer, focusAsk, onClose, onPerson }: { answer: Answer | nul
     <div className={`${styles.now} ${styles.chat}`}>
       <div className={styles.chatLog} aria-live="polite">
         {answer && (
-          <div className={`${styles.answer} ${styles.aiMsg}`} data-help-answer="">
-            <span className={styles.who}>Assistant</span>
-            <strong>{answer.title}</strong>
-            <p>{answer.text}</p>
-            {answer.steps && answer.steps.length > 0 && <ol>{answer.steps.map((s) => <li key={s}>{s}</li>)}</ol>}
+          <article className={chat.assistantMessage} data-help-answer="">
+            <span className={chat.messageRole}>Diamond Animator</span>
+            <div className={`${chat.messageText} ${styles.firstText}`}>
+              <strong>{answer.title}</strong>{" "}{answer.text}
+              {answer.steps && answer.steps.length > 0 && <ol>{answer.steps.map((s) => <li key={s}>{s}</li>)}</ol>}
+            </div>
             <div className={styles.answerGo}>
               {canShow && <button type="button" className={`${styles.button} ${styles.primary}`} onClick={() => { onClose(); showMe(answer.showMe!); }}>Show me</button>}
               {answer.actions?.map((a) => <button key={a.label} type="button" className={styles.button} onClick={() => act(a)}>{a.label}</button>)}
             </div>
-          </div>
+          </article>
         )}
         {turns.map((t, i) => t.who === "me"
-          ? <div key={i} className={styles.meMsg}><p>{t.text}</p></div>
-          : <div key={i} className={`${styles.reply} ${styles.aiMsg}`} role={t.error ? "alert" : undefined}><span className={styles.who}>Assistant</span><p className={t.error ? styles.error : undefined}>{t.text}</p></div>)}
-        {asking && <div className={`${styles.reply} ${styles.aiMsg}`}><span className={styles.who}>Assistant</span><p>Thinking…</p></div>}
+          ? <article key={i} className={chat.userMessage} aria-label="Your message"><div className={chat.messageText}>{t.text}</div></article>
+          : <article key={i} className={chat.assistantMessage} role={t.error ? "alert" : undefined}><span className={chat.messageRole}>Diamond Animator</span><div className={chat.messageText}>{t.error ? t.text : <AssistantText text={t.text} />}</div></article>)}
+        {asking && <article className={chat.assistantMessage}><span className={chat.messageRole}>Diamond Animator</span><div className={`${chat.messageText} ${styles.thinking}`}>Thinking…</div></article>}
         <div ref={endRef} />
       </div>
-      <form className={styles.chatForm} onSubmit={(event) => void send(event)}>
+      <form className={`${chatComposerStyles.box} ${chatComposerStyles.compact} ${styles.chatBox}`} onSubmit={(event) => void send(event)} aria-label="Ask the assistant">
         <label htmlFor={inputId} className={styles.srOnly}>Ask the assistant</label>
-        <textarea id={inputId} ref={inputRef} className={styles.textarea} rows={1} maxLength={HELP_ASK.questionChars} value={question} placeholder="Ask the assistant anything…"
-          onChange={(event) => setQuestion(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void send(event); } }} />
-        <button type="submit" className={`${styles.button} ${styles.primary}`} disabled={asking || !question.trim()} aria-label="Send">Send</button>
+        <textarea id={inputId} ref={inputRef} rows={1} maxLength={HELP_ASK.questionChars} value={question} placeholder="Ask about Diamond Animator"
+          onChange={(event) => setQuestion(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(event); } }} />
+        <ChatToolsRow left={<span />} right={<ChatSendButton disabled={asking || !question.trim()} />} />
       </form>
       <p className={styles.askFoot}>
         {left !== undefined ? `Free: ${left} of ${HELP_ASK.perDay} questions left today.` : `Free: ${HELP_ASK.perDay} questions a day.`}{" "}
         <button type="button" className={styles.linkButton} onClick={onPerson}>Talk to a person</button>
-        {" · "}<Link href="/assistant" className={styles.link}>Full Help chat</Link>
+        {" · "}<Link href="/assistant" className={styles.link}>Full Assistant</Link>
       </p>
     </div>
   );

@@ -15,7 +15,7 @@ const isHis = (b: BodyRead, f: Half) => { const c = b.colour, black = c[0] + c[1
 
 /** his pixels on a picture */
 function manOn(b: BodyRead, i: number, J: ArrayLike<number>, f: Half, now: Half | null = null, stood: ReadonlySet<number> | null = null): { g: Inked; part: Uint8Array } | null {
-  const g = inkParts(b, i, J, f, 1.35, stood, true), hd = b.story.at[i]; if (!g || !hd) return null; const s = f.w / W, R = b.R * s, part = new Uint8Array(g.w * g.h), his = isHis(b, f);
+  const g = inkParts(b, i, J, f, 1.35, stood, true), hd = b.story.at[i]; if (!g || !hd) return null; const s = f.w / W, R = b.R * s, part = new Uint8Array(g.w * g.h), his = isHis(b, f); const gNow = g;
   for (let k = 0; k < part.length; k += 1) if (g.own[k] && g.own[k] < 99 && !g.not[k]) part[k] = 1; else if (g.loose[k] === 2) part[k] = 1;
   // the head, whole
   const X = 2 * hd.x * s + 0.5, Y = 2 * hd.y * s + 0.5, r = 2 * hd.r * s * 1.04 + 1.2, hx = Math.max(0, Math.floor(X - r)), hy = Math.max(0, Math.floor(Y - r)), hw = Math.min(f.w - 1, Math.ceil(X + r)) - hx + 1, hh = Math.min(f.h - 1, Math.ceil(Y + r)) - hy + 1;
@@ -24,15 +24,32 @@ function manOn(b: BodyRead, i: number, J: ArrayLike<number>, f: Half, now: Half 
     if (c > 12) { const h = wholeHead(F, (_f, q) => H(q), { x0: hx, y0: hy, w: hw, h: hh, m, count: c }, X, Y, r); for (let y = 0; y < h.h; y += 1) for (let x = 0; x < h.w; x += 1) if (h.m[y * h.w + x]) { const u = h.x0 + x - g.x0, v = h.y0 + y - g.y0; if (u >= 0 && v >= 0 && u < g.w && v < g.h) part[v * g.w + u] = 1; } } }
   // (an arm read a little off its line, hair, a strap: his own ink that hangs on him)
   // (never on from his fist: what he holds is not him)
+  // (on the line from his hip to his knee to his foot - where his leg crosses the rim of what he stands on, that bit of the leg is his)
+  const LEGS = [[3, 8], [8, 9], [3, 10], [10, 11]], onLeg = (k: number) => { const x = g.x0 + (k % g.w), y = g.y0 + ((k / g.w) | 0); for (const [a, c] of LEGS) { const ax = J[2 * a] * s, ay = J[2 * a + 1] * s, vx = J[2 * c] * s - ax, vy = J[2 * c + 1] * s - ay, L = vx * vx + vy * vy || 1, t = Math.max(0, Math.min(1.15, ((x - ax) * vx + (y - ay) * vy) / L)); if (Math.hypot(x - ax - t * vx, y - ay - t * vy) <= 0.4 * R) return true; } return false; };
+  const foot = (k: number) => [9, 11].some((j) => Math.hypot(g.x0 + (k % g.w) - J[2 * j] * s, g.y0 + ((k / g.w) | 0) - J[2 * j + 1] * s) < 1.1 * R);
+  // (Dec 4, Arthur's screenshot: green ran along the trampoline's rim and onto its mat where his feet touch it) hair and straps hang from
+  // his head and body, never from his feet: what touches his feet is what he stands on. And nothing that is scenery standing still.
   const tip = Math.fround(1.2), fist = (k: number) => g.t[k] === tip && (g.own[k] === 4 || g.own[k] === 6); let edge: number[] = []; for (let k = 0; k < part.length; k += 1) if (part[k] && !fist(k)) edge.push(k);
-  for (let step = 0; step < 4 * R && edge.length; step += 1) { const next: number[] = []; for (const k of edge) { const x = k % g.w; for (const z of [x ? k - 1 : -1, x < g.w - 1 ? k + 1 : -1, k - g.w, k + g.w]) if (z >= 0 && z < part.length && g.loose[z] && !part[z]) { part[z] = 1; next.push(z); } } edge = next; }
+  for (let step = 0; step < 4 * R && edge.length; step += 1) { const next: number[] = []; for (const k of edge) { const x = k % g.w; for (const z of [x ? k - 1 : -1, x < g.w - 1 ? k + 1 : -1, k - g.w, k + g.w]) if (z >= 0 && z < part.length && g.loose[z] && !part[z] && (!fixed(z) || onLeg(z))) { part[z] = 1; next.push(z); } } edge = next; }
+  // (his own shin and foot near what he stands on: a short way only - half a head - so it never runs on along the rim)
+  edge = []; for (let k = 0; k < part.length; k += 1) if (part[k] && foot(k)) edge.push(k);
+  for (let step = 0; step < 0.5 * R && edge.length; step += 1) { const next: number[] = []; for (const k of edge) { const x = k % g.w; for (const z of [x ? k - 1 : -1, x < g.w - 1 ? k + 1 : -1, k - g.w, k + g.w]) if (z >= 0 && z < part.length && g.loose[z] && !part[z] && (!fixed(z) || onLeg(z))) { part[z] = 1; next.push(z); } } edge = next; }
   // (a shoe of a man who stands on one spot: a small piece of his colour on his foot)
-  const seen = new Uint8Array(part.length), foot = (k: number) => [9, 11].some((j) => Math.hypot(g.x0 + (k % g.w) - J[2 * j] * s, g.y0 + ((k / g.w) | 0) - J[2 * j + 1] * s) < 1.1 * R);
-  const fixed = (k: number) => { if (!stood) return false; const X = (((g.x0 + (k % g.w)) / s) >> 2) - b.slid[2 * i], Y = (((g.y0 + ((k / g.w) | 0)) / s) >> 2) - b.slid[2 * i + 1]; return X >= 0 && Y >= 0 && X < W >> 2 && stood.has(1e7 + Y * (W >> 2) + X); };
-  for (let k0 = 0; k0 < part.length; k0 += 1) { if (seen[k0] || part[k0] || g.own[k0] !== 99 || g.not[k0]) continue; let onFoot = false; const all = [k0]; seen[k0] = 1; let a0 = g.w, a1 = 0, b0 = g.h, b1 = 0, on = 0; for (let n = 0; n < all.length; n += 1) { const k = all[n], x = k % g.w, y = (k / g.w) | 0; if (!onFoot && foot(k)) onFoot = true; a0 = Math.min(a0, x); a1 = Math.max(a1, x); b0 = Math.min(b0, y); b1 = Math.max(b1, y); for (const z of [x ? k - 1 : -1, x < g.w - 1 ? k + 1 : -1, k - g.w, k + g.w]) { if (z < 0 || z >= part.length) continue; if (part[z]) on += 1; else if (!seen[z] && g.own[z] === 99 && !g.not[z]) { seen[z] = 1; all.push(z); } } }
-    let still = 0; for (const k of all) if (fixed(k)) still += 1; if (on > 0 && still < 0.5 * all.length && Math.max(a1 - a0, b1 - b0) < (onFoot ? 1.8 : on >= 6 ? 1 : 0) * R) for (const k of all) part[k] = 1; }   // (or a bit missing in the middle of a limb)
+  const seen = new Uint8Array(part.length);
+  function fixed(k: number): boolean { const g = gNow; if (!stood) return false; const X = (((g.x0 + (k % g.w)) / s) >> 2) - b.slid[2 * i], Y = (((g.y0 + ((k / g.w) | 0)) / s) >> 2) - b.slid[2 * i + 1]; return X >= 0 && Y >= 0 && X < W >> 2 && stood.has(1e7 + Y * (W >> 2) + X); }
+  if (!process.env.MAN_NO_SHOE) for (let k0 = 0; k0 < part.length; k0 += 1) { if (seen[k0] || part[k0] || g.own[k0] !== 99 || g.not[k0]) continue; let onFoot = false; const all = [k0]; seen[k0] = 1; let a0 = g.w, a1 = 0, b0 = g.h, b1 = 0, on = 0; for (let n = 0; n < all.length; n += 1) { const k = all[n], x = k % g.w, y = (k / g.w) | 0; if (!onFoot && foot(k)) onFoot = true; a0 = Math.min(a0, x); a1 = Math.max(a1, x); b0 = Math.min(b0, y); b1 = Math.max(b1, y); for (const z of [x ? k - 1 : -1, x < g.w - 1 ? k + 1 : -1, k - g.w, k + g.w]) { if (z < 0 || z >= part.length) continue; if (part[z]) on += 1; else if (!seen[z] && g.own[z] === 99 && !g.not[z]) { seen[z] = 1; all.push(z); } } }
+    let still = 0; for (const k of all) if (fixed(k)) still += 1; const box = (a1 - a0 + 1) * (b1 - b0 + 1), solid = all.length >= 0.45 * box; if (on > 0 && still < 0.5 * all.length && Math.max(a1 - a0, b1 - b0) < (onFoot ? (solid ? 1.2 : 0) : on >= 6 ? 1 : 0) * R) for (const k of all) part[k] = 1; }   // (or a bit missing in the middle of a limb)
+  // (Dec 4, Arthur's screenshot: green scratches on the trampoline's dipped mat) a black man's ink is "darker than a fixed level"; a dark grey
+  // mat passes that too. Where everything round it is dark, a pixel is his line only when it is clearly darker than what is round it.
+  if (black(b)) { const BS = 8, bw = Math.ceil(f.w / BS), bh = Math.ceil(f.h / BS), sum = new Float32Array(bw * bh), cnt = new Uint16Array(bw * bh);
+    const y0 = Math.max(0, Math.floor(g.y0 / BS) - 1), y1 = Math.min(bh - 1, Math.ceil((g.y0 + g.h) / BS) + 1), x0 = Math.max(0, Math.floor(g.x0 / BS) - 1), x1 = Math.min(bw - 1, Math.ceil((g.x0 + g.w) / BS) + 1);
+    for (let by = y0; by <= y1; by += 1) for (let bx = x0; bx <= x1; bx += 1) for (let y = by * BS; y < Math.min(f.h, by * BS + BS); y += 2) for (let x = bx * BS; x < Math.min(f.w, bx * BS + BS); x += 2) { const q = 3 * (y * f.w + x); sum[by * bw + bx] += f.rgb[q] + f.rgb[q + 1] + f.rgb[q + 2]; cnt[by * bw + bx] += 1; }
+    const round = (x: number, y: number) => { const bx = Math.min(bw - 1, Math.floor(x / BS)), by = Math.min(bh - 1, Math.floor(y / BS)); let a = 0, n = 0; for (let v = -1; v <= 1; v += 1) for (let u = -1; u <= 1; u += 1) { const X = bx + u, Y = by + v; if (X < 0 || Y < 0 || X >= bw || Y >= bh || !cnt[Y * bw + X]) continue; a += sum[Y * bw + X]; n += cnt[Y * bw + X]; } return n ? a / n : 765; };
+    const hr = 2 * hd.r * s * 1.3, hX = 2 * hd.x * s, hY = 2 * hd.y * s;
+    for (let k = 0; k < part.length; k += 1) { if (!part[k]) continue; const x = g.x0 + (k % g.w), y = g.y0 + ((k / g.w) | 0); if (Math.hypot(x - hX, y - hY) < hr) continue; const L = round(x, y); if (L > 330) continue; const q = 3 * (y * f.w + x); if (f.rgb[q] + f.rgb[q + 1] + f.rgb[q + 2] > L - 60) part[k] = 0; } }
   return { g, part };
 }
+const black = (b: BodyRead) => b.colour[0] + b.colour[1] + b.colour[2] < 150;
 
 /** what he filled: a whole figure? -> that figure's pixels on every picture (and the scenery his colour ran into) */
 export async function manThing(sharp: SharpLike, file: (i: number) => string, count: number, own: number, inStroke: (x: number, y: number) => boolean, box: { x: number; y: number; w: number; h: number }, load: (i: number) => Promise<Half>, key: string, now: ((i: number) => Promise<Half>) | null = null, goes = false): Promise<Man | null> {
@@ -75,9 +92,12 @@ function withGround(b: BodyRead, own: number, i: number, f: Half, h: Half, groun
   for (let d = -4; d <= 4; d += 1) for (let e = -4; e <= 4; e += 1) { let n = 0; for (let k = 0; k < ground.length; k += step) { const x = ground[k] + sx + e, y = ground[k + 1] + sy + d; if (x >= 0 && y >= 0 && x < h.w && y < h.h && his(y * h.w + x)) n += 1; } const v = n - 0.02 * (Math.abs(d) + Math.abs(e)); if (v > best) { best = v; bx = sx + e; by = sy + d; } }
   // (the camera may have moved further than the body reader saw: looked for wider)
   const all = Math.ceil(ground.length / step); if (best < 0.6 * all) for (let d = -16; d <= 16; d += 1) for (let e = -60; e <= 60; e += 3) { let n = 0; for (let k = 0; k < ground.length; k += step) { const x = ground[k] + e, y = ground[k + 1] + d; if (x >= 0 && y >= 0 && x < h.w && y < h.h && his(y * h.w + x)) n += 1; } const v = n - 0.02 * (Math.abs(d) + Math.abs(e)); if (v > best + 0.05 * all) { best = v; bx = e; by = d; } }
-  if (best < 0.3 * all) return man;
+  // (Dec 4, Arthur's screenshot: green scratches on the trampoline's mat where it dips under his feet) the ground goes along only where it
+  // still lies as it lay - most of it in place - and each point only where this picture looks there as his picture looked
+  if (best < 0.75 * all) return man;
+  const sameAs = (x: number, y: number, X: number, Y: number) => { const a = 3 * (y * h.w + x), c = 3 * (Y * f.w + X); return Math.abs(h.rgb[a] - f.rgb[c]) + Math.abs(h.rgb[a + 1] - f.rgb[c + 1]) + Math.abs(h.rgb[a + 2] - f.rgb[c + 2]) < 45; };
   const pts: number[] = []; let x0 = man.x0, y0 = man.y0, x1 = man.x0 + man.w - 1, y1 = man.y0 + man.h - 1;
-  for (let k = 0; k < ground.length; k += 2) { const x = ground[k] + bx, y = ground[k + 1] + by; if (x < 0 || y < 0 || x >= h.w || y >= h.h || !his(y * h.w + x)) continue; const u = x - m.g.x0, v = y - m.g.y0; if (u >= 0 && v >= 0 && u < m.g.w && v < m.g.h && m.g.loose[v * m.g.w + u]) continue; pts.push(x, y); if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  for (let k = 0; k < ground.length; k += 2) { const x = ground[k] + bx, y = ground[k + 1] + by; if (x < 0 || y < 0 || x >= h.w || y >= h.h || !his(y * h.w + x) || !sameAs(x, y, ground[k], ground[k + 1])) continue; const u = x - m.g.x0, v = y - m.g.y0; if (u >= 0 && v >= 0 && u < m.g.w && v < m.g.h && m.g.loose[v * m.g.w + u]) continue; pts.push(x, y); if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
   if (!pts.length) return man; const w = x1 - x0 + 1, hh = y1 - y0 + 1, o = new Uint8Array(w * hh); let n = 0; for (let y = 0; y < man.h; y += 1) for (let x = 0; x < man.w; x += 1) if (man.m[y * man.w + x]) { o[(man.y0 + y - y0) * w + man.x0 + x - x0] = 1; n += 1; }
   for (let k = 0; k < pts.length; k += 2) { const q = (pts[k + 1] - y0) * w + pts[k] - x0; if (!o[q]) { o[q] = 1; n += 1; } }
   // (what must stay and is filled now need not stay)

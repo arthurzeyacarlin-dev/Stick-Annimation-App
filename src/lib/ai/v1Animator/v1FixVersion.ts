@@ -12,17 +12,18 @@ import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, 
 import { dirname, join } from "node:path";
 import { followBox } from "../../multiFrame/followLook.ts";
 import { linePool } from "../../multiFrame/linePool.ts";
-import { applyTracked, isInk, type HalfMask } from "../../multiFrame/pieceTrack.ts";
+import { applyTracked, isInk, slideStill, type HalfMask, type Still } from "../../multiFrame/pieceTrack.ts";
 import { placeWhole, readAhead, addedPose, decidedMask, restoreDrags, trackFromBox } from "../../multiFrame/trackServer.ts";
 import { flightLog } from "../../multiFrame/flightLog.ts";
 import { bodyAhead, bodyGuide, cleanOf, necksOf, strokeOnLimb, whatIsThere, whoIsRead } from "../../multiFrame/bodyGuide.ts";
 import { headGuide } from "../../multiFrame/headGuide.ts";
 import { lookGuide } from "../../multiFrame/lookGuide.ts";
 import { sceneGuide, slidesOf } from "../../multiFrame/sceneGuide.ts";
+import { smoothPlaces } from "../../multiFrame/placeSmooth.ts";
 import { bodyBack } from "../../multiFrame/bodyBack.ts";
 import { behindHim, isOnScenery, onScenery, type OnScenery } from "../../multiFrame/behindHim.ts";
 import { firstThis, keep } from "../../multiFrame/keep.ts";
-import { trackOn } from "../../multiFrame/trackServer.ts";
+import { trackOn, type Tracked } from "../../multiFrame/trackServer.ts";
 import { areaPixels, fadeShape, followPieces, followShape, growShape, lineDistance, paintArea, piecesPixels, poseOf, removeShape, shapePixels, withOutline, type Piece } from "../../multiFrame/shapeFollow.ts";
 import { clearGrey, followGrey, greyBoxAt, greyOthers, greyThing, joinGrey, layGrey, paintGrey, trimGrey, type GreyFound, type GreyPart, type GreyRule } from "../../multiFrame/greyThing.ts";
 import { seenCopy, seenOnPage } from "../../multiFrame/seenOnPage.ts";
@@ -220,11 +221,20 @@ export function applyFix(pic: Raw, erase: readonly FixErase[], drawn: (Raw & { x
       const sx = Math.floor((ux * cos + uy * sin) / scale + cx), sy = Math.floor((-ux * sin + uy * cos) / scale + cy);
       const i = (Y * W + (flip ? W - 1 - X : X)) * 4;
       if (marks.some((m) => sx >= m.x && sy >= m.y && sx < m.x + m.w && sy < m.y + m.h && m.m[(sy - m.y) * m.w + (sx - m.x)])) { data[i] = 0; data[i + 1] = 0; data[i + 2] = 0; data[i + 3] = 0; took(flip ? W - 1 - X : X, Y); }
-      if (drawn && sx >= drawn.x && sy >= drawn.y && sx < drawn.x + drawn.width && sy < drawn.y + drawn.height) {
-        const q = ((sy - drawn.y) * drawn.width + (sx - drawn.x)) * 4, sa = drawn.data[q + 3] / 255; if (sa <= 0) continue;
-        const da = data[i + 3] / 255, a = sa + da * (1 - sa);
-        for (let c = 0; c < 3; c += 1) data[i + c] = Math.round((drawn.data[q + c] * sa + data[i + c] * da * (1 - sa)) / a);
-        data[i + 3] = Math.round(a * 255);
+      // (Dec 4, Arthur: "if I draw something it is extremely smooth... with Multi-Frame it's a little bit pixelated") turned or sized, each
+      // pixel is blended from the FOUR pixels of his drawing round where it comes from (it took the one nearest before: stair steps)
+      if (drawn) {
+        const fx = (ux * cos + uy * sin) / scale + cx - 0.5 - drawn.x, fy = (-ux * sin + uy * cos) / scale + cy - 0.5 - drawn.y;
+        if (fx > -1 && fy > -1 && fx < drawn.width && fy < drawn.height) {
+          const ix = Math.floor(fx), iy = Math.floor(fy), tx = fx - ix, ty = fy - iy; let pa = 0; const pc = [0, 0, 0];
+          for (const [ox, oy, w] of [[0, 0, (1 - tx) * (1 - ty)], [1, 0, tx * (1 - ty)], [0, 1, (1 - tx) * ty], [1, 1, tx * ty]] as const) {
+            const X2 = ix + ox, Y2 = iy + oy; if (X2 < 0 || Y2 < 0 || X2 >= drawn.width || Y2 >= drawn.height || w <= 0) continue;
+            const q = (Y2 * drawn.width + X2) * 4, al = (drawn.data[q + 3] / 255) * w; pa += al; for (let c = 0; c < 3; c += 1) pc[c] += drawn.data[q + c] * al;
+          }
+          if (pa > 0.002) { const sa = Math.min(1, pa), da = data[i + 3] / 255, a = sa + da * (1 - sa);
+            for (let c = 0; c < 3; c += 1) data[i + c] = Math.round((pc[c] + data[i + c] * da * (1 - sa)) / a);
+            data[i + 3] = Math.round(a * 255); }
+        }
       }
     }
     sweep();
@@ -754,7 +764,9 @@ export async function headPlaces(dir: string, at: { picture: number; x: number; 
     if (him && J) { const sharp = (await import("sharp")).default, f = ((await sharp(clean(at.picture)).metadata()).width ?? him.wide) / him.wide, R = him.R * f, hx = J[0] * f, hy = J[1] * f, ox = at.x + at.w / 2 - hx, oy = at.y + at.h / 2 - hy, head = await firstThis(() => headGuide(sharp as never, clean, names.length, at.picture, { x: hx - R, y: hy - R, w: 2 * R, h: 2 * R })).catch(() => [] as number[][]);
       got = head.map((q) => { if (!(q[4] > 0)) return q; const t = (q[3] * Math.PI) / 180, c = Math.cos(t) * q[4], s = Math.sin(t) * q[4]; return [q[0], Math.round(q[1] + c * ox - s * oy - ox), Math.round(q[2] + s * ox + c * oy - oy), q[3], q[4]]; }); }
   }
-  return isOnScenery(got) ? [[-2, 0, 0, 0, 1], ...got] : got;
+  if (isOnScenery(got)) return [[-2, 0, 0, 0, 1], ...got];
+  // (Dec 4, Arthur: "it teleports a little, up, down, left, right") riding on him: the wobble taken out, his own drags and his picture kept exactly
+  return process.env.MF_NO_SMOOTH ? got : smoothPlaces(got, new Set([at.picture, ...set.map((q) => q[0])]));
 }
 async function ridePlaces(dir: string, at: { picture: number; x: number; y: number; w: number; h: number }, set: readonly (readonly number[])[], stroke: readonly number[], where?: "him" | "scenery"): Promise<number[][]> {
   const sharp = (await import("sharp")).default as never, names = pngNames(join(dir, "layers")); if (names.length < 2 || names.length > 800) return [];
@@ -921,6 +933,8 @@ export type V1FixBlock = { id: string; firstFrame: number; frames: number };
 /** missed = pictures where a covered-up thing could not be found (his own patch was put there instead, or nothing when he sent none). */
 /** sourceDirs = for these pictures the fix is put on the picture of ANOTHER (older) version's folder instead of prevDir's: his own
  *  frame of a cover-up is made again from the picture before he covered it, so it is closed like every other frame. */
+/** (Dec 4, cameraShift.ts) the clean place for this picture: slid along where the camera moved */
+async function stillHere(tr: Tracked, i: number): Promise<Still | null> { const st = (await tr.still) ?? null, c = tr.cam?.[i]; return st && c && (c.x || c.y) ? slideStill(st, c.x, c.y) : st; }
 export async function makeFixVersion(input: { prevDir: string; newDir: string; knownAs?: string; blocks: readonly V1FixBlock[]; ops: readonly V1FixOp[]; mirror: boolean; sourceDirs?: Readonly<Record<number, string>> }): Promise<{ pictures: number; changed: number; missed: number }> {
   // (knownAs = the folder this version will be moved to and known by: its own report says THAT place)
   const { prevDir, newDir, blocks, ops, mirror } = input, knownAs = input.knownAs ?? newDir;
@@ -1040,7 +1054,7 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
               const flip = mine[t].shape && mirror;
               // (Dec 4, row 7f) a thing taken off him: what it covered of HIM comes back (bodyBack.ts). Not when he himself is taken out.
               const takenOff = op.recolor.to === null && !op.recolor.place && !op.recolor.fade && !op.recolor.grow && !flip && Boolean(tr.gone) && tr.way !== "man", before = takenOff && hm ? { width: src.width, height: src.height, data: new Uint8Array(src.data) } : null;   // (a copy: a Buffer's slice is the same bytes)
-              const r = hm ? await applyPool().run(src, { area, hm, edit: { to: op.recolor.to, mid: tr.mid, ...(isInk(tr, tr.masks.get(tk!.own)) ? { ink: true } : {}), ...(tr.mk ? { mk: tr.mk } : {}), ...(op.recolor.fade ? { fade: op.recolor.fade } : {}), ...(op.recolor.grow ? { grow: op.recolor.grow } : {}), ...(op.recolor.place ? { place: await placeWhole(tr, tk!, op.picture, hm, op.recolor.place, (i) => readRaw(sharp, join(prevDir, "layers", names[i]))) } : {}) }, flip, still: op.recolor.to && !op.recolor.fade ? null : (await tr.still!) ?? null }) : { n: 0, changed: false };
+              const r = hm ? await applyPool().run(src, { area, hm, edit: { to: op.recolor.to, mid: tr.mid, ...(isInk(tr, tr.masks.get(tk!.own)) ? { ink: true } : {}), ...(tr.mk ? { mk: tr.mk } : {}), ...(op.recolor.fade ? { fade: op.recolor.fade } : {}), ...(op.recolor.grow ? { grow: op.recolor.grow } : {}), ...(op.recolor.place ? { place: await placeWhole(tr, tk!, op.picture, hm, op.recolor.place, (i) => readRaw(sharp, join(prevDir, "layers", names[i]))) } : {}) }, flip, still: op.recolor.to && !op.recolor.fade ? null : (await tr.still!) ?? null, ...(tr.cam?.[op.picture] ? { shift: [tr.cam[op.picture]!.x, tr.cam[op.picture]!.y] as [number, number] } : {}) }) : { n: 0, changed: false };
               if (t === 0) { if (!r.n) missedAt.add(op.picture); else missedAt.delete(op.picture); }
               if (before && r.changed) { himJob ??= (async () => { const file = (i: number) => join(prevDir, "layers", names[i]), cl = cleanOf(file, names.length), home = dirname(cl(0)); await bodyAhead(sharp as never, cl, names.length, home).catch(() => undefined); return whoIsRead(names.length, home, 90000).catch(() => null); })(); const him = await himJob; if (him) bodyBack(before, src, him, op.picture); }
               if (!r.changed) { linkSync(source, target); written.set(ino, target); continue; }
@@ -1081,7 +1095,7 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
               if (t === 0) { if (!attached) missedAt.add(op.picture); else missedAt.delete(op.picture); }
               attachOp = true;
             }
-            const n = attachOp ? 1 : tr ? (hm ? applyTracked(raw, hm, { to: op.recolor.to, mid: tr.mid, ...(isInk(tr, tr.masks.get(tk!.own)) ? { ink: true } : {}), ...(tr.mk ? { mk: tr.mk } : {}), ...(op.recolor.fade ? { fade: op.recolor.fade } : {}), ...(op.recolor.grow ? { grow: op.recolor.grow } : {}), ...(op.recolor.place ? { place: await placeWhole(tr, tk!, op.picture, hm, op.recolor.place, (i) => readRaw(sharp, join(prevDir, "layers", names[i]))) } : {}) }, flip, op.recolor.to && !op.recolor.fade ? null : await tr.still!) : 0)
+            const n = attachOp ? 1 : tr ? (hm ? applyTracked(raw, hm, { to: op.recolor.to, mid: tr.mid, ...(isInk(tr, tr.masks.get(tk!.own)) ? { ink: true } : {}), ...(tr.mk ? { mk: tr.mk } : {}), ...(op.recolor.fade ? { fade: op.recolor.fade } : {}), ...(op.recolor.grow ? { grow: op.recolor.grow } : {}), ...(op.recolor.place ? { place: await placeWhole(tr, tk!, op.picture, hm, op.recolor.place, (i) => readRaw(sharp, join(prevDir, "layers", names[i]))) } : {}) }, flip, op.recolor.to && !op.recolor.fade ? null : await stillHere(tr, op.picture)) : 0)
               : over && op.recolor.grey ? (op.recolor.to ? paintGrey(raw, { ...over, mask: over.mask.slice() }, op.recolor.grey, op.recolor.to, flip) : clearGrey(raw, { ...over, mask: over.mask.slice() }, flip))
               : applyRecolor(raw, op.recolor, flip, op.move ?? { dx: 0, dy: 0 }, t === 0 && op.recolor.grey ? note : undefined, false, `p${op.picture}`);
             if (t === 0 && !attachOp) {

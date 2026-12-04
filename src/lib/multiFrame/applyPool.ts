@@ -7,17 +7,17 @@ import { cpus } from "node:os";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { applyTracked, type HalfMask, type Still } from "./pieceTrack.ts";
+import { applyTracked, slideStill, type HalfMask, type Still } from "./pieceTrack.ts";
 import { seenOnPage } from "./seenOnPage.ts";
 import { keep } from "./keep.ts";
 
 type Pic = { width: number; height: number; data: Uint8Array | Uint8ClampedArray };
-export type ApplyJob = { area?: [number, number, number, number]; hm: HalfMask; edit: Parameters<typeof applyTracked>[2]; flip: boolean; still: Still | null };
+export type ApplyJob = { area?: [number, number, number, number]; hm: HalfMask; edit: Parameters<typeof applyTracked>[2]; flip: boolean; still: Still | null; /** (Dec 4) the camera moved by this on this picture: the clean place slides along */ shift?: [number, number] };
 
 /** The work itself, the same everywhere: the change made on the picture as he sees it, written back into pic.data. */
 export function applyHere(pic: Pic, job: ApplyJob): { n: number; changed: boolean } {
   const seen = seenOnPage(pic as never, job.area);
-  const n = applyTracked(seen.pic as never, job.hm, job.edit, job.flip, job.still);
+  const n = applyTracked(seen.pic as never, job.hm, job.edit, job.flip, job.still && job.shift ? slideStill(job.still, job.shift[0], job.shift[1]) : job.still);
   return { n, changed: Boolean(seen.back()) };
 }
 
@@ -31,7 +31,8 @@ parentPort.on("message", async (m) => {
     const [P, S] = await ready;
     const pic = { width: m.width, height: m.height, data: new Uint8Array(m.buf) };
     const seen = S.seenOnPage(pic, m.area);
-    const n = P.applyTracked(seen.pic, m.hm, m.edit, m.flip, m.stillId ? stills.get(m.stillId) : null);
+    const st = m.stillId ? stills.get(m.stillId) : null;
+    const n = P.applyTracked(seen.pic, m.hm, m.edit, m.flip, st && m.shift ? P.slideStill(st, m.shift[0], m.shift[1]) : st);
     const changed = seen.back();
     parentPort.postMessage({ id: m.id, n, changed, buf: m.buf }, [m.buf]);
   } catch (e) { parentPort.postMessage({ id: m.id, error: String(e) }); }
@@ -78,7 +79,7 @@ function newPool(): Pool {
       const buf = new Uint8Array(pic.data).buffer, me = ++id;   // (a copy goes to the helper; the picture comes back changed)
       const r = await new Promise<{ n: number; changed: boolean; buf?: ArrayBuffer } | null>((resolve) => {
         waiting.set(me, resolve); busy.set(w, (busy.get(w) ?? 0) + 1); w.ref();
-        w.postMessage({ id: me, width: pic.width, height: pic.height, buf, area: job.area, hm: job.hm, edit: job.edit, flip: job.flip, stillId }, [buf]);
+        w.postMessage({ id: me, width: pic.width, height: pic.height, buf, area: job.area, hm: job.hm, edit: job.edit, flip: job.flip, stillId, shift: job.shift }, [buf]);
       });
       if (r && r.buf) { pic.data.set(new Uint8Array(r.buf)); return { n: r.n, changed: r.changed }; }
     }

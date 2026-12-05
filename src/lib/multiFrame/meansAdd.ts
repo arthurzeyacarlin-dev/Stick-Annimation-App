@@ -108,3 +108,17 @@ export function wholeHole(k: FixMark): FixMark {
   for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) if (!open[(y + R) * W + x + R]) out[y * w + x] = 1;
   return { ...k, m: out };
 }
+
+/** (Dec 5, Arthur: "It does NOT know how to recolour the thing on its own, or erase the thing on its own - my drawing was just an example")
+ *  Fable's "instruction first" (docs/FABLE_AUDIT_MF_GOAL_DEC5_NOON.md): his stroke is an INSTRUCTION about the thing under it. One plain
+ *  question decides the default, nothing tuned: where is his paint? Mostly on drawn things = it is about the thing (recolour it / take it
+ *  off, on every frame, found by Meta). Mostly on the empty paper = a new drawing (it rides along). He can switch with one tap. */
+export function paintOnPaper(seen: FixPicture, added: FixPatch | null, rubbed: readonly FixMark[]): boolean {
+  const { width: W, height: H, data } = seen, at = (q: number, c: number) => (data[q + c] * data[q + 3]) / 255 + 255 - data[q + 3];
+  const ground = paperOf(seen), isGround = (x: number, y: number) => { const q = 4 * (y * W + x); return Math.abs(at(q, 0) - ground[0]) + Math.abs(at(q, 1) - ground[1]) + Math.abs(at(q, 2) - ground[2]) < 60; };
+  let n = 0, paper = 0;
+  const look = (X: number, Y: number) => { if (X < 0 || Y < 0 || X >= W || Y >= H) return; n += 1; if (isGround(X, Y)) paper += 1; };
+  if (added) for (let y = 0; y < added.h; y += 2) for (let x = 0; x < added.w; x += 2) { if (added.data[4 * (y * added.w + x) + 3] >= 40) look(added.x + x, added.y + y); }
+  for (const k of rubbed) for (let y = 0; y < k.h; y += 2) for (let x = 0; x < k.w; x += 2) { if (k.m[y * k.w + x]) look(k.x + x, k.y + y); }
+  return n < 3 ? true : paper >= 0.5 * n;
+}

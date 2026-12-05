@@ -326,10 +326,12 @@ const forgetTrack = (key: string): void => { for (let i = judged.length - 1; i >
 type Cand = { name: string; ask: HalfMask; masks: Map<number, HalfMask>; scores: Map<number, number> };
 /** the three answers of one run, in the order they are tried: his mark first; when his mark is only a PART of something bigger (a scratch on
  *  an excavator's body, partOf >= 0.3) the whole thing first, as before */
-function candidatesOf(run: SamRun, mark: HalfMask, filled: HalfMask | null, part: number): Cand[] {
+function candidatesOf(run: SamRun, mark: HalfMask, filled: HalfMask | null, part: number, all?: boolean): Cand[] {
   // (Dec 5, Fable "thing first, amount after") the card picked the real thing he meant and Meta followed only it. He painted most of it (covers
   // >= 0.5): all of it changes, on every picture. Less: only his paint changes, riding on the thing ("whole thing" = the ride path).
-  if (run.thing) return [{ name: (run.covers ?? 1) >= 0.5 ? "thing (all of it)" : "whole thing", ask: run.thing, masks: run.masks, scores: run.scores }];
+  // (Dec 5, Arthur: "my drawing was just an example of what I want to change") Recolour / Take off = THE WHOLE THING, on every frame -
+  // whatever share of it his paint covered. Only an old saved change (no "all") still goes by how much he painted.
+  if (run.thing) return [{ name: all !== false || (run.covers ?? 1) >= 0.5 ? "thing (all of it)" : "whole thing", ask: run.thing, masks: run.masks, scores: run.scores }];
   const m: Cand = { name: "mark", ask: mark, masks: run.masks, scores: run.scores };
   const w: Cand | null = run.whole && run.groups.includes("whole") ? { name: "whole thing", ask: run.whole, masks: run.wholeMasks, scores: run.wholeScores } : null;
   const f: Cand | null = filled && run.groups.includes("filled") ? { name: "filled in", ask: filled, masks: run.filledMasks, scores: run.filledScores } : null;

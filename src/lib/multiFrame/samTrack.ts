@@ -123,12 +123,17 @@ export function posePlaces(masks: Map<number, HalfMask>, own: number, ax: number
   if (Math.hypot(e0.loX - ax, e0.loY - ay) < Math.hypot(e0.hiX - ax, e0.hiY - ay)) th0 += Math.PI;
   const E0 = ends(m0, p0.cx, p0.cy, th0), ox = ax - E0.hiX, oy = ay - E0.hiY;
   const rows: number[][] = [[own, 0, 0, 0, 1]];
+  // (Dec 5, Arthur: "a hat on a spinning figure... it's moving a lot, it's not going to look right") the drawing also GROWS and SHRINKS with
+  // the thing (it comes closer, goes away): the square root of its area against his picture, smoothed; kept as it was while the thing is cut
+  // by the picture's edge (then its area says nothing about its size).
+  const area = (m: HalfMask) => m.count || 1, a0 = area(m0), cut = (m: HalfMask) => m.x0 <= 0 || m.y0 <= 0;
   for (const dir of [1, -1]) {
-    let prev = th0;
+    let prev = th0, sz = 1;
     for (let i = own + dir; masks.has(i); i += dir) {
       const m = masks.get(i)!, p = pose(m); let th = p.th; while (th - prev > Math.PI / 2) th -= Math.PI; while (th - prev < -Math.PI / 2) th += Math.PI; prev = th;   // (the axis has no head: the one nearest the last picture)
-      const e = ends(m, p.cx, p.cy, th), d = th - th0, c = Math.cos(d), s = Math.sin(d), nx = e.hiX + c * ox - s * oy, ny = e.hiY + s * ox + c * oy;
-      rows.push([i, Math.round(2 * (nx - ax)), Math.round(2 * (ny - ay)), Math.round(((d * 180) / Math.PI) * 10) / 10, 1]);
+      if (!cut(m)) sz = 0.6 * sz + 0.4 * Math.max(0.25, Math.min(4, Math.sqrt(area(m) / a0)));
+      const e = ends(m, p.cx, p.cy, th), d = th - th0, c = Math.cos(d), s = Math.sin(d), nx = e.hiX + sz * (c * ox - s * oy), ny = e.hiY + sz * (s * ox + c * oy);
+      rows.push([i, Math.round(2 * (nx - ax)), Math.round(2 * (ny - ay)), Math.round(((d * 180) / Math.PI) * 10) / 10, Math.round(sz * 100) / 100]);
     }
   }
   return rows.sort((a, b) => a[0] - b[0]);

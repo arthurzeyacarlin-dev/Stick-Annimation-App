@@ -829,7 +829,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       // (Undo brought the frame back to how it was before a change that was already kept: the kept picture is put back too, quietly. He drew nothing.)
       if (undone && before?.length && full.changed < 12 && fresh.changed >= 12) {
         queue.current.set(picture, { frame, step: stepOf(fresh) }); last.current = null; setBar(null); setRange(null); setMoves({}); why("a kept change was undone: put back quietly");
-        window.clearTimeout(keepTimer.current); keepTimer.current = window.setTimeout(() => void keep(), 600); return;
+        window.clearTimeout(keepTimer.current); keepTimer.current = window.setTimeout(() => void keep(), 250); return;   // (Dec 5, "fast": was 600 ms)
       }
       // (Dec 3) what was decided for ONE change ("that is his arm", a button pressed) counts for that change only: gone with it, and never for the next thing he draws on this frame
       { const said = kindRef.current, b0 = said?.box, marks = [...(fresh.added ? [fresh.added] : []), ...(fresh.erased ? [fresh.erased] : [])]; if (said?.frame === frame && (fresh.changed < 12 || (b0 && marks.length && !(Math.min(...marks.map((m) => m.x)) <= b0[0] + 6 && Math.min(...marks.map((m) => m.y)) <= b0[1] + 6 && Math.max(...marks.map((m) => m.x + m.w)) >= b0[0] + b0[2] - 6 && Math.max(...marks.map((m) => m.y + m.h)) >= b0[1] + b0[3] - 6)))) kindRef.current = null; }
@@ -1317,7 +1317,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   useEffect(() => {
     const l = last.current; if (!liveRef.current || !l || l.own || l.remove || !l.smart || !bar || bar.state !== "kept" || foundFor.current === l) return;
     keysRef.current = new Set();
-    const t = window.setTimeout(() => { if (last.current === l && liveRef.current && foundFor.current !== l) { setMoves({}); void findAll(); } }, 700);
+    const t = window.setTimeout(() => { if (last.current === l && liveRef.current && foundFor.current !== l) { setMoves({}); void findAll(); } }, 200);   // (Dec 5, "fast": was 700 ms - a newer stroke still stops this find at once)
     return () => window.clearTimeout(t);
   // (Dec 1: "follow" too - he drew first and turned Multi-Frame on after: the finding starts then, it never waits for ever)
   }, [bar, findAll, follow]);

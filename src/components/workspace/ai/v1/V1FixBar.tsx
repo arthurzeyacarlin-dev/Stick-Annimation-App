@@ -112,7 +112,7 @@ const smoothPose = (moves: Moves, keys: ReadonlySet<number>, own: number): Moves
     return of(ks[ks.length - 1]);
   };
   const out: Moves = {};
-  for (const [f, m] of Object.entries(moves)) { const n = Number(f); if (keys.has(n)) out[n] = m; else { const q = pose(n); out[n] = [m[0], m[1], q[0], q[1]]; } }
+  for (const [f, m] of Object.entries(moves)) { const n = Number(f); if (keys.has(n)) out[n] = m; else { const q = pose(n); out[n] = m[4] !== undefined ? [m[0], m[1], q[0], q[1], m[4]] : [m[0], m[1], q[0], q[1]]; } }
   return out;
 };
 /** The frames (from..to) where the app could not see the thing and he did not show it: runs of frames with no place, unless the
@@ -239,7 +239,7 @@ const ghostOf = (l: Last) => {
   }
   ghosts.set(l, out); return out;
 };
-type Place = [number, number, number, number];   // dx, dy (picture pixels), turned (degrees, clockwise), size (times)
+type Place = [number, number, number, number] | [number, number, number, number, number];   // dx, dy (picture pixels), turned (degrees, clockwise), size (times), across (Dec 5: squashed while he spins; none = 1)
 type Moves = Record<number, Place>;   // timeline frame -> where the change goes there, from where he made it
 /** (Dec 2) "Set it myself" with a head to ride on: the head's way on every frame, corrected evenly by what he dragged (nothing before his
  *  first and after his last drag but that drag's own correction). Frames where the head isn't seen have no place of their own. */
@@ -265,10 +265,10 @@ const rideMoves = (found: Moves, own: number, keys: ReadonlySet<number>, at: Mov
   return out;
 };
 const placeAt = (frame: number, own: number, moves: Moves): Place => {
-  const pts: [number, ...Place][] = [[own, 0, 0, 0, 1]];
-  for (const [f, m] of Object.entries(moves)) if (Number(f) !== own) pts.push([Number(f), m[0], m[1], m[2], m[3]]);
+  const pts: number[][] = [[own, 0, 0, 0, 1, 1]];
+  for (const [f, m] of Object.entries(moves)) if (Number(f) !== own) pts.push([Number(f), m[0], m[1], m[2], m[3], m[4] ?? 1]);
   pts.sort((a, b) => a[0] - b[0]);
-  const of = (v: readonly number[]): Place => [v[1], v[2], v[3], v[4]];
+  const of = (v: readonly number[]): Place => (v[5] < 0.995 ? [v[1], v[2], v[3], v[4], v[5]] : [v[1], v[2], v[3], v[4]]);
   if (frame <= pts[0][0]) return of(pts[0]);
   for (let k = 1; k < pts.length; k += 1) if (frame <= pts[k][0]) { const a = pts[k - 1], b = pts[k], t = (frame - a[0]) / Math.max(1, b[0] - a[0]); return of(a.map((v, i) => v + (b[i] - v) * t)); }
   return of(pts[pts.length - 1]);
@@ -860,7 +860,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       // (Nov 28 21:17) WHAT DOES HIS PAINT MEAN? Paint over a thing = that thing gets the colour / goes, on every frame's own
       // pixels (v1FixFrames.understand). Then his paint is only the message: it is not kept as a drawing at all.
       const rubbed = stepOf(fresh).erase;
-      if (modeRef.current && !removingRef.current && fresh.changed >= 12) { const said = kindRef.current?.frame === frame ? kindRef.current.kind : null; try { plainRef.current = said ? said === "add" : paintOnPaper(seenAs(), fresh.added, rubbed); }   // (Dec 5: on a thing = about the thing; on the paper = a new drawing) catch { plainRef.current = said === "add"; } }
+      if (modeRef.current && !removingRef.current && fresh.changed >= 12) { const said = kindRef.current?.frame === frame ? kindRef.current.kind : null; try { plainRef.current = said ? said === "add" : paintOnPaper(seenAs(), fresh.added, rubbed); } catch { plainRef.current = said === "add"; } }   // (Dec 5: on a thing = about the thing; on the paper = a new drawing)
       // (Nov 29 20:45, Arthur: "a bit larger") Lasso round the thing and a corner pulled out: learned as "this thing, this much bigger"
       // (what the Lasso left behind may be rubbed-out pixels: that is part of making it bigger, not a second change)
       let grown: Understood | null = null;
@@ -1005,7 +1005,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
         const frames: number[] = []; for (let f = span[0]; f <= span[1]; f += 1) frames.push(f);
         const n = bridge().writeOwnFrames?.(frames, own.key, (f, bitmap) => {
           const at = placeAt(f, l.frame, places);
-          const out = applyOwnStep(bitmap ? { width: bitmap.width, height: bitmap.height, data: bitmap.data } : null, f !== l.frame && wasLive && wholeBoxRef.current ? boxStep(l) : l.full, [Math.round(at[0]), Math.round(at[1]), at[2], at[3]], own.canvas, own.origin);
+          const out = applyOwnStep(bitmap ? { width: bitmap.width, height: bitmap.height, data: bitmap.data } : null, f !== l.frame && wasLive && wholeBoxRef.current ? boxStep(l) : l.full, [Math.round(at[0]), Math.round(at[1]), at[2], at[3], at[4]], own.canvas, own.origin);
           return out ? new ImageData(new Uint8ClampedArray(out.data), out.width, out.height) : null;
         }) ?? 0;
         ownBefore.current = null; last.current = null;
@@ -1068,7 +1068,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       if (!op || queue.current.size || !c.canFix()) { say("That didn't work, so nothing changed. Please try again."); return; }
       const [from, to] = l.placed ? [l.placed[span[0]], l.placed[span[1]]] : fixPicturesOfFrames(span[0], span[1], l.timing);
       const pic = (f: number) => (l.placed ? l.placed[f] : fixPictureOfFrame(f, l.timing));
-      const placed: number[][] = Object.entries(places).map(([f, m]) => [pic(Number(f)), Math.round(m[0]), Math.round(m[1]), m[2], m[3]]);
+      const placed: number[][] = Object.entries(places).map(([f, m]) => [pic(Number(f)), Math.round(m[0]), Math.round(m[1]), m[2], m[3], ...(m[4] !== undefined && m[4] < 1 ? [m[4]] : [])]);
       const why = await c.keepFix(n, [op], false, { from, to, ...(smart && !wasLive ? { follow: true, ownClean: true } : placed.length || unseen.length || smart ? { moves: placed, ...(unseen.length ? { skip: [...new Set(unseen.map(pic))] } : {}), ...(smart || l.show ? { ownClean: true } : {}), ...(rubFrames.length ? { shown: [...new Set(rubFrames.map(pic))] } : {}) } : gone ? { follow: true, ownClean: true } : byHand ? (l.show ? { ownClean: true } : {}) : { follow: true, ...(cover && readFrom !== undefined ? { ownFrom: readFrom } : {}) }) });
       if (why) { say(why); return; }
       kept.current = null; patches.current.clear(); previewsRef.current = {};   // (it is on the frames now: shown on, it would take the colour of his NEXT change)
@@ -1122,7 +1122,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       const show = (places: number[][], lo: number, hi: number) => {
         const byPicture = new Map(places.map((q) => [q[0], q] as const)), keys = keysRef.current, next: Moves = {};
         for (const k of keys) if (movesRef.current[k]) next[k] = movesRef.current[k];
-        for (let f = 0; f < l.count; f += 1) { if (f === l.frame || keys.has(f)) continue; if (f < lo || f > hi) { if (movesRef.current[f]) next[f] = movesRef.current[f]; continue; } const q = byPicture.get(pic(f)); if (q) next[f] = [q[1], q[2], q[3] ?? 0, q[4] ?? 1]; }
+        for (let f = 0; f < l.count; f += 1) { if (f === l.frame || keys.has(f)) continue; if (f < lo || f > hi) { if (movesRef.current[f]) next[f] = movesRef.current[f]; continue; } const q = byPicture.get(pic(f)); if (q) next[f] = (q[5] !== undefined && q[5] < 1 ? [q[1], q[2], q[3] ?? 0, q[4] ?? 1, q[5]] : [q[1], q[2], q[3] ?? 0, q[4] ?? 1]) as Place; }
         setMoves(l.smart ? next : smoothPose(next, keys, l.frame));
       };
       // (Dec 4, 20:30 review) 8 frames each side first, then 30, then all: the AI tracker sends the pictures near his first
@@ -1169,9 +1169,13 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       const ready = await lookFor(l, c); if (!ready || last.current !== l) return;
       const pic = (f: number) => (l.placed ? l.placed[f] : fixPictureOfFrame(f, l.timing));
       const ks = [...new Set([l.frame, ...keysRef.current])].sort((a, b) => a - b), A = [...ks].reverse().find((f) => f < k), B = ks.find((f) => f > k);
-      const lo = A !== undefined ? A + 1 : 0, hi = B !== undefined ? B - 1 : l.count - 1;
+      let lo = A !== undefined ? A + 1 : 0, hi = B !== undefined ? B - 1 : l.count - 1;
       const got = await c.findPlaces(ready.n, [ready.op], { from: pic(lo), to: pic(hi) }, { picture: pic(k), dx: Math.round(at[0]), dy: Math.round(at[1]) });
       if (last.current !== l || typeof got === "string") return;
+      // (Dec 5, Fable B, Arthur: "Meta must learn it for the WHOLE animation") the AI tracker followed the whole clip again from his box: the
+      // server tells pictures beyond the frames asked - then every box is replaced, except the ones he placed himself
+      const whole = got.places.some((q) => q[0] < pic(lo) || q[0] > pic(hi));
+      if (whole) { lo = 0; hi = l.count - 1; }
       if (got.previews) { const pv = { ...previewsRef.current }; for (let f = lo; f <= hi; f += 1) delete pv[pic(f)]; previewsRef.current = { ...pv, ...got.previews }; }
       const byPicture = new Map(got.places.map((q) => [q[0], q] as const)), keys = keysRef.current, next: Moves = { ...movesRef.current };
       // (a thing he pointed at, and even under his box it cannot be made out on this frame - it runs into something of its own
@@ -1189,17 +1193,17 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       // without his help). Where the following breaks off, what was known beyond it stays: a correction never loses a frame.
       let moved = 0;
       for (const dir of [1, -1]) for (let f = k + dir; dir > 0 ? f <= hi : f >= lo; f += dir) {
-        if (f === l.frame || keys.has(f)) break;
+        if (f === l.frame || keys.has(f)) { if (whole) continue; break; }
         // (Dec 3, Arthur's claw joint: one blurred frame without an answer, and the boxes of the 17 frames beyond it were thrown away - the server had
         // found the joint on every one of them) Each frame gets the server's answer, made with his box; a frame it has none for is left alone. Nothing old stays.
         const q = byPicture.get(pic(f)); if (!q) { if (next[f]) { delete next[f]; moved += 1; } continue; }
-        const was = next[f]; next[f] = [q[1], q[2], q[3] ?? 0, q[4] ?? 1];
+        const was = next[f]; next[f] = (q[5] !== undefined && q[5] < 1 ? [q[1], q[2], q[3] ?? 0, q[4] ?? 1, q[5]] : [q[1], q[2], q[3] ?? 0, q[4] ?? 1]) as Place;
         if (!was || Math.abs(was[0] - q[1]) > 6 || Math.abs(was[1] - q[2]) > 6) moved += 1;
       }
       setMoves(l.smart ? next : smoothPose(next, keys, l.frame));
       // (he sees that it learned)
       const placedNow = keys.size;
-      say(moved ? `Got it, I learned from your box on frame ${k + 1}: I looked again from there and moved the box on ${moved} ${moved === 1 ? "frame" : "frames"}.${placedNow >= 2 ? " Slide on: if it's right everywhere, press the blue button." : " Check a few frames: drag it once more where it's still wrong."}`
+      say(moved ? `Got it, I learned from your box on frame ${k + 1}: I looked ${whole ? "at the whole animation again from your box" : "again from there"} and moved the box on ${moved} ${moved === 1 ? "frame" : "frames"}.${placedNow >= 2 ? " Slide on: if it's right everywhere, press the blue button." : " Check a few frames: drag it once more where it's still wrong."}`
         : `Got it: the box stays where you put it on frame ${k + 1}, and the frames next to it already agree.`);
     } catch { /* the box stays where he put it */ }
     finally { setFinding(false); }
@@ -1231,7 +1235,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       const byPicture = new Map(all.places.map((q) => [q[0], q] as const)), was = movesRef.current, next: Moves = {};
       let changed = 0, grey = 0;
       for (let f = 0; f < l.count; f += 1) { if (f === l.frame) continue; const q = byPicture.get(pic(f));
-        if (q) { next[f] = [q[1], q[2], q[3] ?? 0, q[4] ?? 1]; const w = was[f]; if (!w || Math.abs(w[0] - q[1]) > 6 || Math.abs(w[1] - q[2]) > 6 || Math.abs((w[3] ?? 1) - (q[4] ?? 1)) > 0.1) changed += 1; }
+        if (q) { next[f] = (q[5] !== undefined && q[5] < 1 ? [q[1], q[2], q[3] ?? 0, q[4] ?? 1, q[5]] : [q[1], q[2], q[3] ?? 0, q[4] ?? 1]) as Place; const w = was[f]; if (!w || Math.abs(w[0] - q[1]) > 6 || Math.abs(w[1] - q[2]) > 6 || Math.abs((w[3] ?? 1) - (q[4] ?? 1)) > 0.1) changed += 1; }
         else { grey += 1; if (was[f]) changed += 1; } }
       const ks2 = new Set(keys); ks2.add(k); keysRef.current = ks2;
       setMoves(next);
@@ -1278,7 +1282,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
         if (got.places[0][0] === -1) { insteadRef.current(); return; }
         setOnScene(got.places[0][0] === -2);
         const by = new Map(got.places.map((q) => [q[0], q] as const)), guide: Moves = {}, gone = new Set<number>();
-        for (let f = 0; f < next.count; f += 1) { const q = f === next.frame ? undefined : by.get(pic(f)); if (q && q[4] === 0) gone.add(f); else if (q) guide[f] = [q[1], q[2], q[3] ?? 0, q[4] ?? 1]; }
+        for (let f = 0; f < next.count; f += 1) { const q = f === next.frame ? undefined : by.get(pic(f)); if (q && q[4] === 0) gone.add(f); else if (q) guide[f] = (q[5] !== undefined && q[5] < 1 ? [q[1], q[2], q[3] ?? 0, q[4] ?? 1, q[5]] : [q[1], q[2], q[3] ?? 0, q[4] ?? 1]) as Place; }
         // (a frame he only moved it on takes its turn and size from what it rides on there)
         const at: Moves = { ...movesRef.current }; for (const k of keysRef.current) { const m = at[k], g = guide[k]; if (m && g && !turnedRef.current.has(k) && Math.hypot(m[0] - g[0], m[1] - g[1]) < farOf(next)) at[k] = [m[0], m[1], g[2], g[3]]; }
         guideRef.current = guide; goneRef.current = gone; setMoves(rideMoves(guide, next.frame, keysRef.current, at, farOf(next)));

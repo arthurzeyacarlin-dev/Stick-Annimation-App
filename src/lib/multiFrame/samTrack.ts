@@ -37,9 +37,9 @@ const runs = ((globalThis as { samRuns?: SamRun[] }).samRuns ??= []);   // (kept
 const hashOf = (m: HalfMask | null | undefined): string => { if (!m) return "-"; let h = 2166136261; for (let i = 0; i < m.m.length; i += 1) if (m.m[i]) { h ^= i; h = Math.imul(h, 16777619); } return `${m.x0},${m.y0},${m.w}x${m.h},${m.count},${(h >>> 0).toString(36)}`; };
 const stampOf = (file0: string): string => { try { return `${dirname(file0)}|${statSync(dirname(file0)).mtimeMs}`; } catch { return dirname(file0); } };
 
-export function samRun(file: (i: number) => string, count: number, own: number, mark: HalfMask, hw: number, hh: number, opt: { more?: { picture: number; mask: HalfMask }[]; filled?: HalfMask | null; box?: [number, number, number, number]; whole?: boolean } = {}): SamRun {
+export function samRun(file: (i: number) => string, count: number, own: number, mark: HalfMask, hw: number, hh: number, opt: { more?: { picture: number; mask: HalfMask; kind?: "box" | "paint" | "rub"; not?: HalfMask | null }[]; filled?: HalfMask | null; box?: [number, number, number, number]; whole?: boolean } = {}): SamRun {
   const clip = dirname(file(0)), stamp = stampOf(file(0)), more = opt.more ?? [], wantWhole = opt.whole !== false && !opt.box && !more.length;
-  const base = `${stamp}|${count}|${own}|${hw}x${hh}|${hashOf(mark)}|${opt.box?.join(",") ?? ""}|${more.map((x) => `${x.picture}:${hashOf(x.mask)}`).join(";")}`;
+  const base = `${stamp}|${count}|${own}|${hw}x${hh}|${hashOf(mark)}|${opt.box?.join(",") ?? ""}|${more.map((x) => `${x.picture}:${hashOf(x.mask)}${x.kind ? `:${x.kind}` : ""}${x.not ? `:${hashOf(x.not)}` : ""}`).join(";")}`;
   // (a run that already follows more than is asked is as good: the filled shape or the whole thing are extra objects of the same pass)
   const hit = runs.find((r) => r.key.startsWith(base + "|") && !r.stopped && (r.ok || !r.ended) && (!opt.filled || r.key.endsWith("|filled")) && (!wantWhole || !r.key.includes("|nowhole")));
   if (hit) return hit;
@@ -61,7 +61,7 @@ export function samRun(file: (i: number) => string, count: number, own: number, 
     try {
       // (streamed: the reply starts at once, so Node's own 300 s "no answer" give-up can never hit; the lines come as Meta finds them)
       const r = await fetch(URL + "/track", { method: "POST", headers: { "Content-Type": "application/json" }, signal: ctl.signal,
-        body: JSON.stringify({ stream: true, clip, job, layers: clip, count, own, hw, hh, whole: wantWhole, ...(opt.box ? { box: opt.box } : {}), mask: pack(mark), ...(opt.filled ? { filled: pack(opt.filled) } : {}), more: more.map((x) => ({ picture: x.picture, ...pack(x.mask) })) }) });
+        body: JSON.stringify({ stream: true, clip, job, layers: clip, count, own, hw, hh, whole: wantWhole, ...(opt.box ? { box: opt.box } : {}), mask: pack(mark), ...(opt.filled ? { filled: pack(opt.filled) } : {}), more: more.map((x) => ({ picture: x.picture, ...pack(x.mask), ...(x.kind ? { kind: x.kind } : {}), ...(x.not?.count ? { not: pack(x.not) } : {}) })) }) });
       if (!r.ok || !r.body) { console.error("[multi-frame] AI tracker:", r.status, await r.text().catch(() => "")); return end(false); }
       const dec = new TextDecoder(); let buf = "", fin = false;
       type Line = { grid?: number; of?: number; groups?: string[]; whole?: Packed; thing?: Packed; covers?: number; fallback?: number; k?: number; s?: number; done?: boolean; stopped?: boolean; why?: string; error?: string; frames_s?: number; track_s?: number; mask?: Packed | null; mask_score?: number; filled?: Packed | null; filled_score?: number } & Record<string, unknown>;

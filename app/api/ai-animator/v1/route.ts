@@ -141,10 +141,10 @@ export async function POST(request: Request) {
       else {
       const one = fixes[0] as Record<string, unknown>, all: unknown[] = [];
       // (Nov 28: a thing that spins or comes closer) a place may also say how far it is turned (degrees) and how big (times): [.., rot, scale]
-      const own = Number(one.picture), pts: [number, number, number, number, number][] = [[own, 0, 0, 0, 1]];
-      if (Array.isArray(on.moves)) for (const m of on.moves.slice(0, 2000)) if (Array.isArray(m) && (m.length === 3 || m.length === 5) && m.every((v) => Number.isFinite(v)) && Math.round(m[0]) !== own) pts.push([Math.round(m[0]), Number(m[1]), Number(m[2]), m.length === 5 ? Number(m[3]) : 0, m.length === 5 ? Number(m[4]) : 1]);
+      const own = Number(one.picture), pts: [number, number, number, number, number, number][] = [[own, 0, 0, 0, 1, 1]];
+      if (Array.isArray(on.moves)) for (const m of on.moves.slice(0, 2000)) if (Array.isArray(m) && (m.length === 3 || m.length === 5 || m.length === 6) && m.every((v) => Number.isFinite(v)) && Math.round(m[0]) !== own) pts.push([Math.round(m[0]), Number(m[1]), Number(m[2]), m.length >= 5 ? Number(m[3]) : 0, m.length >= 5 ? Number(m[4]) : 1, m.length === 6 ? Math.max(0.2, Math.min(1, Number(m[5]))) : 1]);
       pts.sort((a, b) => a[0] - b[0]);
-      const shape = (v: readonly number[]) => ({ dx: Math.round(v[1]), dy: Math.round(v[2]), rot: Math.round(v[3] * 10) / 10, scale: Math.round(v[4] * 1000) / 1000 });
+      const shape = (v: readonly number[]) => ({ dx: Math.round(v[1]), dy: Math.round(v[2]), rot: Math.round(v[3] * 10) / 10, scale: Math.round(v[4] * 1000) / 1000, ...(v[5] < 0.995 ? { wide: Math.round(v[5] * 100) / 100 } : {}) });   // (Dec 5: wide = squashed across while he spins, spinAcross.ts)
       const at = (p: number) => {
         if (p <= pts[0][0]) return shape(pts[0]);
         for (let k = 1; k < pts.length; k += 1) if (p <= pts[k][0]) { const a = pts[k - 1], b = pts[k], t = (p - a[0]) / Math.max(1, b[0] - a[0]); return shape(a.map((v, i) => v + (b[i] - v) * t)); }

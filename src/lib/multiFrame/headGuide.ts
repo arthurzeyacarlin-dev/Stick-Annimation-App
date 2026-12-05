@@ -1,3 +1,6 @@
+import { acrossOf, bandsOf, spinPictures } from "./spinAcross.ts";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 // (Dec 2, Oliver: "a simple way ... apply it to the frames that need it") THE HEAD HELPER: something he adds on or near a head (a hat, eyes,
 // hair) rides on that head. No AI and nothing is followed from picture to picture: on EVERY picture the round spots of the head's colour are
 // found, then ONE smooth path through the whole clip is picked ("not there" allowed). The neck gives the turn.
@@ -145,8 +148,25 @@ export async function headGuide(sharp: SharpLike, file: (i: number) => string, c
   }, necks);
   if (!story) return [];
   const { head, at, face, scene, z } = story, R = head.r;
+  const across = process.env.MF_NO_SPIN ? null : await spinOf(sharp, file, count, own, story).catch(() => null);
   const out: number[][] = [];
-  for (let i = 0; i < count; i += 1) { const s = at[i]; if (!s || i === own) continue; let t = face[i] - face[own]; if (t > Math.PI) t -= 2 * Math.PI; if (t < -Math.PI) t += 2 * Math.PI; const big = Math.abs(s.r / R - 1) < 0.08 ? 1 : s.r / R, u = (mx - head.x) * big, v = (my - head.y) * big; out.push([i, Math.round((s.x + Math.cos(t) * u - Math.sin(t) * v - mx) * z), Math.round((s.y + Math.sin(t) * u + Math.cos(t) * v - my) * z), Math.round((t * 1800) / Math.PI) / 10, Math.round(big * 1000) / 1000]); }
+  for (let i = 0; i < count; i += 1) { const s = at[i]; if (!s || i === own) continue; let t = face[i] - face[own]; if (t > Math.PI) t -= 2 * Math.PI; if (t < -Math.PI) t += 2 * Math.PI; const big = Math.abs(s.r / R - 1) < 0.08 ? 1 : s.r / R, a = across?.[i] ?? 1, u = (mx - head.x) * big * a, v = (my - head.y) * big; const row = [i, Math.round((s.x + Math.cos(t) * u - Math.sin(t) * v - mx) * z), Math.round((s.y + Math.sin(t) * u + Math.cos(t) * v - my) * z), Math.round((t * 1800) / Math.PI) / 10, Math.round(big * 1000) / 1000]; if (a < 1) row.push(a); out.push(row); }
   for (const i of notThere(story)) out.push([i, 0, 0, 0, 0]);
   return out;
+}
+
+/** (Dec 5, Arthur: "a hat on a spinning figure turns with it" - Fable's design FABLE_DESIGN_3D_TURN_DEC5.md) how much a drawing on his head is
+ *  squashed across on every picture while he SPINS (1 = as drawn; only inside a real spin, see spinAcross.ts). Read from his own line colour
+ *  round the head the story found: the arms get short and narrow when he is side-on. */
+async function spinOf(sharp: SharpLike, file: (i: number) => string, count: number, own: number, story: HeadStory): Promise<number[] | null> {
+  const { at, H, colour } = story; if (at.filter(Boolean).length < 12) return null;
+  // (only where the animation's own words say he spins: the arms alone also swing in a crouch, a run, a nunchuck whirl)
+  let words: Set<number>; try { words = spinPictures((JSON.parse(readFileSync(join(dirname(dirname(file(0))), "report.json"), "utf8")) as { blocks?: [] }).blocks); } catch { return null; }
+  if (!words.size) return null;
+  const span: (number | null)[] = new Array(count).fill(null), ink: (number | null)[] = new Array(count).fill(null), up: (number | null)[] = new Array(count).fill(null); let next = 0;
+  await Promise.all(Array.from({ length: 3 }, async () => { for (;;) { const i = next; next += 1; if (i >= count) return; const s = at[i]; if (!s) continue;
+    const rgb = new Uint8Array(await sharp(file(i)).flatten({ background: "#ffffff" }).resize(W, H, { kernel: "linear", fit: "fill" }).removeAlpha().raw().toBuffer());
+    const got = bandsOf({ w: W, h: H, ink: (q) => Math.abs(rgb[3 * q] - colour[0]) + Math.abs(rgb[3 * q + 1] - colour[1]) + Math.abs(rgb[3 * q + 2] - colour[2]) < TOL }, s);
+    if (got) { span[i] = got.span; ink[i] = got.ink; up[i] = got.up; } } }));
+  const a = acrossOf(span, ink, [own], up).map((v, i) => (words.has(i) ? v : 1)); return a.some((v) => v < 1) ? a : null;
 }

@@ -13,7 +13,7 @@ type Mark = { x: number; y: number; w: number; h: number; m: Uint8Array };
 type Patch = { x: number; y: number; w: number; h: number; data: Uint8ClampedArray };
 export type OwnStep = { erase: Mark[]; draw: Patch | null };
 /** dx, dy (page pixels), turned (degrees, clockwise), size (times) */
-export type OwnPlace = readonly [number, number, number, number];
+export type OwnPlace = readonly [number, number, number, number, number?];   // dx, dy, turned, size, across (Dec 5: squashed while he spins)
 
 const centre = (full: number, size: number) => Math.floor(full / 2) - Math.floor(size / 2);
 const ALPHA_STEP = 24;   // a pixel is "changed" when it is clearly more or less solid than it was
@@ -81,7 +81,7 @@ export function ownStepBox(step: OwnStep): { x0: number; y0: number; x1: number;
 export function applyOwnStep(dest: OwnPic | null, step: OwnStep, place: OwnPlace, space: OwnSpace, origin: readonly [number, number]): OwnPic | null {
   const box = ownStepBox(step);
   if (!box) return dest ? { width: dest.width, height: dest.height, data: new Uint8ClampedArray(dest.data) } : null;
-  const [dx, dy, rot, scale] = place, turned = Math.abs(rot) > 0.05 || Math.abs(scale - 1) > 0.002;
+  const [dx, dy, rot, scale] = place, wide = place[4] ?? 1, turned = Math.abs(rot) > 0.05 || Math.abs(scale - 1) > 0.002 || wide < 0.995;
   // where the change lands, in the space's own pixels
   const cx = (box.x0 + box.x1) / 2 + origin[0], cy = (box.y0 + box.y1) / 2 + origin[1];
   const half = turned ? (Math.hypot(box.x1 - box.x0, box.y1 - box.y0) / 2) * scale + 2 : 0;
@@ -108,7 +108,7 @@ export function applyOwnStep(dest: OwnPic | null, step: OwnStep, place: OwnPlace
     const tx = X - ox, ty = Y - oy; if (tx < 0 || ty < 0 || tx >= w || ty >= h) continue;
     // the pixel of his change this pixel comes from (page pixels)
     let px: number, py: number;
-    if (turned) { const ux = X + 0.5 - (cx + dx), uy = Y + 0.5 - (cy + dy); px = Math.floor((ux * cos + uy * sin) / scale + cx - origin[0]); py = Math.floor((-ux * sin + uy * cos) / scale + cy - origin[1]); }
+    if (turned) { const ux = X + 0.5 - (cx + dx), uy = Y + 0.5 - (cy + dy); px = Math.floor((ux * cos + uy * sin) / (scale * wide) + cx - origin[0]); py = Math.floor((-ux * sin + uy * cos) / scale + cy - origin[1]); }
     else { px = X - dx - origin[0]; py = Y - dy - origin[1]; }
     const i = (ty * w + tx) * 4;
     for (const m of step.erase) if (px >= m.x && py >= m.y && px < m.x + m.w && py < m.y + m.h && m.m[(py - m.y) * m.w + (px - m.x)]) { data[i] = 0; data[i + 1] = 0; data[i + 2] = 0; data[i + 3] = 0; break; }

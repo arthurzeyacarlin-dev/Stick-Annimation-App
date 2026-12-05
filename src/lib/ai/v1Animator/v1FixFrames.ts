@@ -78,7 +78,7 @@ export function thingHue(rc: { from: readonly number[]; also?: readonly number[]
 }
 /** The hues right next to a hue (one step redder / bluer / greener). */
 export const cellsNear = (cell: number): number[] => { if (cell >= 4096) return [cell - 1, cell + 1].filter((c) => c >= 4096 && c < COLOUR_CELLS); const out: number[] = []; for (const du of [-64, 0, 64]) for (const dv of [-1, 0, 1]) if (du || dv) out.push(cell + du + dv); return out.filter((c) => c >= 0 && c < 4096); };
-export type V1FixOp = { picture: number; copyOf?: number | null; erase?: FixErase[]; draw?: { x: number; y: number; png: string } | null; move?: { dx: number; dy: number; rot?: number; scale?: number }; recolor?: FixRecolor | null;
+export type V1FixOp = { picture: number; copyOf?: number | null; erase?: FixErase[]; draw?: { x: number; y: number; png: string } | null; move?: { dx: number; dy: number; rot?: number; scale?: number; wide?: number }; recolor?: FixRecolor | null;
   /** (with recolor) his own patch over the thing: put on a picture where the thing could NOT be found, so no picture is silently left out */
   cover?: { x: number; y: number; png: string } | null;
   /** (an erase of everything in a box) the little bits its edge cut off the thing go too */

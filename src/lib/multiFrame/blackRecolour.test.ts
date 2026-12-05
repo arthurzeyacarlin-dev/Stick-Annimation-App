@@ -21,14 +21,14 @@ const red = (r: number, g: number, b: number) => r > 150 && g < 90 && b < 90;
 
 test("a solid black thing (a stick figure's head) gets its new colour", () => {
   const p = page((x, y) => (Math.hypot(x - 100, y - 60) <= 24 ? [0, 0, 0] : null));
-  const n = applyTracked(p, halfDisc(100, 60, 24), { to: [224, 32, 32], mid: 128 }, false);
+  const n = applyTracked(p, halfDisc(100, 60, 24), { to: [224, 32, 32], mid: 128 }, false, null);
   assert.ok(n > 0, "something was painted");
   assert.ok(count(p, red) > 0.8 * Math.PI * 24 * 24, `most of the head is red (${count(p, red)})`);
 });
 
 test("a coloured thing keeps its black outline dark (unchanged rule)", () => {
   const p = page((x, y) => { const d = Math.hypot(x - 100, y - 60); return d <= 20 ? [40, 90, 220] : d <= 24 ? [0, 0, 0] : null; });
-  applyTracked(p, halfDisc(100, 60, 24), { to: [224, 32, 32], mid: 128 }, false);
+  applyTracked(p, halfDisc(100, 60, 24), { to: [224, 32, 32], mid: 128 }, false, null);
   const ring = count(p, (r, g, b) => r < 60 && g < 60 && b < 60);
   assert.ok(ring > 0.6 * Math.PI * (24 * 24 - 20 * 20), `the outline stays black (${ring})`);
   assert.ok(count(p, red) > 0.8 * Math.PI * 20 * 20, "the blue inside is red");

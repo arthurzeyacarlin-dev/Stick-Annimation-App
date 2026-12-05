@@ -110,8 +110,10 @@ export function readV1FixOps(raw: unknown, total: number, stage: readonly [numbe
       // (Nov 28: a thing that spins or comes closer) rot = turned that many degrees (clockwise), scale = that many times bigger
       const rot = m.rot === undefined ? 0 : Number(m.rot), scale = m.scale === undefined ? 1 : Number(m.scale);
       if (!Number.isFinite(rot) || Math.abs(rot) > 36000 || !Number.isFinite(scale) || scale < 0.05 || scale > 20) return "A fix is turned or sized in a way I can't read.";
-      const turned = Math.abs(rot) > 0.05 || Math.abs(scale - 1) > 0.002;
-      if (m.dx || m.dy || turned) op.move = { dx: m.dx as number, dy: m.dy as number, ...(turned ? { rot, scale } : {}) };
+      // (Dec 5, Arthur's spinning figure) wide = squashed across, its own way (a hat turning with him): 0.2..1
+      const wide = m.wide === undefined ? 1 : Number(m.wide); if (!Number.isFinite(wide) || wide < 0.2 || wide > 1) return "A fix is turned or sized in a way I can't read.";
+      const turned = Math.abs(rot) > 0.05 || Math.abs(scale - 1) > 0.002 || wide < 0.995;
+      if (m.dx || m.dy || turned) op.move = { dx: m.dx as number, dy: m.dy as number, ...(turned ? { rot, scale, ...(wide < 0.995 ? { wide } : {}) } : {}) };
     }
     if (o.recolor !== undefined && o.recolor !== null) {
       const r = o.recolor as Record<string, unknown>, rgb = (c: unknown) => Array.isArray(c) && c.length === 3 && c.every((v) => whole(v) && v >= 0 && v <= 255);
@@ -182,7 +184,7 @@ function trackOf(v: unknown, W: number, H: number): NonNullable<FixRecolor["trac
 }
 
 /** The fixes put on one picture's pixels (RGBA, not premultiplied). flip = this file is the left-right mirror of the picture the person fixed. */
-export function applyFix(pic: Raw, erase: readonly FixErase[], drawn: (Raw & { x: number; y: number }) | null, flip: boolean, move: { dx: number; dy: number; rot?: number; scale?: number } = { dx: 0, dy: 0 }, tidy = false) {
+export function applyFix(pic: Raw, erase: readonly FixErase[], drawn: (Raw & { x: number; y: number }) | null, flip: boolean, move: { dx: number; dy: number; rot?: number; scale?: number; wide?: number } = { dx: 0, dy: 0 }, tidy = false) {
   const { data, width: W, height: H } = pic, { dx: mx, dy: my } = move;
   // (Nov 28 19:20, "erase everything in the box") tidy: the little bits the box's edge cut off the thing (a toe tip sticking out
   // of it) go too. A bit = ink right at the erased place, small next to it, and joined to nothing else.
@@ -207,8 +209,8 @@ export function applyFix(pic: Raw, erase: readonly FixErase[], drawn: (Raw & { x
       for (const q of piece) { const qx = q % ww, qy = (q - qx) / ww, i = ((wy0 + qy) * W + wx0 + qx) * 4; data[i] = 0; data[i + 1] = 0; data[i + 2] = 0; data[i + 3] = 0; }
     }
   };   // (moved = the same fix, that far to the side / down)
-  const rot = move.rot ?? 0, scale = move.scale ?? 1;
-  if (Math.abs(rot) > 0.05 || Math.abs(scale - 1) > 0.002) {
+  const rot = move.rot ?? 0, scale = move.scale ?? 1, wide = move.wide ?? 1;
+  if (Math.abs(rot) > 0.05 || Math.abs(scale - 1) > 0.002 || wide < 0.995) {
     // (Nov 28: the thing spins, or comes closer) the same fix TURNED and SIZED around its own middle, then moved. Every pixel of the
     // place it lands on looks back at the pixel of his fix it comes from (so a turned fix has no holes).
     const marks = erase.map(eraseToMark).filter((m): m is NonNullable<typeof m> => Boolean(m));
@@ -219,13 +221,13 @@ export function applyFix(pic: Raw, erase: readonly FixErase[], drawn: (Raw & { x
     const half = (Math.hypot(x1 - x0, y1 - y0) / 2) * scale + 2;
     for (let Y = Math.max(0, Math.floor(cy + my - half)); Y <= Math.min(H - 1, Math.ceil(cy + my + half)); Y += 1) for (let X = Math.max(0, Math.floor(cx + mx - half)); X <= Math.min(W - 1, Math.ceil(cx + mx + half)); X += 1) {
       const ux = X + 0.5 - (cx + mx), uy = Y + 0.5 - (cy + my);
-      const sx = Math.floor((ux * cos + uy * sin) / scale + cx), sy = Math.floor((-ux * sin + uy * cos) / scale + cy);
+      const sx = Math.floor((ux * cos + uy * sin) / (scale * wide) + cx), sy = Math.floor((-ux * sin + uy * cos) / scale + cy);
       const i = (Y * W + (flip ? W - 1 - X : X)) * 4;
       if (marks.some((m) => sx >= m.x && sy >= m.y && sx < m.x + m.w && sy < m.y + m.h && m.m[(sy - m.y) * m.w + (sx - m.x)])) { data[i] = 0; data[i + 1] = 0; data[i + 2] = 0; data[i + 3] = 0; took(flip ? W - 1 - X : X, Y); }
       // (Dec 4, Arthur: "if I draw something it is extremely smooth... with Multi-Frame it's a little bit pixelated") turned or sized, each
       // pixel is blended from the FOUR pixels of his drawing round where it comes from (it took the one nearest before: stair steps)
       if (drawn) {
-        const fx = (ux * cos + uy * sin) / scale + cx - 0.5 - drawn.x, fy = (-ux * sin + uy * cos) / scale + cy - 0.5 - drawn.y;
+        const fx = (ux * cos + uy * sin) / (scale * wide) + cx - 0.5 - drawn.x, fy = (-ux * sin + uy * cos) / scale + cy - 0.5 - drawn.y;
         if (fx > -1 && fy > -1 && fx < drawn.width && fy < drawn.height) {
           const ix = Math.floor(fx), iy = Math.floor(fy), tx = fx - ix, ty = fy - iy; let pa = 0; const pc = [0, 0, 0];
           for (const [ox, oy, w] of [[0, 0, (1 - tx) * (1 - ty)], [1, 0, tx * (1 - ty)], [0, 1, (1 - tx) * ty], [1, 1, tx * ty]] as const) {
@@ -868,7 +870,7 @@ export async function followFixOps(prevDir: string, op: V1FixOp, first: number, 
   if (op.draw) { const meta = await sharp(Buffer.from(op.draw.png, "base64")).metadata(); grow(op.draw.x, op.draw.y, meta.width ?? 1, meta.height ?? 1); }
   if (op.recolor) grow(op.recolor.box[0], op.recolor.box[1], op.recolor.box[2], op.recolor.box[3]);
   if (!(x1 > x0)) return { ops: [], lostAt: [] };
-  const a = Math.max(0, Math.min(names.length - 1, first)), b = Math.max(0, Math.min(names.length - 1, last));
+  let a = Math.max(0, Math.min(names.length - 1, first)), b = Math.max(0, Math.min(names.length - 1, last));
   // (ownDir = the version his picture was changed FROM: there it still looks like the pictures next to it)
   const ownFile = ownDir && existsSync(join(ownDir, "layers", names[op.picture])) ? join(ownDir, "layers", names[op.picture]) : null;
   // (Dec 1) his MARK on that frame (paint over the thing / rub what is wrong) goes with it: that frame becomes exactly what he showed
@@ -883,6 +885,8 @@ export async function followFixOps(prevDir: string, op: V1FixOp, first: number, 
       await tr.wait?.(a, b);
       await restoreDrags(sharp as never, file, names.length, tk, (i) => readSeen(sharp, file(i)));
       const fixed = from ? await trackFromBox(sharp as never, file, names.length, tk, (i) => readSeen(sharp, file(i)), from, a, b) : null;
+      // (Dec 5, Fable B) the AI tracker followed the WHOLE clip again from his drag: every picture's box is told, not only the ones asked
+      if (fixed && from && tr.ai?.more.some((f) => f.picture === from.picture)) { a = 0; b = names.length - 1; }
       const ownM = tr.masks.get(tk.own), ops: V1FixOp[] = [], lostAt: number[] = [], previews: Record<number, { x: number; y: number; w: number; h: number; bits: string }> = {};
       // (Nov 30 council, step 4) WHAT WILL CHANGE, shown before he presses: the thing's own pixels on each frame, small (one bit per
       // 4 x 4 picture pixels), drawn under the blue box
@@ -1103,7 +1107,7 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
             if (tk && tr && op.move && op.picture !== tk.own) {
               const own = tr.masks.get(tk.own), bx = own ? own.x0 + own.w / 2 + op.move.dx / 2 : 0, by = own ? own.y0 + own.h / 2 + op.move.dy / 2 : 0;
               const off = (m: { x0: number; y0: number; w: number; h: number }) => Math.hypot(m.x0 + m.w / 2 - bx, m.y0 + m.h / 2 - by);
-              if (own && !tr.body && !tr.gone && (!hm || off(hm) > 0.5 * Math.max(own.w, own.h) + 10)) {   // (an arm or a leg: what he dragged was told at once; a box the page put between two frames is no fact)
+              if (own && !tr.body && !tr.gone && !tr.ai && (!hm || off(hm) > 0.5 * Math.max(own.w, own.h) + 10)) {   // (an arm or a leg: what he dragged was told at once; a box the page put between two frames is no fact; Dec 5, Fable B: the AI tracker already holds every drag he made, from the whole clip - nothing is looked for again while it is put)
                 const file = (i: number) => join(prevDir, "layers", names[i]);
                 const under = await trackFromBox(sharp as never, file, names.length, tk, (i) => readSeen(sharp, file(i)), { picture: op.picture, dx: op.move.dx, dy: op.move.dy }, op.picture, op.picture).catch(() => null);
                 const m = under?.get(op.picture); if (m) hm = m;
@@ -1139,7 +1143,7 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
             if (tk && tr && op.move && op.picture !== tk.own) {
               const own = tr.masks.get(tk.own), bx = own ? own.x0 + own.w / 2 + op.move.dx / 2 : 0, by = own ? own.y0 + own.h / 2 + op.move.dy / 2 : 0;
               const off = (m: { x0: number; y0: number; w: number; h: number }) => Math.hypot(m.x0 + m.w / 2 - bx, m.y0 + m.h / 2 - by);
-              if (own && !tr.body && !tr.gone && (!hm || off(hm) > 0.5 * Math.max(own.w, own.h) + 10)) {   // (an arm or a leg: what he dragged was told at once; a box the page put between two frames is no fact)
+              if (own && !tr.body && !tr.gone && !tr.ai && (!hm || off(hm) > 0.5 * Math.max(own.w, own.h) + 10)) {   // (an arm or a leg: what he dragged was told at once; a box the page put between two frames is no fact; Dec 5, Fable B: the AI tracker already holds every drag he made, from the whole clip - nothing is looked for again while it is put)
                 const file = (i: number) => join(prevDir, "layers", names[i]);
                 const under = await trackFromBox(sharp as never, file, names.length, tk, (i) => readSeen(sharp, file(i)), { picture: op.picture, dx: op.move.dx, dy: op.move.dy }, op.picture, op.picture).catch(() => null);
                 const m = under?.get(op.picture); if (m) hm = m;

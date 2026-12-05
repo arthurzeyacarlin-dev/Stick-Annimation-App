@@ -129,14 +129,18 @@ export async function POST(request: Request) {
     // first and after the last it stays where that one is (his own picture is 0, 0)
     const on = body.sameOn as { from?: unknown; to?: unknown; moves?: unknown; follow?: unknown; ownFrom?: unknown; ownClean?: unknown; dry?: unknown; start?: unknown; skip?: unknown; shown?: unknown } | undefined;
     // (Nov 28) follow = nothing was placed by hand: the server looks where the thing is on every picture by itself (pixels only, no AI)
-    let follow: { from: number; to: number; ownFrom?: number; ownClean?: boolean; dry?: boolean; start?: { picture: number; dx: number; dy: number } } | undefined;
+    let follow: { from: number; to: number; ownFrom?: number; ownClean?: boolean; dry?: boolean; start?: { picture: number; dx: number; dy: number; box?: [number, number, number, number] } } | undefined;
     if (on && Array.isArray(fixes) && fixes.length === 1 && typeof fixes[0] === "object" && fixes[0] !== null && Number.isInteger(on.from) && Number.isInteger(on.to) && (on.from as number) >= 0 && (on.to as number) >= (on.from as number) && (on.to as number) - (on.from as number) < 5000) {
       if (on.follow === true && !(Array.isArray(on.moves) && on.moves.length)) {
         if ("rub" in (fixes[0] as object)) { const { rub: _rub, ...rest } = fixes[0] as Record<string, unknown>; void _rub; fixes = [rest]; }
         follow = { from: on.from as number, to: on.to as number, ...(Number.isInteger(on.ownFrom) ? { ownFrom: on.ownFrom as number } : {}), ...(on.ownClean === true ? { ownClean: true } : {}), ...(on.dry === true ? { dry: true } : {}) };
         // (he put the box right on one picture: the looking starts there)
-        const st = on.start as { picture?: unknown; dx?: unknown; dy?: unknown } | undefined;
+        const st = on.start as { picture?: unknown; dx?: unknown; dy?: unknown; box?: unknown } | undefined;
         if (follow.dry && st && Number.isInteger(st.picture) && Number.isFinite(st.dx) && Number.isFinite(st.dy) && Math.abs(st.dx as number) < 20000 && Math.abs(st.dy as number) < 20000) follow.start = { picture: st.picture as number, dx: Math.round(st.dx as number), dy: Math.round(st.dy as number) };
+        // (Dec 5 night, "Draw around it") he drew a loop round the thing on that picture instead of dragging the box: its box [x, y, w, h], picture pixels
+        // (4 finite numbers, more than 4 wide and high, inside any picture; the tracker fits it to the real picture). Without it: as before.
+        const bx = st?.box as number[] | undefined;
+        if (follow.start && Array.isArray(bx) && bx.length === 4 && bx.every((v) => Number.isFinite(v)) && bx[2] > 4 && bx[3] > 4 && bx[0] >= 0 && bx[1] >= 0 && bx[0] + bx[2] <= 20000 && bx[1] + bx[3] <= 20000) follow.start.box = bx.map((v) => Math.round(v)) as [number, number, number, number];
       }
       else {
       const one = fixes[0] as Record<string, unknown>, all: unknown[] = [];

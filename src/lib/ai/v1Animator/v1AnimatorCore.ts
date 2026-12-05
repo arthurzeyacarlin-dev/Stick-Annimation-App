@@ -1902,7 +1902,7 @@ export function createV1Animator(deps: V1CoreDeps) {
   // are one version - the animation's record and every answer stay small, and the AI's Undo takes the whole hand fix back at once.
   // (Nov 28, Multi-Frame on H3's coloured drawings) follow = his ONE fix goes on the pictures from..to, each time where the thing IS on
   // that picture: looked for picture by picture (v1FixVersion.followFixOps - pixels only, no AI). lost = pictures it could not be seen on.
-  async function fix(ownerId: string, projectId: string, animationId: string, onVersion: number, fixes: unknown, same = false, follow?: { from: number; to: number; ownFrom?: number; ownClean?: boolean; dry?: boolean; start?: { picture: number; dx: number; dy: number } }): Promise<V1ActionOutcome & { lost?: number; missed?: number; places?: number[][] }> {
+  async function fix(ownerId: string, projectId: string, animationId: string, onVersion: number, fixes: unknown, same = false, follow?: { from: number; to: number; ownFrom?: number; ownClean?: boolean; dry?: boolean; start?: { picture: number; dx: number; dy: number; box?: [number, number, number, number] } }): Promise<V1ActionOutcome & { lost?: number; missed?: number; places?: number[][] }> {
     const anim = own(ownerId, projectId, animationId);
     if (!anim) return { ok: false, status: 404, error: plain("animation_missing") };
     const changed = { ok: false as const, status: 409, error: "The animation changed while you were changing it by hand. Please do it again." };

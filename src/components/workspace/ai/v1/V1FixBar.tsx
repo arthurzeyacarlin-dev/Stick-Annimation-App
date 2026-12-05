@@ -221,14 +221,14 @@ const KEEP_AWAKE = false;   // (Dec 5 night: cost first - the card is not kept a
  *  working, it's tracking, it's doing the edit, or it's learning") the three steps, the one it is on, a real bar from the server's own count */
 const STAGES = [["learn", "Learning"], ["track", "Tracking"], ["edit", "Editing"]] as const;
 function Progress({ stage, n }: { stage: "learn" | "track" | "edit"; n: { found: number; of: number; left: number } | null }) {
-  const k = STAGES.findIndex((q) => q[0] === stage), pct = n && n.of > 0 ? Math.min(100, Math.round((100 * n.found) / n.of)) : null;
+  const k = STAGES.findIndex((q) => q[0] === stage), pct = n && n.of > 0 && n.found > 0 ? Math.min(100, Math.round((100 * n.found) / n.of)) : null;
   const title = stage === "learn" ? "Learning what you want changed" : stage === "track" ? "Tracking it through the whole animation" : "Making the edit";
   const sub = stage === "learn" ? "Meta looks at your change and the thing it is on." : stage === "track" ? "Meta follows the thing, frame by frame." : "Only the thing changes, on every frame.";
   return <div className="fxg" role="status" aria-live="polite" data-v1-fix-progress={stage}>
     <div className="fxg-steps">{STAGES.map(([id, name], i) => <span key={id} data-at={i === k ? "" : undefined} data-done={i < k ? "" : undefined}><i>{i < k ? "✓" : i + 1}</i>{name}</span>)}</div>
     <b>{title}</b>
     <div className="fxg-bar" data-busy={pct === null ? "" : undefined}><i style={pct === null ? undefined : { width: `${pct}%` }} /></div>
-    <span>{n && n.of > 0 ? <><b data-v1-fix-count="">{n.found} of {n.of}</b> frames{n.left > 0 ? ` · about ${n.left} s left` : ""}</> : sub}</span>
+    <span>{n && n.of > 0 && n.found > 0 ? <><b data-v1-fix-count="">{n.found} of {n.of}</b> frames{n.left > 0 ? ` · about ${n.left} s left` : ""}</> : n && n.of > 0 ? `Meta is waking up… then ${n.of} frames.` : sub}</span>
   </div>;
 }
 /** the frames it is on, in words: "frames 28-30", "frame 12, frames 40-44" */
@@ -884,7 +884,9 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       { const said = kindRef.current, b0 = said?.box, marks = [...(fresh.added ? [fresh.added] : []), ...(fresh.erased ? [fresh.erased] : [])]; if (said?.frame === frame && (fresh.changed < 12 || (b0 && marks.length && !(Math.min(...marks.map((m) => m.x)) <= b0[0] + 6 && Math.min(...marks.map((m) => m.y)) <= b0[1] + 6 && Math.max(...marks.map((m) => m.x + m.w)) >= b0[0] + b0[2] - 6 && Math.max(...marks.map((m) => m.y + m.h)) >= b0[1] + b0[3] - 6)))) kindRef.current = null; }
       // (Nov 28 night: he rubbed a glove out, pressed Undo - the glove was back, and the panel still offered "Take it off 5 frames".)
       // A change that was only a MESSAGE and is not on this frame any more (the app's Undo, or painted back) is no message any more.
-      { const was = last.current; if (was?.smart && was.frame === frame && fresh.changed < 12 && liveRef.current) { last.current = null; setBar((x) => (x && x.state === "kept" ? null : x)); why("the understood change is gone from the frame: forgotten"); return; } }
+      // (Dec 6, tested on his hammer: "I'm not sure which thing" keeps his stroke on its frame first; a loop/box then TAUGHT the thing - and
+      // "nothing new since the keep" threw it away at once. A taught thing is gone only when his whole change is gone from the frame.)
+      { const was = last.current, n = was?.sig?.startsWith("box:") ? full.changed : fresh.changed; if (was?.smart && was.frame === frame && n < 12 && liveRef.current) { last.current = null; setBar((x) => (x && x.state === "kept" ? null : x)); why("the understood change is gone from the frame: forgotten"); return; } }
       // (Dec 1) HE TEACHES ON ANOTHER FRAME while the blue boxes are out: paint over a part the box missed = "this too", rub off a part
       // the box took = "not this" (for a thing that GOES it is the other way round: rub = "this goes too", paint back = "not this").
       // Only on or next to his thing there (or on a grey frame), and paint only in his colour - anything else is a new change, as before.
@@ -1256,7 +1258,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       // (he sees that it learned)
       const placedNow = keys.size;
       say(moved ? `Got it, I learned from ${lb ? "what you drew around" : "your box"} on frame ${k + 1}: I looked ${whole ? "at the whole animation again from your box" : "again from there"} and moved the box on ${moved} ${moved === 1 ? "frame" : "frames"}.${placedNow >= 2 ? " Slide on: if it's right everywhere, press the blue button." : " Check a few frames: drag it once more where it's still wrong."}`
-        : `Got it: the box stays where you put it on frame ${k + 1}, and the frames next to it already agree.`);
+        : lb ? `Got it: on frame ${k + 1} it's the thing you drew around, and the other frames already agree.` : `Got it: the box stays where you put it on frame ${k + 1}, and the frames next to it already agree.`);
     } catch { /* the box stays where he put it */ }
     finally { setFinding(false); }
   }, [controller, lookFor, say]);
@@ -1520,9 +1522,34 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
     x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(W, x1); y1 = Math.min(H, y1);
     if (!(x1 - x0 >= 8 && y1 - y0 >= 8)) { say("Draw a loop all the way around the thing, on the picture."); return; }
     const box: [number, number, number, number] = [Math.round(x0), Math.round(y0), Math.round(x1 - x0), Math.round(y1 - y0)];
-    if (f === l.frame) { l.home = box; setSpot(spotOf(l)); teachRef.current(l); say("Got it: that's the thing. I look for it on every frame again."); return; }
+    // (Dec 6, tested on his hammer: a loop on HIS OWN frame went to the app's local re-teach, which knows nothing of the other frames -
+    // "found on 10 of 208". Now every loop, his own frame too, goes to Meta as its box question and the whole animation is followed from it.)
+    // (no thing picked yet - "Show me the thing": the loop on his frame says what the thing is, as the box did)
+    // (Dec 6, tested: the box way learns a "line" that the old follower keeps on 30 of 208 frames - the drawing in his loop now goes to Meta
+    // like paint over that drawing would: the ink inside the loop is the thing)
+    if (!l.smart && !l.own && f === l.frame) {
+      l.home = box; setSpot(spotOf(l));
+      const raw = l.raw, kind = l.teach?.kind ?? "recolour", to = l.teach?.to ?? null;
+      const base = raw ? teachFromBox(raw, box, kind, to) : null;
+      if (raw && base && kind !== "remove") {
+        const poly: number[] = []; for (let i = 0; i + 1 < pts.length; i += 2) poly.push((pts[i] - left) / z, (pts[i + 1] - page.top) / z);
+        const inside = (X: number, Y: number) => { let c = false; for (let i = 0, j = poly.length - 2; i < poly.length; j = i, i += 2) { const xi = poly[i], yi = poly[i + 1], xj = poly[j], yj = poly[j + 1]; if ((yi > Y) !== (yj > Y) && X < ((xj - xi) * (Y - yi)) / (yj - yi) + xi) c = !c; } return c; };
+        const [bx, by, bw, bh] = box, data = new Uint8ClampedArray(bw * bh * 4), d = raw.data; let n = 0;
+        for (let y = 0; y < bh; y += 1) for (let x = 0; x < bw; x += 1) { const X = bx + x, Y = by + y; if (X >= raw.width || Y >= raw.height || !inside(X + 0.5, Y + 0.5)) continue; const i = (Y * raw.width + X) * 4, a = d[i + 3]; if (a < 8 || (d[i] * a) / 255 + 255 - a + (d[i + 1] * a) / 255 + 255 - a + (d[i + 2] * a) / 255 + 255 - a >= 3 * 245) continue; data[(y * bw + x) * 4 + 3] = 255; n += 1; }
+        const picture = l.placed ? l.placed[l.frame] : fixPictureOfFrame(l.frame, l.timing);
+        let u: Understood | null = null; try { u = n >= 60 ? pieceRecipe(raw, picture, { x: bx, y: by, w: bw, h: bh, data }, [], base) : null; } catch { u = null; }
+        if (u?.recolor.track) {
+          if (u.recolor.track.own < 0) u = { ...u, recolor: { ...u.recolor, track: { ...u.recolor.track, own: picture } } };
+          last.current = { ...l, smart: u, cover: { recolor: u.recolor, rest: null }, sig: `box:${box.join(",")}`, msgSig: l.msgSig ?? l.sig };
+          foundFor.current = null; keysRef.current = new Set(); loopBox.current = {}; setMoves({}); setBar({ frame: l.frame, state: "kept" });
+          say("Got it: the thing you drew around gets the new colour. Now I find it on every frame.");
+          return;
+        }
+      }
+      teachRef.current(l); return;
+    }
     const tb = thingBox(l); if (!tb) return;
-    const at: Place = [box[0] + box[2] / 2 - (tb[0] + tb[2] / 2), box[1] + box[3] / 2 - (tb[1] + tb[3] / 2), 0, 1];
+    const at: Place =[box[0] + box[2] / 2 - (tb[0] + tb[2] / 2), box[1] + box[3] / 2 - (tb[1] + tb[3] / 2), 0, 1];
     loopBox.current[f] = box; keysRef.current.add(f);
     movesRef.current = { ...movesRef.current, [f]: at }; setMoves(movesRef.current);
     say(`Got it: on frame ${f + 1} it's the thing you drew around. I look at the whole animation again from there…`);
@@ -1663,6 +1690,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
         // Wrong somewhere? He draws around the right thing ("Draw around it" in the panel).
         if (l.smart && !pl) return <>{veil0}{pv ? outlineImage(pv, l.stage) : null}</>;
         const veil = veil0 && pl ? <>{!pl.copy && !home && veil0}{goes && <span style={{ position: "fixed", left: 0, top: 0, zIndex: 40, pointerEvents: "none", transformOrigin: `${(goes.props as { style: { left: number } }).style.left + pv!.w * 2 * zoomP}px ${(goes.props as { style: { top: number } }).style.top + pv!.h * 2 * zoomP}px`, transform: `translate(${tx * zoomP}px, ${ty * zoomP}px) matrix(${pl.m[0]}, ${pl.m[2]}, ${pl.m[1]}, ${pl.m[3]}, 0, 0)` }}>{goes}</span>}</> : veil0;
+        if (circling) return <>{veil}</>;   // (Dec 6: while he draws a loop the box is away - its handles sat above the drawing layer and caught the pen)
         if (veil && !home) return <>{veil}{boxOther()}</>;
         if (veil && home) return <>{veil}{boxHome()}</>;
         return home ? boxHome() : boxOther();
@@ -1749,7 +1777,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
                   {l.show ? <span data-v1-fix-auto="" data-v1-fix-show="">{finding ? <Progress stage={findCount ? "track" : "learn"} n={findCount} />
                     : Object.keys(guideRef.current).length ? <>{onScene ? "It stays there, and who walks by goes in front of it" : "It rides along"}: it is on <b>{n - unseen.length} of {n}</b> frames. Slide through. Where it's wrong, drag the <b>blue box</b> right, and I correct the frames around it. Grey frames are left alone.</>
                       : <>Slide to another frame and drag the <b>blue box</b> where it goes. Do that on a few frames: I fill in the ones in between. {keysRef.current.size ? <>It is on <b>{n - unseen.length} of {n}</b> frames now. Frames before your first and after your last one are left alone.</> : <>Nothing is set yet.</>}</>}</span>
-                  : !l.smart && !l.own ? <span data-v1-fix-auto="" data-v1-fix-teach="">Put the <b>blue box</b> around the thing you want changed: drag it by its label, pull its sides to make it fit. I learn from your box and make the change myself on every frame. I never copy your drawing.</span>
+                  : !l.smart && !l.own ? <span data-v1-fix-auto="" data-v1-fix-teach="">Press <b>Draw around it</b> and draw a loop around the thing you want changed (or pull the blue box around it). I learn from that and make the change myself on every frame. I never copy your drawing.</span>
                   : !live ? <span data-v1-fix-auto="">It goes in the same place on every frame you choose.</span>
                     : l.own ? <span data-v1-fix-auto="">Slide through the frames. Drag the <b>blue box</b> where it should be: I do the frames in between.</span>
                     : waiting ? <span data-v1-fix-auto="" data-v1-fix-finding=""><Progress stage={findCount ? "track" : "learn"} n={findCount} /></span>
@@ -1760,6 +1788,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
                       return <span data-v1-fix-auto="" data-v1-fix-unseen={unseen.length}>{it === "it" ? "It is" : "They are"} on <b>{on} of {n}</b> frames{on <= 12 ? ` (${framesWords(sp, unseen, l.frame)})` : ""}. On the grey frames I didn't find {it}, so I leave them alone.{holes.length ? <> On <b>{holes.length}</b> {holes.length === 1 ? "frame" : "frames"} in between I lost {it}: if you see {it} there, {l.smart?.recolor.place ? <>drag the box onto {it}</> : <>press Draw around it and draw a loop around {it}</>}.</> : <> See {it} on a grey frame after all? {l.smart?.recolor.place ? <>Drag the box onto {it}.</> : <>Press Draw around it there.</>}</>}</span>; })()
                     : l.smart?.recolor.place ? <span data-v1-fix-auto="">I found it on every frame. Slide through: <b>blue</b> is where it goes. Is the box on the wrong thing on some frame? Drag it onto the thing by its tag.</span>
                     : <span data-v1-fix-auto="">I found {(l?.smart?.many ?? 1) > 1 ? "them" : "it"} on every frame. Slide through: the <b>blue outline</b> shows {(l?.smart?.many ?? 1) > 1 ? "them" : "it"}, already in the new look. All right? Press the blue button.{l?.smart?.recolor.track ? <> Missed a part, or took a part that isn't it? Paint over the part I missed, or rub off the part that isn't it, on any frame - I learn from that and fix every frame.</> : null}</span>}
+                  {!l.smart && !l.own && !l.show && <button type="button" className="fxb-primary" data-hover="bright" data-v1-fix-draw-around="" aria-pressed={circling} disabled={off || finding} style={{ marginTop: 8 }} onClick={() => { if ((bridge().info()?.frameIndex ?? l.frame) !== l.frame) go(l.frame); setCircling((was) => !was); setLoopPath(""); loopRef.current = []; }}>{circling ? "Drawing… (press to stop)" : "Draw around it"}</button>}
                   {l.smart && !l.own && live && !l.smart.recolor.place && <>
                     <button type="button" className="fxb-primary" data-hover="bright" data-v1-fix-draw-around="" aria-pressed={circling} disabled={off || finding} style={{ marginTop: 8 }} onClick={() => { setCircling((was) => !was); setLoopPath(""); loopRef.current = []; }}>{circling ? "Drawing… (press to stop)" : "Draw around it"}</button>
                     <span className="fxp-hint" data-v1-fix-reteach="" style={{ display: "block", marginTop: 6 }}>Is the blue outline on the wrong thing, or drifting off it? Go to that frame, press Draw around it and draw a loop around the right thing. One loop fixes the whole animation.</span>
@@ -1786,7 +1815,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
             </div></div>}
           {has && putting !== null && <Progress stage="edit" n={putCount} />}
           {has && <button type="button" data-hover="bright" className="fxb-primary fxp-go" data-v1-fix-range-go="" disabled={off || (!l?.smart && !l?.remove && !l?.own && !l?.show) || (sp[0] === sp[1] && !l?.remove) || (liveRef.current && Boolean(l) && !l?.own && !l?.remove && (finding || foundFor.current !== l || unseenFrames(moves, keysRef.current, l!.frame, sp[0], sp[1], Boolean(last.current?.show), goneRef.current).length >= sp[1] - sp[0]))} onClick={() => { const hand = !(autoWay && !follow && !l?.own); setFollow(false); void sameOnMore(sp, hand); }}>
-            {busy ? "Working…" : l?.tint ? (sp[0] === sp[1] ? `Recolour it on frame ${sp[0] + 1}` : `Recolour it on frames ${sp[0] + 1}–${sp[1] + 1}`) : l?.remove ? (sp[0] === sp[1] ? `Remove it on frame ${sp[0] + 1}` : `Remove it on frames ${sp[0] + 1}–${sp[1] + 1}`) : (() => { const u = l && liveRef.current && !l.own && foundFor.current === l && !finding ? unseenFrames(moves, keysRef.current, l.frame, sp[0], sp[1], Boolean(last.current?.show), goneRef.current).length : 0, k = sp[1] - sp[0] + 1 - u, verb = l?.smart?.recolor.place ? saidOf(l.smart.recolor.place as LiftPlace).verb : l?.smart ? (l.smart.kind === "remove" ? (l.smart.many > 1 ? "Take them off" : "Take it off") : l.smart.many > 1 ? "Colour them on" : "Colour it on") : "Put it on"; return !l?.smart && !l?.own && !l?.show ? "Put the box around the thing first" : u && k <= 1 && !l?.smart ? "First show me where it is on another frame" : `${verb} ${Math.max(1, k)} ${k <= 1 ? "frame" : "frames"}`; })()}</button>}
+            {busy ? "Working…" : l?.tint ? (sp[0] === sp[1] ? `Recolour it on frame ${sp[0] + 1}` : `Recolour it on frames ${sp[0] + 1}–${sp[1] + 1}`) : l?.remove ? (sp[0] === sp[1] ? `Remove it on frame ${sp[0] + 1}` : `Remove it on frames ${sp[0] + 1}–${sp[1] + 1}`) : (() => { const u = l && liveRef.current && !l.own && foundFor.current === l && !finding ? unseenFrames(moves, keysRef.current, l.frame, sp[0], sp[1], Boolean(last.current?.show), goneRef.current).length : 0, k = sp[1] - sp[0] + 1 - u, verb = l?.smart?.recolor.place ? saidOf(l.smart.recolor.place as LiftPlace).verb : l?.smart ? (l.smart.kind === "remove" ? (l.smart.many > 1 ? "Take them off" : "Take it off") : l.smart.many > 1 ? "Colour them on" : "Colour it on") : "Put it on"; return !l?.smart && !l?.own && !l?.show ? "Draw around the thing first" : u && k <= 1 && !l?.smart ? "First show me where it is on another frame" : `${verb} ${Math.max(1, k)} ${k <= 1 ? "frame" : "frames"}`; })()}</button>}
           {has && l?.remove && !busy && <button type="button" className="fxp-quiet fxp-cancel" onClick={stopRemove}>Cancel</button>}
           {!has && busy && (putting !== null ? <Progress stage="edit" n={putCount} /> : <div className="fxp-next" role="status"><i className="fxb-spin" aria-hidden="true" /> {busy}</div>)}
           {done && !busy && <div className="fxp-done" role="status"><span>{done.text}</span>

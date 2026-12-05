@@ -860,7 +860,7 @@ export async function readPicturesAhead(dir: string): Promise<void> {
  *  where he made the change): the following starts THERE, from how that picture looks under his box, forwards and backwards. */
 /** (Dec 3, big objects) he rubbed it out: the tracker is told that the thing GOES (goneStill.ts) */
 const tellGone = (op: V1FixOp): void => { const r = op.recolor; if (r?.track && r.to === null && !r.fade && !r.grow && !r.attach) { r.track.gone = true; if (r.place) r.track.moved = true; } };
-export async function followFixOps(prevDir: string, op: V1FixOp, first: number, last: number, ownDir?: string, start?: { picture: number; dx: number; dy: number }): Promise<{ ops: V1FixOp[]; lostAt: number[]; previews?: Record<number, { x: number; y: number; w: number; h: number; bits: string }> }> {
+export async function followFixOps(prevDir: string, op: V1FixOp, first: number, last: number, ownDir?: string, start?: { picture: number; dx: number; dy: number; box?: [number, number, number, number] }): Promise<{ ops: V1FixOp[]; lostAt: number[]; previews?: Record<number, { x: number; y: number; w: number; h: number; bits: string }> }> {
   tellGone(op);
   const sharp = (await import("sharp")).default;
   const names = pngNames(join(prevDir, "layers"));

@@ -950,7 +950,7 @@ export class V1AnimatorController {
    *  null = kept; else the plain words why not (nothing changed). */
   /** (Nov 28 18:40) Where the thing of his fix is on the pictures from..to: [picture, dx, dy] each, found by how the pictures look
    *  (no AI, nothing is changed, free). For the blue box: put there for him, corrected by him. A string = the plain words why not. */
-  async findPlaces(version: number, fixes: readonly unknown[], span: { from: number; to: number }, start?: { picture: number; dx: number; dy: number }, signal?: AbortSignal): Promise<{ places: number[][]; lost: number; previews?: Record<number, { x: number; y: number; w: number; h: number; bits: string }> } | string> {
+  async findPlaces(version: number, fixes: readonly unknown[], span: { from: number; to: number }, start?: { picture: number; dx: number; dy: number; box?: [number, number, number, number] }, signal?: AbortSignal): Promise<{ places: number[][]; lost: number; previews?: Record<number, { x: number; y: number; w: number; h: number; bits: string }> } | string> {
     if (!this.canFix() || this.state.snapshot!.current !== version) return "The animation changed meanwhile. Please do it again.";
     try {
       // (Dec 4, 20:30 review) signal: a new mark stops the old question (the AI tracker on the server stops by itself: the newest mark wins)

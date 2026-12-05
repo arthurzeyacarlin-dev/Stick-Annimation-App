@@ -120,17 +120,16 @@ function refind(ref: { whole: HalfMask; part: HalfMask }, m: HalfMask): { mask: 
   let best = { v: -1, dx: 0, dy: 0, a: 0 }; const D = Math.PI / 180, t0x = bx - ax, t0y = by - ay;
   for (let a = -30; a <= 30; a += 5) for (let dy = -36; dy <= 36; dy += 3) for (let dx = -36; dx <= 36; dx += 3) { const v = score(t0x + dx, t0y + dy, a * D); if (v > best.v) best = { v, dx: t0x + dx, dy: t0y + dy, a: a * D }; }
   for (let round = 0; round < 2; round += 1) { const b0 = best; for (let a = -4; a <= 4; a += 1) for (let dy = -2; dy <= 2; dy += 1) for (let dx = -2; dx <= 2; dx += 1) { const v = score(b0.dx + dx, b0.dy + dy, b0.a + a * D); if (v > best.v) best = { v, dx: b0.dx + dx, dy: b0.dy + dy, a: b0.a + a * D }; } }
-  if (process.env.PART_LOG === '2') console.log('refind', Math.round(best.v * 100));
   if (best.v < 0.85) return null;
   // (the pixels of the thing that lie under the part so placed)
   const c = Math.cos(-best.a), sn = Math.sin(-best.a), mm = new Uint8Array(m.w * m.h); let k = 0;
   for (let y = 0; y < m.h; y += 1) for (let x = 0; x < m.w; x += 1) { if (!m.m[y * m.w + x]) continue; const u = m.x0 + x - cx - best.dx, v = m.y0 + y - cy - best.dy, X = cx + c * u - sn * v, Y = cy + sn * u + c * v;
-    if (has(P, Math.round(X), Math.round(Y)) || has(P, Math.floor(X), Math.floor(Y)) || has(P, Math.ceil(X), Math.ceil(Y))) { mm[y * m.w + x] = 1; k += 1; } }
+    if (has(P, Math.round(X), Math.round(Y))) { mm[y * m.w + x] = 1; k += 1; } }
   return k >= 0.7 * n ? { mask: { x0: m.x0, y0: m.y0, w: m.w, h: m.h, m: mm, count: k }, fit: best.v } : null;
 }
 /** HOW THICK THE THING IS AT EVERY PIXEL: the half-width of the fattest square that fits inside the thing and covers that pixel. A handle
  *  is "5" all over, a head "14" all over - also at its very rim, which is what tells a rim of the head from a handle. (on m's own box) */
-function thickAt(m: HalfMask): Uint8Array {
+export function thickAt(m: HalfMask): Uint8Array {
   const w = m.w + 2, h = m.h + 2, d = new Uint16Array(w * h);
   for (let y = 1; y <= m.h; y += 1) for (let x = 1; x <= m.w; x += 1) if (m.m[(y - 1) * m.w + x - 1]) d[y * w + x] = Math.min(d[y * w + x - 1], d[(y - 1) * w + x], d[(y - 1) * w + x - 1], d[(y - 1) * w + x + 1]) + 1;
   for (let y = m.h; y >= 1; y -= 1) for (let x = m.w; x >= 1; x -= 1) if (d[y * w + x]) d[y * w + x] = Math.min(d[y * w + x], d[y * w + x + 1] + 1, d[(y + 1) * w + x] + 1, d[(y + 1) * w + x + 1] + 1, d[(y + 1) * w + x - 1] + 1);
@@ -138,26 +137,59 @@ function thickAt(m: HalfMask): Uint8Array {
   const mids: number[] = []; for (let y = 1; y <= m.h; y += 1) for (let x = 1; x <= m.w; x += 1) { const v = d[y * w + x]; if (!v) continue; if (d[y * w + x - 1] <= v && d[y * w + x + 1] <= v && d[(y - 1) * w + x] <= v && d[(y + 1) * w + x] <= v && d[(y - 1) * w + x - 1] <= v && d[(y - 1) * w + x + 1] <= v && d[(y + 1) * w + x - 1] <= v && d[(y + 1) * w + x + 1] <= v) mids.push(y * w + x); }
   mids.sort((a, b) => d[b] - d[a]); const t = new Uint8Array(m.w * m.h);
   for (const k of mids) { const r = d[k], x = (k % w) - 1, y = ((k / w) | 0) - 1, v = Math.min(255, r); for (let yy = Math.max(0, y - r + 1); yy <= Math.min(m.h - 1, y + r - 1); yy += 1) for (let xx = Math.max(0, x - r + 1); xx <= Math.min(m.w - 1, x + r - 1); xx += 1) { const q = yy * m.w + xx; if (m.m[q] && t[q] < v) t[q] = v; } }
-  return t;
+  // (a fat thing's rounded rim is not covered by the fattest SQUARE - the head's curved edge came out "thin" and went green on the smeared
+  // picture: every pixel is as thick as the thickest of the thing within 3 pixels of it)
+  const u = new Uint8Array(m.w * m.h), R = 3;
+  for (let y = 0; y < m.h; y += 1) for (let x = 0; x < m.w; x += 1) { const q = y * m.w + x; if (!m.m[q]) continue; let v = t[q];
+    for (let yy = Math.max(0, y - R); yy <= Math.min(m.h - 1, y + R); yy += 1) for (let xx = Math.max(0, x - R); xx <= Math.min(m.w - 1, x + R); xx += 1) { const w2 = t[yy * m.w + xx]; if (w2 > v) v = w2; } u[q] = v; }
+  return u;
 }
 /** (Dec 6, 02:45, the PM: "each start picture finds a new place where the part leaks ... a general rule, not a per-case cut")
  *  THE THICKNESS RULE. On his picture his part and the rest of the thing are each about one thickness (a handle 5, a head 14). When those two
  *  are clearly apart (1.5 times), a pixel can be his part on another picture only if the thing is, right there, in his part's thickness
  *  class and not in the rest's - whatever laid the part there. It works both ways (he coloured the head: the handle stays). A thing whose
  *  part and rest are equally thick (a stripe of a ball) has no such rule. -> null, or what tells "the rest's class" on a picture */
-function thicknessRule(whole0: HalfMask, part0: HalfMask): { thin: boolean; line: number; area: number } | null {
+function thicknessRule(whole0: HalfMask, part0: HalfMask): { thin: boolean; apart: number; mine: number; rest: number } | null {
   const t = thickAt(whole0), a: number[] = [], b: number[] = [];
   for (let y = 0; y < whole0.h; y += 1) for (let x = 0; x < whole0.w; x += 1) { const q = y * whole0.w + x; if (!whole0.m[q]) continue; (has(part0, whole0.x0 + x, whole0.y0 + y) ? a : b).push(t[q]); }
   if (a.length < 12 || b.length < 12) return null; a.sort((x, y) => x - y); b.sort((x, y) => x - y); const ta = a[a.length >> 1], tb = b[b.length >> 1];
   if (Math.max(ta, tb) < 1.5 * Math.min(ta, tb)) return null;
-  return { thin: ta < tb, line: Math.sqrt(ta * tb), area: whole0.count };
+  return { thin: ta < tb, apart: Math.max(ta, tb) / Math.min(ta, tb), mine: ta, rest: tb };
 }
-/** the part without the pixels where the thing is in the rest's thickness class (the line moves with the thing's size on this picture, a little) */
-function byThickness(part: HalfMask, whole: HalfMask, rule: { thin: boolean; line: number; area: number }): HalfMask {
-  const t = thickAt(whole), line = rule.line * Math.min(1.4, Math.max(0.75, Math.sqrt(whole.count / Math.max(1, rule.area)))), mm = new Uint8Array(part.w * part.h); let c = 0;
-  for (let y = 0; y < part.h; y += 1) for (let x = 0; x < part.w; x += 1) { if (!part.m[y * part.w + x]) continue; const X = part.x0 + x - whole.x0, Y = part.y0 + y - whole.y0; if (X < 0 || Y < 0 || X >= whole.w || Y >= whole.h) continue;
-    const v = t[Y * whole.w + X]; if (v && (rule.thin ? v <= line : v >= line)) { mm[y * part.w + x] = 1; c += 1; } }
+/** the part without the pixels where the thing is in the rest's thickness class. The line between the two classes is drawn on THIS picture,
+ *  from the part itself: a thing comes nearer and turns, so "5" on his picture can be "8" here (measured: with his picture's own line the
+ *  handle itself was taken away on 162-163). His part's thickness here = what the thinner quarter of the laid part has (the thicker quarter
+ *  when his part is the thick one); the line lies half-way (in ratio) to where the rest would be. */
+function byThickness(part: HalfMask, whole: HalfMask, rule: { thin: boolean; apart: number; mine: number; rest: number }): HalfMask {
+  const t = thickAt(whole), vals: number[] = [], at = (x: number, y: number) => { const X = part.x0 + x - whole.x0, Y = part.y0 + y - whole.y0; return X < 0 || Y < 0 || X >= whole.w || Y >= whole.h ? 0 : t[Y * whole.w + X]; };
+  for (let y = 0; y < part.h; y += 1) for (let x = 0; x < part.w; x += 1) if (part.m[y * part.w + x]) { const v = at(x, y); if (v) vals.push(v); }
+  if (vals.length < 12) return part; vals.sort((a, b) => a - b); const own = vals[Math.floor((rule.thin ? 0.25 : 0.75) * (vals.length - 1))]; let line = rule.thin ? own * Math.sqrt(rule.apart) : own / Math.sqrt(rule.apart);
+  // (two more lines, the strictest counts. (1) When the thing shows BOTH thicknesses on this picture - its thin tenth and its thick tenth are as
+  // far apart as the two classes were - the line lies between those two. (2) Never as thick (as thin) as the REST was on his own picture:
+  // measured where Meta has only the hammer's head - everything laid on it is "the part itself" by the line above, and the head went green.)
+  { const two = twoClasses(t, rule.apart); if (two) line = rule.thin ? Math.min(line, two) : Math.max(line, two);
+    line = rule.thin ? Math.min(line, rule.rest - 0.5) : Math.max(line, rule.rest + 0.5); }
+  const mm = new Uint8Array(part.w * part.h); let c = 0;
+  for (let y = 0; y < part.h; y += 1) for (let x = 0; x < part.w; x += 1) { if (!part.m[y * part.w + x]) continue; const v = at(x, y); if (v && (rule.thin ? v <= line : v >= line)) { mm[y * part.w + x] = 1; c += 1; } }
   return c === part.count ? part : { ...part, m: mm, count: c };
+}
+/** does the thing show BOTH thicknesses on this picture (its thin tenth and its thick tenth as far apart as the two classes were on his
+ *  picture)? -> the line between them, or 0 (only one of them shows: the head alone, the hammer edge-on, a smear) */
+function twoClasses(t: Uint8Array, apart: number): number {
+  const all: number[] = []; for (let i = 0; i < t.length; i += 1) if (t[i]) all.push(t[i]); if (all.length < 12) return 0; all.sort((a, b) => a - b);
+  const lo = all[Math.floor(0.1 * (all.length - 1))], hi = all[Math.floor(0.9 * (all.length - 1))]; return hi >= lo * Math.pow(apart, 0.75) ? Math.sqrt(lo * hi) : 0;
+}
+/** (the last resort, where a picture neither fits his picture nor can be guided by its neighbours) when the thing plainly shows both
+ *  thicknesses there, his part is the part of the thing in HIS thickness class - its biggest piece. null = it does not show both. */
+function byClass(whole: HalfMask, rule: { thin: boolean; apart: number }): HalfMask | null {
+  const t = thickAt(whole), line = twoClasses(t, rule.apart); if (!line) return null;
+  const keep = new Uint8Array(whole.w * whole.h), lab = new Int32Array(whole.w * whole.h); for (let i = 0; i < keep.length; i += 1) if (t[i] && (rule.thin ? t[i] <= line : t[i] >= line)) keep[i] = 1;
+  let top = 0, topId = 0, id = 0;
+  for (let i0 = 0; i0 < keep.length; i0 += 1) { if (!keep[i0] || lab[i0]) continue; id += 1; lab[i0] = id; const st = [i0]; let n = 0;
+    while (st.length) { const k = st.pop()!, x = k % whole.w, y = (k / whole.w) | 0; n += 1; for (let dy = -1; dy <= 1; dy += 1) for (let dx = -1; dx <= 1; dx += 1) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= whole.w || Y >= whole.h) continue; const j = Y * whole.w + X; if (keep[j] && !lab[j]) { lab[j] = id; st.push(j); } } }
+    if (n > top) { top = n; topId = id; } }
+  if (top < 12) return null; const mm = new Uint8Array(keep.length); for (let i = 0; i < mm.length; i += 1) if (lab[i] === topId) mm[i] = 1;
+  return { x0: whole.x0, y0: whole.y0, w: whole.w, h: whole.h, m: mm, count: top };
 }
 const has = (m: HalfMask, X: number, Y: number) => { const x = X - m.x0, y = Y - m.y0; return x >= 0 && y >= 0 && x < m.w && y < m.h && m.m[y * m.w + x] === 1; };
 
@@ -236,6 +268,15 @@ export function partInThing(whole0: HalfMask, part0: HalfMask, wholes: ReadonlyM
   // it is not sure any more and the pictures next to it guide it)
   const rule = thicknessRule(whole0, part0);
   if (rule) for (const [i, k] of [...sure]) { if (i === own) continue; const f = byThickness(k.part, k.whole, rule); if (f.count < 0.7 * k.part.count) { sure.delete(i); rough.set(i, f); } else if (f !== k.part) sure.set(i, { ...k, part: f }); }
+  // (Dec 6, 03:40, the sweep: started on picture 120 - the hammer in the wrecked bike, seen short - almost no picture "fits his picture"
+  // and 182 pictures got nothing.) A picture that does not fit his picture, but where the thing plainly shows both thicknesses: his part is
+  // the thing's own piece of his thickness there - as sure as a fit, and a guide for its neighbours. (About as much of the thing as a part
+  // can be: from a fifth of the usual share to two and a half times - his own picture may show the part short.)
+  // Only where the thing is as big as it usually is (within a tenth of its usual size over the clip): bigger, and Meta has something else
+  // in it there (the bike's post the hammer lies on) whose thickness says nothing - the pictures next to it guide that one.
+  const sizes = [...wholes.values()].map((w) => w.count).sort((a, b) => a - b), usual = sizes[sizes.length >> 1] ?? 0;
+  if (rule) for (let i = 0; i < count; i += 1) { if (i === own || sure.has(i)) continue; const w = wholes.get(i); if (!w || w.count > 1.1 * usual || w.count < 0.85 * usual) continue; const c = byClass(w, rule);
+    if (c && c.count >= 0.2 * share * w.count && c.count <= 2.5 * share * w.count && c.count <= 0.8 * w.count) { const L = layOf(w); sure.set(i, { whole: w, part: c, way: L ? { ax: L.ax, ay: L.ay, bx: L.bx, by: L.by } : R0.w, hops: 0 }); rough.delete(i); } }
   const chained = new Map<number, Known>(), cuts = new Map<number, Cut | null>();
   const cutAt = (i: number, k: Known): Cut | null => { if (!cuts.has(i)) { const R = i === own ? R0 : refOf(k.whole, k.part, k.way); cuts.set(i, R ? cutOf(R) : null); } return cuts.get(i)!; };
   for (const dir of [1, -1]) { let last: Known | null = null;
@@ -247,13 +288,15 @@ export function partInThing(whole0: HalfMask, part0: HalfMask, wholes: ReadonlyM
       // (the handle found again by sliding is as long as it was on the sure picture; where the hammer is seen shorter it reaches into the
       // head - the thickness rule below takes that away again, as it does for every way a part was laid)
       if (again) next = { whole: m, part: again.mask, way: last.way, hops: last.hops + 1, cut: last.cut, fit: Math.min(lf, again.fit) };
-      else if (last.cut) { const b = endCut(m, last.way, last.cut); if (b && b.mask.count >= 4) next = { whole: m, part: b.mask, way: b.way, hops: last.hops + 1, cut: b.cut, fit: Math.min(lf, 0.8) }; }
-      else { const Rp = refOf(last.whole, last.part, last.way), b: ReturnType<typeof layOver> = Rp ? layOver(Rp, m, last.way, true) : null; if (b && b.mask.count >= 4) next = { whole: m, part: b.mask, way: b.way, hops: last.hops + 1, cut: null, fit: Math.min(lf, 0.8) }; }
       // (from before and from after: the way whose weakest step fitted better wins - a smeared picture is a poor guide; then the shorter way)
       last = next; if (next) { const had = chained.get(i), q = (k: Known) => Math.round((k.fit ?? 1) * 20); if (!had || q(next) > q(had) || (q(next) === q(had) && next.hops < had.hops)) chained.set(i, next); } } }
-  if (process.env.PART_LOG) console.log('state', [...Array(count).keys()].map((i) => (i === own ? 'O' : sure.has(i) ? 'S' : chained.has(i) ? 'c' : rough.has(i) ? 'r' : '-')).join(''));
   for (let i = 0; i < count; i += 1) { let p = i === own ? part0 : sure.get(i)?.part ?? chained.get(i)?.part;
-    if (!p) { const r = rough.get(i), w = wholes.get(i); if (r && w && r.count >= (rule ? 0.2 : 0.5) * share * w.count && r.count <= 1.5 * share * w.count) p = r; }   // (with the thickness rule behind it a part seen much shorter may pass: what is not his part's thickness goes anyway)
+    // (neither sure nor guided. With a thickness rule: only where the thing shows both thicknesses on this picture - as it lies over his
+    // picture, what is his thickness; nothing left of that: the thing's own piece of his thickness. Where it shows only one thickness - Meta
+    // has only the hammer's head there, or a smear - nothing can be said and the picture is left alone. Without a rule: as before.)
+    if (!p) { const r = rough.get(i), w = wholes.get(i), okSize = (q: HalfMask | null | undefined) => q && w && q.count >= (rule ? 0.2 : 0.5) * share * w.count && q.count <= (rule ? 2.5 : 1.5) * share * w.count && q.count <= 0.8 * w.count;
+      if (w && rule) { if (twoClasses(thickAt(w), rule.apart)) { const f = r ? byThickness(r, w, rule) : null; p = okSize(f) ? f! : undefined; if (!p) { const c = byClass(w, rule); if (okSize(c)) p = c!; } } }
+      else if (okSize(r)) p = r; }
     if (p && rule && i !== own) { const w = wholes.get(i); if (w) p = byThickness(p, w, rule); }   // (whatever laid it there: never the rest's thickness)
     if (p && p.count >= 4) out.set(i, p); }
   return out;

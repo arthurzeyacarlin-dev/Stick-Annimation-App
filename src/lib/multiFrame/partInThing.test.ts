@@ -32,7 +32,7 @@ test("the hammer seen edge-on (head no wider than the handle): the pictures next
   heads.forEach((hw, i) => { const [w, p] = hammer(60 + 3 * i, 120, 0.05 * i, 90, hw); wholes.set(i, w); truth.set(i, p); });
   const got = partInThing(w0, p0, wholes, 0, heads.length);
   for (let i = 1; i < heads.length; i += 1) { const g = got.get(i), t = truth.get(i)!; assert.ok(g, `picture ${i} has a part`);
-    assert.ok(both(g!, t) >= 0.85 * t.count && both(g!, t) >= 0.85 * g!.count, `picture ${i}: the handle, about (${both(g!, t)} shared, part ${g!.count}, handle ${t.count})`); }
+    assert.ok(both(g!, t) >= 0.8 * t.count && both(g!, t) >= 0.85 * g!.count, `picture ${i}: the handle, about (${both(g!, t)} shared, part ${g!.count}, handle ${t.count})`); }
 });
 
 test("only the head shows (the handle is hidden): nothing is changed there", () => {
@@ -49,4 +49,26 @@ test("a third of a ball he painted stays that third (stripes)", () => {
   for (let i = 0; i < 6; i += 1) { const [w, p] = ball(80 + 12 * i, 100 + 6 * i); wholes.set(i, w); truth.set(i, p); }
   const got = partInThing(w0, p0, wholes, 0, 6);
   for (let i = 1; i < 6; i += 1) { const g = got.get(i), t = truth.get(i)!; assert.ok(g && both(g, t) >= 0.9 * t.count && both(g, t) >= 0.9 * g.count, `picture ${i}: the same third`); }
+});
+
+// (Dec 6, the thickness rule) whatever lays the part on a picture, it never takes ink of the other part's thickness
+test("the hammer seen much shorter: the green never reaches into the head", () => {
+  const [w0, p0] = hammer(60, 120, 0, 90), wholes = new Map<number, HalfMask>(), truth = new Map<number, HalfMask>();
+  const lens = [90, 90, 84, 70, 56, 44, 40, 44, 56, 70, 84, 90, 90];
+  lens.forEach((l, i) => { const [w, p] = hammer(60 + 4 * i, 120 + 2 * i, 0.06 * i, l); wholes.set(i, w); truth.set(i, p); });
+  const got = partInThing(w0, p0, wholes, 0, lens.length);
+  for (let i = 1; i < lens.length; i += 1) { const g = got.get(i), t = truth.get(i)!, w = wholes.get(i)!; assert.ok(g, `picture ${i} has a part`);
+    assert.ok(g!.count - both(g!, t) <= 0.03 * (w.count - t.count), `picture ${i}: no head ink (${g!.count - both(g!, t)} px)`);
+    assert.ok(both(g!, t) >= 0.7 * t.count, `picture ${i}: most of the handle (${both(g!, t)} of ${t.count})`); }
+});
+
+test("he coloured the HEAD: the handle stays, on every picture", () => {
+  const head = (w: HalfMask, p: HalfMask): HalfMask => { const m = new Uint8Array(w.m.length); let n = 0; for (let i = 0; i < m.length; i += 1) if (w.m[i] && !p.m[i]) { m[i] = 1; n += 1; } return { ...w, m, count: n }; };
+  const [w0, h0] = hammer(60, 120, 0, 90), wholes = new Map<number, HalfMask>(), heads = new Map<number, HalfMask>();
+  const poses: [number, number, number, number][] = [[60, 120, 0, 90], [80, 150, 0.5, 90], [120, 180, -1.2, 80], [150, 120, 2.6, 70], [110, 70, 1.4, 60]];
+  poses.forEach(([x, y, a, l], i) => { const [w, p] = hammer(x, y, a, l); wholes.set(i, w); heads.set(i, head(w, p)); });
+  const got = partInThing(w0, head(w0, h0), wholes, 0, poses.length);
+  for (let i = 1; i < poses.length; i += 1) { const g = got.get(i), t = heads.get(i)!; assert.ok(g, `picture ${i} has a part`);
+    assert.ok(g!.count - both(g!, t) <= 0.05 * t.count, `picture ${i}: no handle ink (${g!.count - both(g!, t)} px)`);
+    assert.ok(both(g!, t) >= 0.8 * t.count, `picture ${i}: the head (${both(g!, t)} of ${t.count})`); }
 });

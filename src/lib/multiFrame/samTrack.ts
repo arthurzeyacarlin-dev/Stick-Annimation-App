@@ -25,7 +25,7 @@ export async function samReady(): Promise<boolean> {
  *  an older one stops within a picture (it then ends with `stopped`, and is forgotten here so a later ask starts it again). */
 export type SamRun = {
   key: string; clip: string; of: number; own: number;
-  masks: Map<number, HalfMask>; wholeMasks: Map<number, HalfMask>; filledMasks: Map<number, HalfMask>;
+  masks: Map<number, HalfMask>; wholeMasks: Map<number, HalfMask>; filledMasks: Map<number, HalfMask>; /** (Dec 5) the things next door (a hat on the head), followed apart */ otherMasks: Map<number, HalfMask>;
   scores: Map<number, number>; wholeScores: Map<number, number>; filledScores: Map<number, number>;
   whole: HalfMask | null; /** (Dec 5, "thing first") the real thing(s) he meant, on his picture, and how much of it his paint covers */ thing: HalfMask | null; covers: number | null; fallback: number; grid: number; groups: string[]; sPerPicture: number; frames: number; started: number;
   /** pictures answered so far (found or not there) */ found(): number;
@@ -48,7 +48,7 @@ export function samRun(file: (i: number) => string, count: number, own: number, 
   const key = `${base}|${wantWhole ? "whole" : "nowhole"}|${opt.filled ? "filled" : "plain"}`;
   const seen = new Set<number>(), waiters: { a: number; b: number; go: () => void }[] = [], ctl = new AbortController(), job = Math.random().toString(36).slice(2, 10);
   let finish: (v: boolean) => void = () => undefined;
-  const run: SamRun = { key, clip, of: count, own, masks: new Map(), wholeMasks: new Map(), filledMasks: new Map(), scores: new Map(), wholeScores: new Map(), filledScores: new Map(),
+  const run: SamRun = { key, clip, of: count, own, masks: new Map(), wholeMasks: new Map(), filledMasks: new Map(), otherMasks: new Map(), scores: new Map(), wholeScores: new Map(), filledScores: new Map(),
     whole: null, thing: null, covers: null, fallback: 0, grid: 0, groups: [], sPerPicture: 0, frames: 0, started: performance.now(), found: () => seen.size,
     wait: (a, b) => new Promise<void>((go) => { const a2 = Math.max(0, a), b2 = Math.min(count - 1, b); let all = true; for (let i = a2; i <= b2 && all; i += 1) if (!seen.has(i)) all = false; if (all || run.ended) go(); else waiters.push({ a: a2, b: b2, go }); }),
     done: new Promise<boolean>((go) => { finish = go; }), ok: false, stopped: false, ended: false,
@@ -68,7 +68,7 @@ export function samRun(file: (i: number) => string, count: number, own: number, 
       const take = (j: Line) => {
         if (j.grid !== undefined) { run.grid = j.grid; run.groups = j.groups ?? []; run.whole = j.whole ? unpack(j.whole) : null; run.thing = j.thing ? unpack(j.thing) : null; run.covers = j.covers ?? null; run.fallback = j.fallback ?? 0; run.frames = j.frames_s ?? 0; return; }
         if (j.k !== undefined) { const k = j.k;
-          for (const [g, M, S] of [["mask", run.masks, run.scores], ["whole", run.wholeMasks, run.wholeScores], ["filled", run.filledMasks, run.filledScores]] as const) {
+          for (const [g, M, S] of [["mask", run.masks, run.scores], ["whole", run.wholeMasks, run.wholeScores], ["filled", run.filledMasks, run.filledScores], ["other", run.otherMasks, new Map<number, number>()]] as const) {
             if (!(g in j)) continue; const p = j[g] as Packed | null; if (p) { const m = unpack(p); if (m.count >= 4) M.set(k, m); } S.set(k, j[`${g}_score`] as number); }
           if (j.s) run.sPerPicture = j.s; seen.add(k); tell(); return; }
         if (j.done) { fin = true; console.log(`[multi-frame] AI tracker: found on ${run.masks.size} of ${count} in ${((performance.now() - run.started) / 1000).toFixed(1)} s (frames ${j.frames_s} s, tracking ${j.track_s} s, one pass: ${run.groups.join(" + ")})${run.whole ? `, the whole thing ${run.whole.count} px for his ${mark.count}` : ""}${run.thing ? `, the thing ${run.thing.count} px for his ${mark.count}, his paint covers ${Math.round((run.covers ?? 0) * 100)}% of it${run.fallback ? `, ${run.fallback} piece(s) not a thing of the picture: his own paint` : ""}` : ""}`); return; }

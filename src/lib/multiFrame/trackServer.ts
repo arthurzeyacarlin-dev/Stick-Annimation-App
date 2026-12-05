@@ -392,7 +392,7 @@ async function aiTracked(run: SamRun, o: { count: number; seed: TrackSeed; own: 
     let { st, grey } = held ? checked(best.c, count, seed.own) : { st: new Map<number, HalfMask>(), grey: new Set<number>() };
     if (!held) for (let i = 0; i < count; i += 1) if (i !== seed.own) grey.add(i);   // (it does not hold what he marked on his own picture: nothing else is trusted)
     // (Dec 5, Fable 3e: a whole figure filled red kept its arm TIP black on ~20 pictures - Meta's grid cuts thin ends) the drawing says where it ends
-    if (held && best.c.name === "thing (all of it)") { const t = performance.now(), added = await firstThis(() => finishAll(o.read, count, seed.own, st, best.c.ask, grain)).catch((e) => { console.error("[multi-frame] finish:", e); return 0; });
+    if (held && best.c.name === "thing (all of it)") { const t = performance.now(), added = await firstThis(() => finishAll(o.read, count, seed.own, st, best.c.ask, grain, run.otherMasks)).catch((e) => { console.error("[multi-frame] finish:", e); return 0; });
       if (added) console.log(`[multi-frame] AI tracker: finished its thin ends, ${added} px added on the pictures (${((performance.now() - t) / 1000).toFixed(1)} s)`); }
     // (the whole thing was followed: his mark rides on it, inside it only)
     if (held && small) { const r = await firstThis(() => rideMark(o.read, count, seed.own, st, mark)).catch(() => null); if (r) { for (const i of st.keys()) if (!r.has(i)) grey.add(i); st = r; } }

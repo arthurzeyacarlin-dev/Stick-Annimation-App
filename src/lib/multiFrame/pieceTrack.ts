@@ -850,6 +850,29 @@ export function applyTracked(pic: { width: number; height: number; data: Uint8Cl
     const px0 = flip ? Math.max(0, W - 2 * (hm.x0 + hm.w)) : 2 * hm.x0, pw = Math.max(1, Math.min(W, px0 + 2 * hm.w) - px0), ph = Math.max(1, Math.min(H, 2 * (hm.y0 + hm.h)) - 2 * hm.y0), pm = new Uint8Array(pw * ph); let pc = 0;
     for (let y = 0; y < ph; y += 1) for (let x = 0; x < pw; x += 1) { const P = px0 + x, LX = flip ? W - 1 - P : P, u = (LX >> 1) - hm.x0, v = ((2 * hm.y0 + y) >> 1) - hm.y0; if (u >= 0 && v >= 0 && u < hm.w && v < hm.h && hm.m[v * hm.w + u]) { pm[y * pw + x] = 1; pc += 1; } }
     const g = leftBits(pic, { x0: px0, y0: 2 * hm.y0, w: pw, h: ph, mask: pm, count: pc, box: [px0, 2 * hm.y0, pw, ph] }, 12, zoneOf(pic, hm, flip));
+    // (Dec 5, the PM's app test: his hat rubbed out on every frame, and on 43 frames a BLUE smear was put where it was - "what is behind it"
+    // was taken from other frames, where his head stood on that spot.) A THIN thing (a line, a hat brim, text) has the paper right on both
+    // sides of it on THIS picture: each of its pixels takes the lighter of its nearest outside neighbours up, down, left and right.
+    // A thick thing keeps the still place from the other frames (what was behind a big object).
+    let edge = 0; for (let y = 0; y < g.h; y += 1) for (let x = 0; x < g.w; x += 1) { if (!g.mask[y * g.w + x]) continue; if (x === 0 || y === 0 || x === g.w - 1 || y === g.h - 1 || !g.mask[(y - 1) * g.w + x] || !g.mask[(y + 1) * g.w + x] || !g.mask[y * g.w + x - 1] || !g.mask[y * g.w + x + 1]) edge += 1; }
+    const thick = edge ? (2 * g.count) / edge : 0;
+    if (g.count && thick <= 16) {
+      const src = new Uint8ClampedArray(d.length ? d : []); const L = Math.ceil(3 * thick + 4);
+      const inG = (P: number, Y: number) => { const x = P - g.x0, y = Y - g.y0; return x >= 0 && y >= 0 && x < g.w && y < g.h && g.mask[y * g.w + x] === 1; };
+      // (Dec 5, same test, bowing frames: the hat touches his head and Meta's coarse mask lay over the head's edge - part of the head went.)
+      // Rubbing out a thing takes ITS pixels: its own colour and the soft edge between it and the paper - never a pixel of another colour.
+      const rs: number[] = [], gs: number[] = [], bs: number[] = [];
+      for (let y = 0; y < g.h; y += 1) for (let x = 0; x < g.w; x += 1) { if (!g.mask[y * g.w + x]) continue; const P = g.x0 + x, Y = g.y0 + y; if (P >= W || Y >= H) continue; const i = 4 * (Y * W + P); if (d[i + 3] < 128 || (d[i] > 235 && d[i + 1] > 235 && d[i + 2] > 235)) continue; rs.push(d[i]); gs.push(d[i + 1]); bs.push(d[i + 2]); }
+      const mid = (a: number[]) => (a.length ? a.sort((u, v) => u - v)[a.length >> 1] : 0), tc = [mid(rs), mid(gs), mid(bs)];
+      const its = (i: number) => { if (d[i + 3] < 30) return true; const v = [d[i] - tc[0], d[i + 1] - tc[1], d[i + 2] - tc[2]], w = [255 - tc[0], 255 - tc[1], 255 - tc[2]], ww = w[0] * w[0] + w[1] * w[1] + w[2] * w[2];
+        const t = ww ? Math.max(0, Math.min(1, (v[0] * w[0] + v[1] * w[1] + v[2] * w[2]) / ww)) : 0; return Math.hypot(v[0] - t * w[0], v[1] - t * w[1], v[2] - t * w[2]) <= 70; };
+      for (let y = 0; y < g.h; y += 1) for (let x = 0; x < g.w; x += 1) { if (!g.mask[y * g.w + x]) continue; const P = g.x0 + x, Y = g.y0 + y; if (P >= W || Y >= H) continue; const i = 4 * (Y * W + P);
+        if (rs.length >= 12 && !its(i)) continue;   // (another thing's pixel: it stays)
+        let best = -1, bl = -1;
+        for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) { for (let s2 = 1; s2 <= L; s2 += 1) { const XX = P + dx * s2, YY = Y + dy * s2; if (XX < 0 || YY < 0 || XX >= W || YY >= H) break; if (inG(XX, YY)) continue; const j = 4 * (YY * W + XX), a2 = src[j + 3], l = ((src[j] + src[j + 1] + src[j + 2]) * a2) / 255 + 3 * (255 - a2); if (l > bl) { bl = l; best = j; } break; } }
+        if (best >= 0) { for (let c = 0; c < 4; c += 1) d[i + c] = src[best + c]; n += 1; continue; }
+        const LX = flip ? W - 1 - P : P, k = Y * W + LX; if (!still.ok[k]) continue; for (let c = 0; c < 4; c += 1) d[i + c] = still.data[4 * k + c]; n += 1; }
+    } else
     for (let y = 0; y < g.h; y += 1) for (let x = 0; x < g.w; x += 1) { if (!g.mask[y * g.w + x]) continue; const P = g.x0 + x, Y = g.y0 + y; if (P >= W || Y >= H) continue; const LX = flip ? W - 1 - P : P, k = Y * W + LX, i = 4 * (Y * W + P);
       if (!still.ok[k]) continue; for (let c = 0; c < 4; c += 1) d[i + c] = still.data[4 * k + c]; n += 1; }
     joinSomeone(pic, hm, flip, still); return n + closeSpecks(pic, g); }

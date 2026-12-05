@@ -29,7 +29,7 @@ export function inkUnder(p: Half, m: HalfMask, c: readonly number[]): number {
 }
 
 /** the mask with the left-out bits of the thing added (budget = how many own-colour pixels it may still gain) */
-export function finishThing(p: Half, m: HalfMask, c: readonly number[], budget: number, grain: number): { mask: HalfMask; added: number } {
+export function finishThing(p: Half, m: HalfMask, c: readonly number[], budget: number, grain: number, not?: HalfMask): { mask: HalfMask; added: number } {
   if (budget <= 0 || !m.count) return { mask: m, added: 0 };
   const R = 6 * Math.max(1, grain), X0 = Math.max(0, m.x0 - R), Y0 = Math.max(0, m.y0 - R), X1 = Math.min(p.w - 1, m.x0 + m.w - 1 + R), Y1 = Math.min(p.h - 1, m.y0 + m.h - 1 + R);
   const W = X1 - X0 + 1, H = Y1 - Y0 + 1; if (W <= 0 || H <= 0) return { mask: m, added: 0 };
@@ -37,6 +37,8 @@ export function finishThing(p: Half, m: HalfMask, c: readonly number[], budget: 
   for (let y = 0; y < m.h; y += 1) for (let x = 0; x < m.w; x += 1) { if (!m.m[y * m.w + x]) continue; const X = m.x0 + x - X0, Y = m.y0 + y - Y0; if (X >= 0 && Y >= 0 && X < W && Y < H) inM[Y * W + X] = 1; }
   const own = new Uint8Array(W * H);
   for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) { const k = y * W + x; if (!inM[k] && near(p, (Y0 + y) * p.w + X0 + x, c)) own[k] = 1; }
+  // (Dec 5) what Meta gave to a thing next door (his hat touching the head) is never added back
+  if (not) for (let y = 0; y < not.h; y += 1) for (let x = 0; x < not.w; x += 1) { if (!not.m[y * not.w + x]) continue; const X = not.x0 + x - X0, Y = not.y0 + y - Y0; if (X >= 0 && Y >= 0 && X < W && Y < H) own[Y * W + X] = 0; }
   const lab = new Int32Array(W * H); const bits: { px: number[]; touch: boolean; edge: boolean }[] = [];
   for (let s = 0; s < W * H; s += 1) {
     if (!own[s] || lab[s]) continue; const id = bits.length + 1, px: number[] = [], st = [s]; lab[s] = id; let touch = false, edge = false;
@@ -55,7 +57,7 @@ export function finishThing(p: Half, m: HalfMask, c: readonly number[], budget: 
 
 /** every picture's mask finished, walking out from his picture both ways: the size it may reach is what it had on the picture before
  *  (his own picture is exact) plus one grid band. -> how many own-colour pixels were added in all */
-export async function finishAll(read: (i: number) => Promise<Half>, count: number, own: number, st: Map<number, HalfMask>, ownMask: HalfMask, grain: number): Promise<number> {
+export async function finishAll(read: (i: number) => Promise<Half>, count: number, own: number, st: Map<number, HalfMask>, ownMask: HalfMask, grain: number, others?: Map<number, HalfMask>): Promise<number> {
   const p0 = await read(own), c = thingColour(p0, ownMask); if (!c) return 0;
   const start = inkUnder(p0, ownMask, c); let total = 0;
   for (const dir of [1, -1]) {
@@ -63,7 +65,7 @@ export async function finishAll(read: (i: number) => Promise<Half>, count: numbe
     for (let i = own + dir; i >= 0 && i < count; i += dir) {
       const m = st.get(i); if (!m) continue;
       const p = await read(i), cur = inkUnder(p, m, c), budget = Math.round(ref * 1.03 + 4 * grain * grain) - cur;
-      const r = finishThing(p, m, c, budget, grain);
+      const r = finishThing(p, m, c, budget, grain, others?.get(i));
       if (r.added) { st.set(i, r.mask); total += r.added; }
       ref = cur + r.added;
     }

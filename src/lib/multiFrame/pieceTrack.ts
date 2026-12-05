@@ -862,8 +862,12 @@ export function applyTracked(pic: { width: number; height: number; data: Uint8Cl
   if (edit.ink) return paintInk(pic as never, hm, edit.to, flip, edit.fade ?? 0, null);
   if (edit.to && !edit.fade) {
     // (a new colour: its own pixels, not its dark outline and stripes)
-    const m = f.mask.slice(); let n = 0;
-    for (let y = 0; y < f.h; y += 1) for (let x = 0; x < f.w; x += 1) { const q = y * f.w + x; if (!m[q]) continue; const i = ((f.y0 + y) * W + f.x0 + x) * 4, r = d[i], g = d[i + 1], b = d[i + 2]; if (r + g + b < 3 * 70 && Math.max(r, g, b) - Math.min(r, g, b) < 50) m[q] = 0; else n += 1; }
+    const m = f.mask.slice(); let n = 0, dark = 0;
+    for (let y = 0; y < f.h; y += 1) for (let x = 0; x < f.w; x += 1) { const q = y * f.w + x; if (!m[q]) continue; const i = ((f.y0 + y) * W + f.x0 + x) * 4, r = d[i], g = d[i + 1], b = d[i + 2]; if (r + g + b < 3 * 70 && Math.max(r, g, b) - Math.min(r, g, b) < 50) { m[q] = 0; if (d[i + 3] >= 128) dark += 1; } else n += 1; }
+    // (Dec 5, the PM's own test: a stick figure's solid black head painted red stayed black on all 118 pictures - "couldn't make it
+    // out".) Dark pixels were taken as the thing's outline, so a thing that IS black had nothing left to paint. A thing that is
+    // (almost) all dark gets his colour the way a black line does.
+    if (dark >= 12 && n < 0.2 * (n + dark)) return paintInk(pic as never, hm, edit.to, flip, 0, null);
     let painted = n ? paintArea(pic, { x0: f.x0, y0: f.y0, w: f.w, h: f.h, mask: m }, edit.to, edit.mid) : 0;
     // (Nov 30 18:36, the white horse: a white thing is often SEE-THROUGH page inside its outline - nothing drawn there to recolour.
     // Its see-through inside - well inside the thing, never at its edge - gets his colour too, so the whole part turns his colour.)

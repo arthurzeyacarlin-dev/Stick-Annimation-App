@@ -758,6 +758,9 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       // (and after a change was put on the frames, the pictures are new: every frame starts again from how it looks now)
       if (touched.current.version !== cur) { if (touched.current.version !== -1) { baseline.current.clear(); touched.current.frames.clear(); } touched.current.version = cur; }
       if (!baseline.current.has(frame) && !touched.current.frames.has(frame) && !(last.current && last.current.frame === frame)) baseline.current.set(frame, now ? { ...now, data: new Uint8ClampedArray(now.data) } as PageInk : null);
+      // (Dec 5, found in Chrome: hat put on, Multi-Frame's Undo, then the app's Undo took his hat strokes away -> "you took a hat off") the frame
+      // looks exactly like the animator's picture again = nothing of his is on it: that is where his next change starts, never an old drawing
+      if (baseline.current.get(frame)) { const bare = exampleDiff(raw as FixPicture, now, mine.map(inPicture)); if (bare.changed < 12) baseline.current.set(frame, now ? { ...now, data: new Uint8ClampedArray(now.data) } as PageInk : null); }
       { const base = baseline.current.get(frame); if (base !== undefined) { const old = exampleDiff(raw as FixPicture, base, []); if (old.changed >= 12) applyExample(raw, stepOf(old)); } }
       const full = onlyRub(exampleDiff(raw as FixPicture, now, mine.map(inPicture)));   // everything he changed on this frame since the pictures were read
       // (Dec 3, Oliver: move, resize, turn) HE TOOK A THING WITH THE LASSO AND PUT IT ELSEWHERE, BIGGER OR TURNED: the drawing tool said exactly what he did. The

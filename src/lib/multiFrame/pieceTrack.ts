@@ -882,18 +882,20 @@ export function applyTracked(pic: { width: number; height: number; data: Uint8Cl
       const likeIt = (r: number, g2: number, b: number, a: number) => rs.length >= 12 && a >= 128 && Math.abs(r - tc[0]) + Math.abs(g2 - tc[1]) + Math.abs(b - tc[2]) <= 90;
       const inG = (P: number, Y: number) => { const x = P - g.x0, y = Y - g.y0; return x >= 0 && y >= 0 && x < g.w && y < g.h && g.mask[y * g.w + x] === 1; };
       // (its own colour or the soft blend between it and the paper: never what is behind it)
+      // (Dec 5, in Chrome: a grey hatch over his hand where the head stood on most frames - the still place there is a blend of the head and the paper)
+      const blendOf = (p: ArrayLike<number>, j: number) => { if (rs.length < 12) return false; const a2 = p[j + 3]; if (a2 < 30) return false; const v = [p[j] - tc[0], p[j + 1] - tc[1], p[j + 2] - tc[2]], w = [255 - tc[0], 255 - tc[1], 255 - tc[2]], ww = w[0] * w[0] + w[1] * w[1] + w[2] * w[2]; const t = ww ? Math.max(0, Math.min(1, (v[0] * w[0] + v[1] * w[1] + v[2] * w[2]) / ww)) : 0; return t < 0.92 && Math.hypot(v[0] - t * w[0], v[1] - t * w[1], v[2] - t * w[2]) <= 60; };
       const soft = (j: number) => { if (rs.length < 12) return false; const a2 = src[j + 3]; if (a2 < 30) return false; const v = [src[j] - tc[0], src[j + 1] - tc[1], src[j + 2] - tc[2]], w = [255 - tc[0], 255 - tc[1], 255 - tc[2]], ww = w[0] * w[0] + w[1] * w[1] + w[2] * w[2]; const t = ww ? Math.max(0, Math.min(1, (v[0] * w[0] + v[1] * w[1] + v[2] * w[2]) / ww)) : 0; return t < 0.92 && Math.hypot(v[0] - t * w[0], v[1] - t * w[1], v[2] - t * w[2]) <= 60; };
       for (let y = 0; y < g.h; y += 1) for (let x = 0; x < g.w; x += 1) { if (!g.mask[y * g.w + x]) continue; const P = g.x0 + x, Y = g.y0 + y; if (P >= W || Y >= H) continue; const LX = flip ? W - 1 - P : P, k = Y * W + LX, i = 4 * (Y * W + P);
-        if (still.ok[k] && !likeIt(still.data[4 * k], still.data[4 * k + 1], still.data[4 * k + 2], still.data[4 * k + 3])) { for (let c = 0; c < 4; c += 1) d[i + c] = still.data[4 * k + c]; n += 1; continue; }
+        if (still.ok[k] && !likeIt(still.data[4 * k], still.data[4 * k + 1], still.data[4 * k + 2], still.data[4 * k + 3]) && !blendOf(still.data, 4 * k)) { for (let c = 0; c < 4; c += 1) d[i + c] = still.data[4 * k + c]; n += 1; continue; }
         // (the nearest pixel outside the thing, up, down, left and right: the lightest of them - the paper, or the see-through page)
         let best = -1, bl = -1;
         for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) for (let s2 = 1; s2 <= 400; s2 += 1) { const XX = P + dx * s2, YY = Y + dy * s2; if (XX < 0 || YY < 0 || XX >= W || YY >= H) break; if (inG(XX, YY)) continue; const j = 4 * (YY * W + XX), a2 = src[j + 3]; if (soft(j)) continue; const l = ((src[j] + src[j + 1] + src[j + 2]) * a2) / 255 + 3 * (255 - a2); if (l > bl) { bl = l; best = j; } break; }
         if (best >= 0) { for (let c = 0; c < 4; c += 1) d[i + c] = src[best + c]; n += 1; } }
       // (and its soft edge just outside the mask - the grey blend between it and the paper: a dotted outline was left round the head)
-      if (rs.length >= 12) { const R2 = 6;
+      if (rs.length >= 12) { const R2 = 3, solid = (j: number) => Math.abs(src[j] - tc[0]) + Math.abs(src[j + 1] - tc[1]) + Math.abs(src[j + 2] - tc[2]) < 60 && src[j + 3] > 200;
         for (let y = -R2; y < g.h + R2; y += 1) for (let x = -R2; x < g.w + R2; x += 1) { const P = g.x0 + x, Y = g.y0 + y; if (P < 0 || Y < 0 || P >= W || Y >= H || inG(P, Y)) continue;
           let nearG = false; for (let dy = -R2; dy <= R2 && !nearG; dy += 1) for (let dx = -R2; dx <= R2; dx += 1) if (dx * dx + dy * dy <= R2 * R2 && inG(P + dx, Y + dy)) { nearG = true; break; }
-          if (!nearG) continue; const i = 4 * (Y * W + P); if (!soft(i)) continue;
+          if (!nearG) continue; const i = 4 * (Y * W + P); if (!soft(i) || solid(i)) continue;   // (only the grey blend: a solid line touching it - his arm, his neck - stays)
           let best = -1, bl = -1;
           for (const [dx, dy] of [[0, -1], [0, 1], [-1, 0], [1, 0]]) for (let s2 = 1; s2 <= 12; s2 += 1) { const XX = P + dx * s2, YY = Y + dy * s2; if (XX < 0 || YY < 0 || XX >= W || YY >= H) break; if (inG(XX, YY)) break; const j = 4 * (YY * W + XX); if (soft(j)) continue; const a2 = d[j + 3], l = ((d[j] + d[j + 1] + d[j + 2]) * a2) / 255 + 3 * (255 - a2); if (l > bl) { bl = l; best = j; } break; }
           if (best >= 0) { for (let c = 0; c < 4; c += 1) d[i + c] = d[best + c]; n += 1; } }}

@@ -135,6 +135,10 @@ export function posePlaces(masks: Map<number, HalfMask>, own: number, ax: number
 }
 
 /** (read ahead, when Multi-Frame is turned on) the AI tracker makes the clip's pictures ready, so his first change does not wait for them */
+/** (Dec 5, Fable's speed design) he is working in Multi-Frame: the tracker keeps the rented card awake (only when switched on there) */
+export async function samAlive(): Promise<void> {
+  try { await fetch(URL + "/alive", { method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(5000), body: "{}" }); } catch { /* (never in the way) */ }
+}
 export async function samPrepare(file: (i: number) => string, count: number, hw: number, hh: number): Promise<void> {
   if (!(await samReady())) return;
   try { await fetch(URL + "/prepare", { method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(5 * 60_000), body: JSON.stringify({ layers: dirname(file(0)), count, hw, hh }) }); } catch { /* made when it is first needed */ }

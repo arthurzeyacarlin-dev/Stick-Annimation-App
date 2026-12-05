@@ -556,6 +556,17 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
     return () => window.clearInterval(t);
   }, [mode, controller]);
 
+  // (Dec 5, Fable's speed design) WHILE HE WORKS in Multi-Frame (he moved or typed in the last minute), the page says so every 6 s: the
+  // AI tracker's card stays awake, so his next mark does not wait for it to wake up. Nothing changes; it stops when he stops.
+  useEffect(() => {
+    if (!mode) return; let last = Date.now();
+    const mark = () => { last = Date.now(); };
+    window.addEventListener("pointermove", mark, { passive: true }); window.addEventListener("pointerdown", mark, { passive: true }); window.addEventListener("keydown", mark);
+    const tick = () => { const c = controller(), n = c?.current.snapshot?.current ?? 0; if (!c || !n || Date.now() - last > 60_000 || document.hidden) return; void c.findPlaces(n, [{ alive: true }], { from: 0, to: 0 }).catch(() => undefined); };
+    tick(); const t = window.setInterval(tick, 6000);
+    return () => { window.clearInterval(t); window.removeEventListener("pointermove", mark); window.removeEventListener("pointerdown", mark); window.removeEventListener("keydown", mark); };
+  }, [mode, controller]);
+
   // (Dec 3 night, row 23c: "the canvas shows an older version than the AI side has") ONE LOOK AFTER OPENING: a few frames of the canvas are laid on the AI's current version. Where
   // they differ, and the very same frames ARE another version of this animation - every one of them - the project was left before its last Undo or change was saved: the current
   // version is put on the canvas. Anything else (his own drawing on some frames) is never touched.

@@ -14,6 +14,7 @@ import { cleanOf } from "./bodyGuide.ts";
 import { goneStill } from "./goneStill.ts";
 import { cameraOf, moves, slideMask, stillHalf, stillSeen } from "./cameraShift.ts";
 import { inside, partOf, rideMark, samPrepare, samReady, samRun, type SamRun } from "./samTrack.ts";
+import { finishAll } from "./finishThing.ts";
 import { headThing } from "./headPart.ts";
 import { manThing } from "./manPart.ts";
 import { betterFrame, seatsOf } from "./betterFrame.ts";
@@ -304,9 +305,12 @@ export function withInside(m: HalfMask): HalfMask {
  *  right, but "under half the pictures" threw its answer away and the old slow followers ran too.) Meta's answer is used when it finds the
  *  thing on half the clip, OR on one unbroken stretch round his picture (one shot) that is long enough; the rest is then honestly "not found". */
 /** (Dec 4) the score under which Meta is unsure on this clip: 1.5, or half of what the thing usually scores where it was found, if that is lower */
-export function unsureBelow(scores: ReadonlyMap<number, number>, found: ReadonlyMap<number, unknown>): number {
-  const v = [...scores].filter(([i]) => found.has(i)).map(([, x]) => x).sort((a, b) => a - b); if (!v.length) return 1.5;
-  return Math.min(1.5, 0.5 * v[v.length >> 1]);
+export function unsureBelow(_scores: ReadonlyMap<number, number>, _found: ReadonlyMap<number, unknown>): number {
+  // (Dec 5, Arthur: "The only time there's a grey frame is if that thing clearly left. When that thing is gone, Meta has to know it.")
+  // Meta's OWN line: a score above 0 = "it is there". A frame where Meta says it is there - only less sure than on other frames - is
+  // changed (the dig light seen plainly on frames 30-39 was grey under the old "half the middle score" cut). Gone = Meta says gone, or the
+  // size jumped onto something else (jumpyFrames). Was: Math.min(1.5, 0.5 * the middle score).
+  return 0;
 }
 export function enoughFound(found: Map<number, unknown>, count: number, own: number): boolean {
   if (found.size >= 0.5 * count) return true;
@@ -323,6 +327,9 @@ type Cand = { name: string; ask: HalfMask; masks: Map<number, HalfMask>; scores:
 /** the three answers of one run, in the order they are tried: his mark first; when his mark is only a PART of something bigger (a scratch on
  *  an excavator's body, partOf >= 0.3) the whole thing first, as before */
 function candidatesOf(run: SamRun, mark: HalfMask, filled: HalfMask | null, part: number): Cand[] {
+  // (Dec 5, Fable "thing first, amount after") the card picked the real thing he meant and Meta followed only it. He painted most of it (covers
+  // >= 0.5): all of it changes, on every picture. Less: only his paint changes, riding on the thing ("whole thing" = the ride path).
+  if (run.thing) return [{ name: (run.covers ?? 1) >= 0.5 ? "thing (all of it)" : "whole thing", ask: run.thing, masks: run.masks, scores: run.scores }];
   const m: Cand = { name: "mark", ask: mark, masks: run.masks, scores: run.scores };
   const w: Cand | null = run.whole && run.groups.includes("whole") ? { name: "whole thing", ask: run.whole, masks: run.wholeMasks, scores: run.wholeScores } : null;
   const f: Cand | null = filled && run.groups.includes("filled") ? { name: "filled in", ask: filled, masks: run.filledMasks, scores: run.filledScores } : null;
@@ -351,7 +358,9 @@ export function grown(m: HalfMask, r: number): HalfMask {
 function checked(c: Cand, count: number, own: number, facts: { picture: number; mask: HalfMask }[] = []): { st: Map<number, HalfMask>; grey: Set<number> } {
   const st = new Map(c.masks), grey = new Set<number>(), fact = new Set(facts.map((f) => f.picture));
   const cut = unsureBelow(c.scores, st); for (const [i, v] of c.scores) if (i !== own && !fact.has(i) && v < cut && st.delete(i)) grey.add(i);
+  const unsureSet = new Set(grey);
   const bad = jumpyFrames(st, own, count); for (const i of bad) if (!fact.has(i)) { st.delete(i); grey.add(i); }
+  if (process.env.MF_GREY_LIST) console.log("[multi-frame] per picture (count/score/why):", [...Array(count).keys()].map((i) => `${i}:${c.masks.get(i)?.count ?? "-"}/${c.scores.get(i) ?? "-"}${unsureSet.has(i) ? "U" : bad.has(i) ? "J" : ""}`).join(" "), "cut", cut.toFixed(2));
   if (bad.size) console.log("[multi-frame] AI tracker self-check: not sure on", bad.size, "pictures (it jumped to something else)");
   const v = voteFlicker(st, count); if (v) console.log("[multi-frame] AI tracker: steadied", v, "pictures");
   for (const f of facts) { if (f.mask.count) st.set(f.picture, f.mask); else st.delete(f.picture); grey.delete(f.picture); }
@@ -382,6 +391,9 @@ async function aiTracked(run: SamRun, o: { count: number; seed: TrackSeed; own: 
     const best = all.find((x) => x.ok) ?? [...all].sort((x, y) => y.h - x.h || y.c.masks.size - x.c.masks.size)[0], held = best.h >= 0.5, small = best.c.name === "whole thing";
     let { st, grey } = held ? checked(best.c, count, seed.own) : { st: new Map<number, HalfMask>(), grey: new Set<number>() };
     if (!held) for (let i = 0; i < count; i += 1) if (i !== seed.own) grey.add(i);   // (it does not hold what he marked on his own picture: nothing else is trusted)
+    // (Dec 5, Fable 3e: a whole figure filled red kept its arm TIP black on ~20 pictures - Meta's grid cuts thin ends) the drawing says where it ends
+    if (held && best.c.name === "thing (all of it)") { const t = performance.now(), added = await firstThis(() => finishAll(o.read, count, seed.own, st, best.c.ask, grain)).catch((e) => { console.error("[multi-frame] finish:", e); return 0; });
+      if (added) console.log(`[multi-frame] AI tracker: finished its thin ends, ${added} px added on the pictures (${((performance.now() - t) / 1000).toFixed(1)} s)`); }
     // (the whole thing was followed: his mark rides on it, inside it only)
     if (held && small) { const r = await firstThis(() => rideMark(o.read, count, seed.own, st, mark)).catch(() => null); if (r) { for (const i of st.keys()) if (!r.has(i)) grey.add(i); st = r; } }
     st.set(seed.own, small || !held ? mark : best.c.ask);   // (step 3: on his own picture what he marked is the fact, not Meta's coarse echo of it)
@@ -391,6 +403,7 @@ async function aiTracked(run: SamRun, o: { count: number; seed: TrackSeed; own: 
     for (let i = 0; i < count; i += 1) if (!st.has(i)) { if (grey.has(i) || !best.ok || !ok) out.unsure!.add(i); else out.lost.add(i); }
     const m0 = st.get(seed.own)!; out.mid = midOf(own, m0); out.mk = makeupOf(own, segment(own), m0);
     out.ai = { ask: small ? mark : best.c.ask, mark, more: [], hw: o.hw, hh: o.hh, small, part: o.part };
+    if (process.env.MF_GREY_LIST) console.log(`[multi-frame] grey ${JSON.stringify([...out.unsure!].sort((a, b) => a - b))} lost ${JSON.stringify([...out.lost].sort((a, b) => a - b))}`);
     final = true;
     console.log(`[multi-frame] AI tracker: ${ok ? "" : "stopped early - "}used the ${best.c.name} (holds ${best.h.toFixed(2)} at Meta's grain of ${grain} px on his picture${small ? `, his mark rides on it: ${st.size}` : ""}), found on ${st.size} of ${count}, not sure on ${out.unsure!.size}${o.part ? `, part ${o.part.toFixed(2)}` : ""}`);
     if (!ok) o.forget();   // (stopped or failed half-way: asked again next time)

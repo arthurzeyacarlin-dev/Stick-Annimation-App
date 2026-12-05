@@ -38,9 +38,11 @@ test("(Dec 4, Arthur's scooter) his mark covers part of the thing, Meta grabs th
 });
 
 import { unsureBelow } from "./trackServer.ts";
-test("(Dec 4, Arthur's jog text) Meta scores thin text ~1.6 everywhere: nothing is dropped; the robot (usually ~7) keeps the 1.5 cut", () => {
-  const text = new Map<number, number>(), robot = new Map<number, number>(), all = new Map<number, unknown>();
-  for (let i = 0; i < 100; i += 1) { text.set(i, 1.45 + (i % 5) * 0.06); robot.set(i, i < 30 ? 0.9 : 7); all.set(i, 1); }
-  assert.ok(unsureBelow(text, all) < 1.44, "no text picture is dropped");
-  assert.equal(unsureBelow(robot, all), 1.5, "the robot's unsure pictures (0.9) still go");
+test("(Dec 5, Arthur: a grey frame only if the thing clearly left) only Meta's own 'not there' (score <= 0) greys a frame", () => {
+  const text = new Map<number, number>(), light = new Map<number, number>(), all = new Map<number, unknown>();
+  for (let i = 0; i < 100; i += 1) { text.set(i, 1.45 + (i % 5) * 0.06); light.set(i, i >= 26 && i < 40 ? 1.2 : 3); all.set(i, 1); }
+  const cutT = unsureBelow(text, all), cutL = unsureBelow(light, all);
+  assert.ok([...text.values()].every((v) => v >= cutT), "no text picture is dropped");
+  assert.ok([...light.values()].every((v) => v >= cutL), "the dig light, seen but less sure (1.2), is kept");
+  assert.ok(-0.5 < cutL, "a picture Meta calls gone (score -0.5) still goes");
 });

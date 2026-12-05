@@ -153,11 +153,9 @@ const wholeStep = (st: ExampleStep): ExampleStep => ({ ...st, erase: st.erase.ma
 const spotOf = (l: Last, off: readonly number[] = [0, 0]): Box | null => {
   const page = document.querySelector<HTMLElement>("[data-workspace-stage-guide]")?.getBoundingClientRect();
   if (!page || page.height <= 0) return null;
-  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
-  if (l.home) { const b = l.home; x0 = b[0]; y0 = b[1]; x1 = b[0] + b[2]; y1 = b[1] + b[3]; }
-  else if (l.smart && l.cover) { const b = l.cover.recolor.box; x0 = b[0]; y0 = b[1]; x1 = b[0] + b[2]; y1 = b[1] + b[3]; }
-  else for (const m of [...l.full.erase, ...(l.full.draw ? [l.full.draw] : [])]) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x + m.w); y1 = Math.max(y1, m.y + m.h); }
-  if (x1 <= x0) return null;
+  // (Dec 5) the same box as thingBox: his box, else the thing Meta found on his picture, else his own marks
+  const tb = thingBox(l); if (!tb || tb[2] <= 0) return null;
+  const x0 = tb[0], y0 = tb[1], x1 = tb[0] + tb[2], y1 = tb[1] + tb[3];
   const [W, H] = l.stage, z = page.height / H, left = page.left + page.width / 2 - (W * z) / 2;
   return { left: left + (x0 + off[0]) * z - 5, top: page.top + (y0 + off[1]) * z - 5, width: (x1 - x0) * z + 10, height: (y1 - y0) * z + 10 };
 };
@@ -209,8 +207,11 @@ const strokeOf = (st: ExampleStep): number[] => {
   const d = st.draw, out: number[] = []; if (!d || st.erase.length) return out; const on: number[] = []; for (let k = 0; k < d.w * d.h; k += 1) if (d.data[4 * k + 3] >= 40) on.push(k);
   const step = Math.max(1, on.length / 350); for (let j = 0; j < on.length; j += step) { const k = on[Math.floor(j)]; out.push(d.x + (k % d.w), d.y + Math.floor(k / d.w)); } return out;
 };
+// (Dec 5, found in Chrome: a thin line on a head -> "Colour the whole thing" coloured the whole head, but the blue box stayed a thin strip
+// round his line, "Wrong spot? Drag me onto it") once Meta has found THE THING on his own picture, the box is the thing's own box
 const thingBox = (l: Last): [number, number, number, number] | null => {
   if (l.home) return l.home;
+  { const st = (l as { seenBox?: [number, number, number, number] }).seenBox; if (st) return st; }
   if (l.smart && l.cover) { const b = l.cover.recolor.box; return [b[0], b[1], b[2], b[3]]; }
   let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
   for (const m of [...l.full.erase, ...(l.full.draw ? [l.full.draw] : [])]) { x0 = Math.min(x0, m.x); y0 = Math.min(y0, m.y); x1 = Math.max(x1, m.x + m.w); y1 = Math.max(y1, m.y + m.h); }
@@ -1107,6 +1108,8 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   const againRef = useRef<() => void>(() => undefined);
   // (Nov 30 council, step 4) what will change on each picture, from the server: shown under the blue box before he presses
   const previewsRef = useRef<Record<number, { x: number; y: number; w: number; h: number; bits: string }>>({});
+  // (the thing Meta found on his own picture is where the blue box sits: x, y in picture pixels, w/h in quarter pixels)
+  const noteThing = () => { const l = last.current, pv = l?.smart ? previewsRef.current[l.picture] : undefined; if (l && pv && pv.w > 0 && pv.h > 0) (l as { seenBox?: [number, number, number, number] }).seenBox = [pv.x, pv.y, pv.w * 4, pv.h * 4]; };
   const findAll = useCallback(async () => {
     const c = controller(), l = last.current; if (!c || !l || l.own || l.remove || !l.smart) return;
     // (Dec 4, 20:30 review) a new look stops the old question (the AI tracker on the server stops by itself: the newest mark wins)
@@ -1133,13 +1136,13 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
         const lo = Math.max(0, l.frame - r), hi = Math.min(l.count - 1, l.frame + r);
         const near = await c.findPlaces(ready.n, [ready.op], { from: pic(lo), to: pic(hi) }, undefined, ctl.signal);
         if (ctl.signal.aborted || dropped()) return;
-        if (typeof near !== "string" && near.previews) previewsRef.current = { ...previewsRef.current, ...near.previews };
+        if (typeof near !== "string" && near.previews) previewsRef.current = { ...previewsRef.current, ...near.previews }; noteThing();
         if (typeof near !== "string") show(near.places, lo, hi);
       }
       const got = await c.findPlaces(ready.n, [ready.op], { from: pic(0), to: pic(l.count - 1) }, undefined, ctl.signal);
       if (ctl.signal.aborted || dropped()) return;
       foundFor.current = l;
-      if (typeof got !== "string" && got.previews) previewsRef.current = { ...got.previews };
+      if (typeof got !== "string" && got.previews) previewsRef.current = { ...got.previews }; noteThing();
       if (typeof got === "string") { say(got); return; }   // (it could not look just now: said, and he can place the box himself or look again)
       show(got.places, 0, l.count - 1);
     } catch { if (!ctl.signal.aborted) foundFor.current = l; }
@@ -1179,7 +1182,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       // server tells pictures beyond the frames asked - then every box is replaced, except the ones he placed himself
       const whole = got.places.some((q) => q[0] < pic(lo) || q[0] > pic(hi));
       if (whole) { lo = 0; hi = l.count - 1; }
-      if (got.previews) { const pv = { ...previewsRef.current }; for (let f = lo; f <= hi; f += 1) delete pv[pic(f)]; previewsRef.current = { ...pv, ...got.previews }; }
+      if (got.previews) { const pv = { ...previewsRef.current }; for (let f = lo; f <= hi; f += 1) delete pv[pic(f)]; previewsRef.current = { ...pv, ...got.previews }; noteThing(); }
       const byPicture = new Map(got.places.map((q) => [q[0], q] as const)), keys = keysRef.current, next: Moves = { ...movesRef.current };
       // (a thing he pointed at, and even under his box it cannot be made out on this frame - it runs into something of its own
       // colour there: said at once, and the frame goes back to grey. Never a box that promises a change that will not come.)
@@ -1234,7 +1237,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       // (then the ONE answer on every frame: a mark can change frames far away too - what he rubbed off is gone everywhere)
       const all = await c.findPlaces(ready.n, [ready.op], { from: pic(0), to: pic(l.count - 1) });
       if (last.current !== l || typeof all === "string") return;
-      if (all.previews) previewsRef.current = { ...all.previews };
+      if (all.previews) previewsRef.current = { ...all.previews }; noteThing();
       const byPicture = new Map(all.places.map((q) => [q[0], q] as const)), was = movesRef.current, next: Moves = {};
       let changed = 0, grey = 0;
       for (let f = 0; f < l.count; f += 1) { if (f === l.frame) continue; const q = byPicture.get(pic(f));

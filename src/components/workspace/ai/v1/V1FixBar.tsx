@@ -259,7 +259,7 @@ const rideMoves = (found: Moves, own: number, keys: ReadonlySet<number>, at: Mov
   for (const [f, g] of Object.entries(guide)) {
     const n = Number(f); let b = fix.findIndex((q) => q[0] >= n); if (b < 0) b = fix.length - 1;
     const a = fix[b][0] >= n && b > 0 ? b - 1 : b, t = fix[b][0] === fix[a][0] ? 0 : (n - fix[a][0]) / (fix[b][0] - fix[a][0]), c = fix[a].map((v, i) => v + (fix[b][i] - v) * t);
-    out[n] = [g[0] + c[1], g[1] + c[2], g[2] + c[3], g[3] * c[4]];
+    out[n] = g[4] !== undefined ? [g[0] + c[1], g[1] + c[2], g[2] + c[3], g[3] * c[4], g[4]] : [g[0] + c[1], g[1] + c[2], g[2] + c[3], g[3] * c[4]];   // (Dec 5: the spin's across rides along)
   }
   for (const k of keys) if (at[k]) out[k] = at[k];
   return out;

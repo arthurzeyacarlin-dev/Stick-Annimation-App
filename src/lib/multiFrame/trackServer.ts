@@ -359,11 +359,12 @@ export function grown(m: HalfMask, r: number): HalfMask {
 }
 /** Meta's answer for one candidate, checked: not sure where Meta's own score is low (unsureBelow) or it jumped to something else
  *  (jumpyFrames) - those pictures are grey; the edges steadied (voteFlicker). Facts (his drags) are kept as he gave them. */
-function checked(c: Cand, count: number, own: number, facts: { picture: number; mask: HalfMask }[] = []): { st: Map<number, HalfMask>; grey: Set<number> } {
+function checked(c: Cand, count: number, own: number, facts: { picture: number; mask: HalfMask }[] = [], story = false): { st: Map<number, HalfMask>; grey: Set<number> } {
   const st = new Map(c.masks), grey = new Set<number>(), fact = new Set(facts.map((f) => f.picture));
   const cut = unsureBelow(c.scores, st); for (const [i, v] of c.scores) if (i !== own && !fact.has(i) && v < cut && st.delete(i)) grey.add(i);
   const unsureSet = new Set(grey);
-  const bad = jumpyFrames(st, own, count); for (const i of bad) if (!fact.has(i)) { st.delete(i); grey.add(i); }
+  // (Dec 5, Fable: look-alikes) in a story the card already decided who is who; a sudden change of size there is his thing half hidden behind a twin, not a jump
+  const bad = story ? new Set<number>() : jumpyFrames(st, own, count); for (const i of bad) if (!fact.has(i)) { st.delete(i); grey.add(i); }
   if (process.env.MF_GREY_LIST) console.log("[multi-frame] per picture (count/score/why):", [...Array(count).keys()].map((i) => `${i}:${c.masks.get(i)?.count ?? "-"}/${c.scores.get(i) ?? "-"}${unsureSet.has(i) ? "U" : bad.has(i) ? "J" : ""}`).join(" "), "cut", cut.toFixed(2));
   if (bad.size) console.log("[multi-frame] AI tracker self-check: not sure on", bad.size, "pictures (it jumped to something else)");
   const v = voteFlicker(st, count); if (v) console.log("[multi-frame] AI tracker: steadied", v, "pictures");
@@ -393,7 +394,7 @@ async function aiTracked(run: SamRun, o: { count: number; seed: TrackSeed; own: 
     const ok = await run.done;
     const all = cands.map((c) => { const h = holds(c); return { c, h, ok: h >= 0.5 && enoughFound(c.masks, count, seed.own) }; });
     const best = all.find((x) => x.ok) ?? [...all].sort((x, y) => y.h - x.h || y.c.masks.size - x.c.masks.size)[0], held = best.h >= 0.5, small = best.c.name === "whole thing";
-    let { st, grey } = held ? checked(best.c, count, seed.own) : { st: new Map<number, HalfMask>(), grey: new Set<number>() };
+    let { st, grey } = held ? checked(best.c, count, seed.own, [], run.story) : { st: new Map<number, HalfMask>(), grey: new Set<number>() };
     if (!held) for (let i = 0; i < count; i += 1) if (i !== seed.own) grey.add(i);   // (it does not hold what he marked on his own picture: nothing else is trusted)
     // (Dec 5, Fable 3e: a whole figure filled red kept its arm TIP black on ~20 pictures - Meta's grid cuts thin ends) the drawing says where it ends
     if (held && best.c.name === "thing (all of it)") { const t = performance.now(), added = await firstThis(() => finishAll(o.read, count, seed.own, st, best.c.ask, grain, run.otherMasks)).catch((e) => { console.error("[multi-frame] finish:", e); return 0; });
@@ -777,7 +778,7 @@ async function aiAgain(sharp: SharpLike, file: (i: number) => string, count: num
   if (!(await run.done)) return false;
   // (a box he put on it: the card's own answer there IS the real thing under his box - kept as the fact; paint and rub as he gave them)
   const facts = more.map((f) => (f.kind === "box" && run.masks.get(f.picture)?.count ? { ...f, mask: run.masks.get(f.picture)! } : f));
-  let { st, grey } = checked({ name: "mark", ask, masks: run.masks, scores: run.scores }, count, seed.own, facts); st.set(seed.own, ask);
+  let { st, grey } = checked({ name: "mark", ask, masks: run.masks, scores: run.scores }, count, seed.own, facts, run.story); st.set(seed.own, ask);
   const read = halfReader(sharp, file, A.hw, A.hh);
   if (A.all) await firstThis(() => finishAll(read, count, seed.own, st, ask, A.grain ?? 0, run.otherMasks)).catch(() => 0);
   let things: Map<number, HalfMask> | undefined;

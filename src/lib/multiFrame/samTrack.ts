@@ -23,7 +23,7 @@ export async function samReady(): Promise<boolean> {
  *  follows his mark, the whole thing round it (when the model finds one 3x his mark or more) and his mark filled in (when `filled` is given).
  *  Kept per clip + picture + mark: a second asker for the same mark waits on the same run. The newest run of a clip wins on the service:
  *  an older one stops within a picture (it then ends with `stopped`, and is forgotten here so a later ask starts it again). */
-export type SamRun = {
+export type SamRun = { /** (Dec 5, Fable) the card told ONE STORY for his thing and its look-alikes (serve.py story_track): who is who is decided there */ story?: boolean;
   key: string; clip: string; of: number; own: number;
   masks: Map<number, HalfMask>; wholeMasks: Map<number, HalfMask>; filledMasks: Map<number, HalfMask>; /** (Dec 5) the things next door (a hat on the head), followed apart */ otherMasks: Map<number, HalfMask>;
   scores: Map<number, number>; wholeScores: Map<number, number>; filledScores: Map<number, number>;
@@ -66,7 +66,7 @@ export function samRun(file: (i: number) => string, count: number, own: number, 
       const dec = new TextDecoder(); let buf = "", fin = false;
       type Line = { grid?: number; of?: number; groups?: string[]; whole?: Packed; thing?: Packed; covers?: number; fallback?: number; k?: number; s?: number; done?: boolean; stopped?: boolean; why?: string; error?: string; frames_s?: number; track_s?: number; mask?: Packed | null; mask_score?: number; filled?: Packed | null; filled_score?: number } & Record<string, unknown>;
       const take = (j: Line) => {
-        if (j.grid !== undefined) { run.grid = j.grid; run.groups = j.groups ?? []; run.whole = j.whole ? unpack(j.whole) : null; run.thing = j.thing ? unpack(j.thing) : null; run.covers = j.covers ?? null; run.fallback = j.fallback ?? 0; run.frames = j.frames_s ?? 0; return; }
+        if (j.grid !== undefined) { run.story = j.story === true; run.grid = j.grid; run.groups = j.groups ?? []; run.whole = j.whole ? unpack(j.whole) : null; run.thing = j.thing ? unpack(j.thing) : null; run.covers = j.covers ?? null; run.fallback = j.fallback ?? 0; run.frames = j.frames_s ?? 0; return; }
         if (j.k !== undefined) { const k = j.k;
           for (const [g, M, S] of [["mask", run.masks, run.scores], ["whole", run.wholeMasks, run.wholeScores], ["filled", run.filledMasks, run.filledScores], ["other", run.otherMasks, new Map<number, number>()]] as const) {
             if (!(g in j)) continue; const p = j[g] as Packed | null; if (p) { const m = unpack(p); if (m.count >= 4) M.set(k, m); } S.set(k, j[`${g}_score`] as number); }

@@ -168,5 +168,5 @@ async function spinOf(sharp: SharpLike, file: (i: number) => string, count: numb
     const rgb = new Uint8Array(await sharp(file(i)).flatten({ background: "#ffffff" }).resize(W, H, { kernel: "linear", fit: "fill" }).removeAlpha().raw().toBuffer());
     const got = bandsOf({ w: W, h: H, ink: (q) => Math.abs(rgb[3 * q] - colour[0]) + Math.abs(rgb[3 * q + 1] - colour[1]) + Math.abs(rgb[3 * q + 2] - colour[2]) < TOL }, s);
     if (got) { span[i] = got.span; ink[i] = got.ink; up[i] = got.up; } } }));
-  const a = acrossOf(span, ink, [own], up).map((v, i) => (words.has(i) ? v : 1)); return a.some((v) => v < 1) ? a : null;
+  const a = acrossOf(span, ink, [own], up, words).map((v, i) => (words.has(i) ? v : 1)); return a.some((v) => v < 1) ? a : null;
 }

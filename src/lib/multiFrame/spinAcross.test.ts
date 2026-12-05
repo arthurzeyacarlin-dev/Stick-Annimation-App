@@ -41,3 +41,10 @@ test("the animation's own words: only where the FIGURE spins", () => {
   for (const s of yes) assert.ok(SPIN_WORDS.test(s), s); for (const s of no) assert.ok(!SPIN_WORDS.test(s), s);
   assert.deepEqual([...spinPictures([{ firstFrame: 0, frames: 3, sentence: "He walks in." }, { firstFrame: 3, frames: 2, sentence: "He spins around once on the spot." }])], [3, 4]);
 });
+test("ONE turn counts only where the animation's words say he spins (the green fighter's spin kick)", () => {
+  // face (wide) - side (narrow, shorter arms) - face (wide), arms at shoulder height
+  const span = [8, 8, 8, 6, 3, 2.5, 3, 6, 8, 8, 8], ink = span.map((v) => (v < 4 ? 70 : 100)), up = span.map(() => 0);
+  assert.ok(acrossOf(span, ink, [], up).every((v) => v === 1), "no words: one turn is not enough");
+  const said = new Set(span.map((_, i) => i)), a = acrossOf(span, ink, [], up, said);
+  assert.ok(a[5] <= 0.5 && a[0] === 1, JSON.stringify(a));
+});

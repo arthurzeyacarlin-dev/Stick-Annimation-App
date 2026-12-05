@@ -27,7 +27,7 @@ const SWING = 2.5, GAP = 12, DROP = 0.92, DEEP = 0.42, FLOOR = 0.4, UP = 3;
 const median = (v: number[]) => { const s = [...v].sort((a, b) => a - b); return s.length ? s[s.length >> 1] : 0; };
 
 /** across for every picture (1 = as drawn). keep = pictures that stay exactly as he drew them (his own picture, pictures he dragged). */
-export function acrossOf(span: readonly (number | null)[], ink: readonly (number | null)[], keep: readonly number[] = [], up?: readonly (number | null)[]): number[] {
+export function acrossOf(span: readonly (number | null)[], ink: readonly (number | null)[], keep: readonly number[] = [], up?: readonly (number | null)[], said?: ReadonlySet<number>): number[] {
   const n = span.length, out = new Array<number>(n).fill(1);
   // (the turning points: wide = +1, narrow = -1; a swing must be at least SWING head-radii)
   const ex: { i: number; v: number; k: 1 | -1 }[] = []; let dir = 0, cur = -1, hi = -1, lo = -1;
@@ -43,7 +43,9 @@ export function acrossOf(span: readonly (number | null)[], ink: readonly (number
   const runs: (typeof ex)[] = []; let run: typeof ex = [];
   for (const e of ex) { if (run.length && e.i - run[run.length - 1].i > GAP) { runs.push(run); run = []; } run.push(e); } if (run.length) runs.push(run);
   for (const r of runs) {
-    const inner = r.slice(1, -1), narrow = inner.filter((e) => e.k === -1); if (r.length < 5 || narrow.length < 2) continue;
+    // (the animation's own words say he spins here: ONE turn is enough - face, side, back, side, face shows one narrow inside at least)
+    const inner = r.slice(1, -1), narrow = inner.filter((e) => e.k === -1), told = said !== undefined && r.every((e) => said.has(e.i));
+    if (told ? r.length < 3 || narrow.length < 1 : r.length < 5 || narrow.length < 2) continue;
     // (gate 2: the ink drops at the narrow pictures - not just an arm going down)
     let s = 0, c = 0; for (let j = 1; j < r.length - 1; j += 1) { if (r[j].k !== -1) continue; const a = ink[r[j].i], b = ink[r[j - 1].i], d = ink[r[j + 1].i]; if (a == null || b == null || d == null || b + d <= 0) continue; s += a / ((b + d) / 2); c += 1; }
     if (!c || s / c > DROP) continue;

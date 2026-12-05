@@ -16,7 +16,10 @@ export function bodyBack(before: Pic, after: Pic, him: Him, picture: number): nu
   const isGone = (x: number, y: number) => x >= x0 && x <= x1 && y >= y0 && y <= y1 && gone[(Math.round(y) - y0) * w + Math.round(x) - x0] === 1;
   let n = 0;
   // the head: a place that went is made like the head at the same distance from its middle, where it is still there (the nearest way round)
-  { const rr = 1.12 * R, put: number[] = [];
+  // (Dec 5, found in Chrome: "Take the whole thing off" on his HEAD left a dotted circle - the head was drawn back from its own last rim. When most
+  // of the head's disc is what went, the head IS what was taken off: it is not drawn back.)
+  let headGone = 0; for (let y = Math.ceil(hy - R); y <= hy + R; y += 2) for (let x = Math.ceil(hx - R); x <= hx + R; x += 2) if (Math.hypot(x - hx, y - hy) <= R && isGone(x, y)) headGone += 4;
+  if (headGone < 0.5 * Math.PI * R * R) { const rr = 1.12 * R, put: number[] = [];
     for (let y = Math.ceil(hy - rr); y <= hy + rr; y += 1) for (let x = Math.ceil(hx - rr); x <= hx + rr; x += 1) { const r = Math.hypot(x - hx, y - hy); if (r > rr || !isGone(x, y)) continue; const a0 = Math.atan2(y - hy, x - hx);
       for (let k = 1; k <= 60; k += 1) { let got = false; for (const s of [1, -1]) { const a = a0 + (s * k * Math.PI) / 60, X = Math.round(hx + r * Math.cos(a)), Y = Math.round(hy + r * Math.sin(a)); if (X < 0 || Y < 0 || X >= W || Y >= H || isGone(X, Y)) continue; const j = 4 * (Y * W + X); put.push(4 * (y * W + x), onWhite(d, j, 0), onWhite(d, j, 1), onWhite(d, j, 2)); got = true; break; } if (got) break; } }
     // (the head is there round about: else this was no head of his)

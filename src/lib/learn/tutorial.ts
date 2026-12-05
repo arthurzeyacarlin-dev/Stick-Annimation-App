@@ -14,7 +14,7 @@ export type TutorialRecord = { state: TutorialState; step: StepId; startedAt: nu
 /** what the screen needs to know to draw the coach card: the words, the real button to ring (a CSS selector, tried in order), the buttons */
 /** where: the screen the step happens on. Somewhere else = the card shrinks to one line with a way back (Tutorial.tsx); it never nags */
 export type Coach = { id: StepId; n: number; of: number; title: string; text: string; lit: string[]; dim: boolean; where: "home" | "editor" | "export" | "any";
-  buttons: { label: string; do: "next" | "skip" | "idea" | "done" | "mf" | "ai"; main?: boolean }[] };
+  buttons: { label: string; do: "next" | "skip" | "idea" | "done" | "mf" | "ai" | "back"; main?: boolean }[] };
 
 export const STEPS = 7;
 export const ORDER: StepId[] = ["home", "ask", "plan", "making", "editor", "watch", "edit-pick", "mf-on", "mf-change", "mf-go", "ai-edit", "ai-edit-wait", "longer", "longer-wait", "export-open", "export-go", "end"];
@@ -58,10 +58,11 @@ export class Tutorial {
   reset(now: number) { this.failed = false; this.cant = 0; this.set({ state: "new", step: "home", startedAt: now }); }
   restart(now: number) { this.failed = false; this.cant = 0; this.set({ state: "active", step: "home", startedAt: now }); }
   /** a button on the coach card */
-  press(what: "next" | "skip" | "done" | "mf" | "ai") {
+  press(what: "next" | "skip" | "done" | "mf" | "ai" | "back") {
     if (!this.active) return;
     const s = this.record.step;
     if (what === "done" && s === "end") { this.close(); return; }
+    if (what === "back" && s === "ask") { this.go("home"); return; }   // (Dec 5, Arthur: the jump into "animate your own" felt like being stuck)
     if (what === "next") { if (s === "home") this.go("ask"); else if (s === "editor") this.go("watch"); else if (s === "ai-edit-wait") this.go("longer"); else if (s === "longer-wait") this.go("export-open"); return; }
     if (s === "edit-pick" && (what === "mf" || what === "ai")) { this.go(what === "mf" ? "mf-on" : "ai-edit"); return; }
     if (what === "skip") { if (NUMBER[s] === 4) this.go("longer"); else if (NUMBER[s] === 5) this.go("export-open"); }
@@ -101,10 +102,10 @@ export class Tutorial {
     const twoCant = this.cant >= 2;
     switch (s) {
       case "home":
-        return c("This is Home", "Start a new animation in the box at the top. Your saved animations are below it, and your credits are at the top right. Let's make one now.", ['[data-tour="animate-home"]'], [{ label: "Next", do: "next", main: true }]);
+        return c("This is Home", "Start a new animation in the box at the top. Your saved animations are below it, and your credits are at the top right. Next: you make your first real animation, just by saying what should happen.", ['[data-tour="animate-home"]'], [{ label: "Next", do: "next", main: true }]);
       case "ask":
-        if (v.place === "editor" && v.aiOpen) return c("Tell the AI what happens", "Type anything, like 'a stick figure does a backflip', then send it. Nothing is made yet: you see a plan and its price first.", ['form[aria-label="AI Animator message composer"]', ".ai-top-field"], [], true);
-        return c("Tell the AI what happens", "Type anything, like 'a stick figure does a backflip', then press Animate. Nothing is made yet: you see a plan and its price first.", ['[data-tour="animate-home"]'], [{ label: "Give me an idea", do: "idea" }], true);
+        if (v.place === "editor" && v.aiOpen) return c("Your first animation: what should happen?", "Type it, like 'a stick figure does a backflip', then send it. Nothing is made yet: first you see a plan and its price, and you can change it.", ['form[aria-label="AI Animator message composer"]', ".ai-top-field"], [{ label: "Back", do: "back" }]);
+        return c("Your first animation: what should happen?", "Type it in the box, like 'a stick figure does a backflip', and press Animate. Nothing is made yet: first you see a plan and its price, and you can change it. This animation is yours to keep.", ['[data-tour="animate-home"]'], [{ label: "Give me an idea", do: "idea" }, { label: "Back", do: "back" }]);
       case "plan":
         if (this.failed) return c("That didn't work, and no credits were used", "Press Try again, or say it a bit differently.", ['form[aria-label="AI Animator message composer"]']);
         if (!v.aiOpen && !v.planCard) return c("Your plan is in the AI box", "Press the AI box at the top to open it and see your plan.", [".ai-top-field", '[data-pe-tab="ai"]']);

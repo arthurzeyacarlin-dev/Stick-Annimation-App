@@ -51,7 +51,7 @@ function saveTutorial(next: TutorialRecord) {
   });
 }
 /** the tutorial's buttons (Tutorial.tsx) */
-export function tutorialDo(what: "start" | "leave" | "close" | "next" | "skip" | "done" | "mf" | "ai") {
+export function tutorialDo(what: "start" | "leave" | "close" | "next" | "skip" | "done" | "mf" | "ai" | "back") {
   if (!tutorial) return;
   if (what === "start") tutorial.start(); else if (what === "leave") tutorial.leave(); else if (what === "close") tutorial.close();
   else tutorial.press(what);

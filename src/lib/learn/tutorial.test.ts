@@ -15,7 +15,7 @@ test("a NEW account gets the welcome by itself; an older account never does", ()
 test("(Arthur, 20:39) the flow: the main interface -> make it -> the editor -> edit it (Multi-Frame) -> make it longer -> export when it is done", () => {
   const { t, saved } = fresh(); t.start();
   assert.equal(t.coach(V)!.title, "This is Home"); assert.equal(t.number, 1);
-  t.press("next"); assert.equal(t.coach(V)!.title, "Tell the AI what happens"); assert.deepEqual(t.coach(V)!.lit, ['[data-tour="animate-home"]']);
+  t.press("next"); assert.equal(t.coach(V)!.title, "Your first animation: what should happen?"); assert.deepEqual(t.coach(V)!.lit, ['[data-tour="animate-home"]']);
   t.note({ kind: "press" }); t.note({ kind: "place", place: "dashboard" }); assert.equal(t.record.step, "ask", "clicking elsewhere never moves it on");
   t.note({ kind: "animate", from: "home" }); assert.equal(t.record.step, "plan");
   assert.equal(t.coach({ ...V, place: "editor", aiOpen: true })!.title, "Waiting for your plan…");

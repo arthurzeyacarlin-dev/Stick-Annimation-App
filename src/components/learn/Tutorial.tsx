@@ -36,6 +36,7 @@ export function Tutorial() {
   const [phone, setPhone] = useState(false);
   const [hasAnim, setHasAnim] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [closedNote, setClosedNote] = useState(false);   // (Dec 5, Arthur: always tell where it can be opened again)
   useEffect(() => subscribeTeach(() => setTick((n) => n + 1)), []);
   // (the ring follows the real button if the page moves; only updated on a real change)
   useEffect(() => {
@@ -70,13 +71,24 @@ export function Tutorial() {
       </div>
     </div>);
 
-  // Home's Continue button (a left tutorial waits here, never pops up again)
+  // The Continue button (a left tutorial waits, never pops up again). (Dec 5, Arthur: "when I went to the AI Dashboard... Continue tutorial
+  // went away") it stays on EVERY page but the editor, and always says where it can be opened again.
+  if (closedNote && !t.canContinue) return box(
+    <div className="hcard tut-continue" data-phone={phone ? "" : undefined} role="status">
+      <span className="tut-note">Tutorial closed. You can open it again any time in <b>Settings</b>.</span>
+      <button type="button" className="hcard-x" aria-label="OK" title="OK" onClick={() => setClosedNote(false)}>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+      </button>
+    </div>);
   if (t.canContinue) {
-    if (place !== "home") return null;
+    if (place === "editor") return null;
     return box(
       <div className="hcard tut-continue" data-phone={phone ? "" : undefined} role="status">
-        <button type="button" className="hcard-main" onClick={() => tutorialContinue(hasAnim)}>Continue tutorial · step {t.number} of 7</button>
-        <button type="button" className="hcard-x" aria-label="Close the tutorial for good" title="Close" onClick={() => tutorialDo("close")}>
+        <div className="tut-continue-main">
+          <button type="button" className="hcard-main" onClick={() => { if (place !== "home") router.push("/"); tutorialContinue(hasAnim); }}>Continue tutorial · step {t.number} of 7</button>
+          <span className="tut-note">You can also open it again any time in Settings.</span>
+        </div>
+        <button type="button" className="hcard-x" aria-label="Close the tutorial" title="Close" onClick={() => { tutorialDo("close"); setClosedNote(true); window.setTimeout(() => setClosedNote(false), 8000); }}>
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
         </button>
       </div>);
@@ -150,12 +162,15 @@ const tutorialStyles = `
 .tut-gap { margin-top: 6px !important; }
 .tut-stack { align-items: center; }
 .hcard[data-phone] .tut-stack { flex-direction: column; align-items: stretch; }
-.tut-quiet { padding: 0 6px; height: 32px; border: 0; background: none; color: var(--da-muted, #8a8a94); font-weight: 600; }
-.tut-quiet:hover { color: #fff; text-decoration: underline; }
+.tut-quiet { padding: 0 12px; height: 32px; border-radius: var(--da-radius-control, 10px); border: 1px solid var(--da-border, #2c2c32); background: transparent; color: var(--da-text-2, #d2d2d7); font-weight: 600; white-space: nowrap; }
+.tut-quiet:hover { background: var(--da-hover, #3a3a41); border-color: var(--da-hover, #3a3a41); color: #fff; }   /* (Dec 5, Arthur: buttons and hover consistent - the same look as every other plain button) */
+.tut-note { display: block; color: var(--da-muted, #8a8a94); font-size: 12px; font-weight: 500; }
+.tut-note b { color: var(--da-text-2, #d2d2d7); }
+.tut-continue-main { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .hcard.tut-coach { bottom: 20px; padding-right: 16px; }
 .hcard.tut-coach[data-top] { bottom: auto; top: 76px; }
 .hcard.tut-coach[data-phone] { bottom: 76px; }
-.tut-leave { display: block; margin-top: 8px; padding: 0; height: auto; font-size: 12px !important; }
+.tut-leave { display: inline-flex; align-items: center; margin-top: 10px; height: 28px; font-size: 12px !important; }
 .tut-progress { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; color: var(--da-muted, #8a8a94); font-size: 12px; font-weight: 600; }
 .tut-bars { display: flex; gap: 3px; }
 .tut-bars i { display: block; width: 14px; height: 3px; border-radius: 2px; background: var(--da-border, #2c2c32); }

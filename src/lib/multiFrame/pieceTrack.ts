@@ -891,7 +891,17 @@ export function applyTracked(pic: { width: number; height: number; data: Uint8Cl
     // out".) Dark pixels were taken as the thing's outline, so a thing that IS black had nothing left to paint. A thing that is
     // (almost) all dark gets his colour the way a black line does.
     if (dark >= 12 && n < 0.2 * (n + dark)) return paintInk(pic as never, hm, edit.to, flip, 0, null);
+    // (Dec 5, the PM's 400% check: a 1-pixel edge of the OLD colour stayed along every recoloured line - its soft, half see-through edge was
+    // not in the mask.) The thing's old colour, read before painting: its soft edge round the painted part gets the new colour too.
+    const oc = (() => { const rs: number[] = [], gs: number[] = [], bs: number[] = []; for (let y = 0; y < f.h; y += 1) for (let x = 0; x < f.w; x += 1) { if (!m[y * f.w + x]) continue; const i = ((f.y0 + y) * W + f.x0 + x) * 4; if (d[i + 3] < 128) continue; rs.push(d[i]); gs.push(d[i + 1]); bs.push(d[i + 2]); }
+      const md = (a: number[]) => a.sort((u, v) => u - v)[a.length >> 1]; return rs.length >= 12 ? [md(rs), md(gs), md(bs)] : null; })();
     let painted = n ? paintArea(pic, { x0: f.x0, y0: f.y0, w: f.w, h: f.h, mask: m }, edit.to, edit.mid) : 0;
+    if (oc && n) { const E = 3, Hh = pic.data.length / 4 / W;
+      for (let y = -E; y < f.h + E; y += 1) for (let x = -E; x < f.w + E; x += 1) {
+        const X = f.x0 + x, Y = f.y0 + y; if (X < 0 || Y < 0 || X >= W || Y >= Hh) continue; if (y >= 0 && x >= 0 && y < f.h && x < f.w && m[y * f.w + x]) continue;
+        const i = (Y * W + X) * 4; if (d[i + 3] === 0 || Math.max(Math.abs(d[i] - oc[0]), Math.abs(d[i + 1] - oc[1]), Math.abs(d[i + 2] - oc[2])) > 60) continue;
+        let near = false; for (let dy = -E; dy <= E && !near; dy += 1) for (let dx = -E; dx <= E; dx += 1) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < f.w && yy < f.h && m[yy * f.w + xx]) { near = true; break; } }
+        if (!near) continue; d[i] = edit.to[0]; d[i + 1] = edit.to[1]; d[i + 2] = edit.to[2]; painted += 1; } }
     // (Nov 30 18:36, the white horse: a white thing is often SEE-THROUGH page inside its outline - nothing drawn there to recolour.
     // Its see-through inside - well inside the thing, never at its edge - gets his colour too, so the whole part turns his colour.)
     const R = 2;

@@ -968,6 +968,13 @@ export class V1AnimatorController {
     const q = typeof got === "object" && got ? got.places[0] : undefined;
     return q && q.length >= 4 && q[1] > 0 ? { found: q[0], of: q[1], sPerPicture: q[2] / 1000, done: q[3] === 1 } : null;
   }
+  /** (Dec 5, the PM's test: "Working on 79 frames… about 6 seconds" stood still for 35 s) how far putting the change on the pictures really
+   *  is: pictures written, of how many, seconds per picture as measured. Same server answer as findProgress, second row. */
+  async putProgress(version: number): Promise<{ done: number; of: number; sPerPicture: number } | null> {
+    const got = await this.findPlaces(version, [{ progress: true }], { from: 0, to: 0 }).catch(() => null);
+    const q = typeof got === "object" && got ? got.places[1] : undefined;
+    return q && q.length >= 3 && q[1] > 0 ? { done: q[0], of: q[1], sPerPicture: q[2] / 1000 } : null;
+  }
   /** (Nov 28) after a followed fix: on how many of the chosen pictures the thing could not be seen (those stay as they were) */
   lastFixLost = 0;
   /** ... and on how many a covered-up thing was not found (his own patch was put there instead) */

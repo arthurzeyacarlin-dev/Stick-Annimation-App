@@ -327,6 +327,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   const [bar, setBar] = useState<Bar | null>(null);
   const [range, setRange] = useState<[number, number] | null>(null);   // "Same fix on more frames": from / to (timeline frames)
   const [busy, setBusy] = useState<string | null>(null);
+  const [putting, setPutting] = useState<number | null>(null);   // (Dec 5) the version the change is being put on: its real progress is shown
   const [done, setDone] = useState<{ text: string; undo: boolean; own?: boolean } | null>(null);
   const [coach, setCoach] = useState(false);
   const [area, setArea] = useState<Box | null>(null);
@@ -1012,7 +1013,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
     // change that is not understood yet waits for him to show it on another frame.)
     if (!l.smart && unseen.length && unseen.length >= span[1] - span[0] + (l.frame >= span[0] && l.frame <= span[1] ? 0 : 1)) { say("I can't see it on the other frames yet. Go to a frame and drag the blue box onto it, or tick \"It doesn't move\"."); return; }
     setRange(null); setMoves({}); setBar(null);
-    { const n = span[1] - span[0] + 1 - unseen.length; setBusy(`Working on ${n} ${n === 1 ? "frame" : "frames"}… about ${Math.max(2, Math.round(n * (heavyClip.now ? 0.35 : 0.08)))} seconds`); }
+    { const n = span[1] - span[0] + 1 - unseen.length; setBusy(`Working on ${n} ${n === 1 ? "frame" : "frames"}…`); setPutting(controller()?.current.snapshot?.current ?? null); }
     // (Dec 3, the crystal in the mine) A PIECE STILL HELD BY THE LASSO is put down first, the app's own way: one frame over and back. Held while the new pictures came,
     // his frame's picture landed on frame 1.
     if (liftRef.current && bridge().info()?.frameIndex === l.frame) { bridge().goToFrame(l.frame > 0 ? l.frame - 1 : 1); await new Promise((r) => setTimeout(r, 80)); }
@@ -1074,7 +1075,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       else if (unseen.length) say(`Done: the change is on ${span[1] - span[0] + 1 - unseen.length} frames · free. On ${unseen.length} I couldn't see the thing and you didn't show me (frame ${unseen[0] + 1}${unseen.length > 1 ? ` to ${unseen[unseen.length - 1] + 1}` : ""}${unseen.length > 1 && unseen.length < unseen[unseen.length - 1] - unseen[0] + 1 ? ", except the ones you placed" : ""}): ${unseen.length === 1 ? "that one stays" : "those stay"} as ${unseen.length === 1 ? "it was" : "they were"}. Press play to check it.`, true);
       else say(`Done: the same change is on frames ${span[0] + 1}–${span[1] + 1} · free. ${lost ? `On ${lost} of them I couldn't see it, so ${lost === 1 ? "that one stays" : "those stay"} as ${lost === 1 ? "it was" : "they were"}. ` : ""}${missed ? `On ${missed} ${missed === 1 ? "frame" : "frames"} I couldn't find the thing, so your own patch is there. ` : ""}Press play to check it.`, true);
     } catch { say("That didn't work, so nothing changed. Please try again."); }
-    finally { setBusy(null); }
+    finally { setBusy(null); setPutting(null); }
   }, [bridge, controller, keep, say]);
 
   // (Arthur, Nov 28 18:40: his way, made stronger for hundreds of frames) "Find it for me": the app looks where the thing is on
@@ -1137,6 +1138,16 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
     void ask(); const t = window.setInterval(() => { void ask(); }, 1000);
     return () => { stop = true; window.clearInterval(t); };
   }, [finding, controller]);
+  // (Dec 5) putting the change on every picture: the real count, asked once a second ("Working… 41 of 118 · about 12 s left")
+  useEffect(() => {
+    if (putting === null) return;
+    const c = controller(); let stop = false;
+    const ask = async () => { if (stop || !c) return; const p = await c.putProgress(putting); if (stop || !p || p.done >= p.of) return;
+      const left = Math.max(1, Math.round((p.of - p.done) * p.sPerPicture));
+      setBusy(`Working… ${p.done} of ${p.of} pictures${p.done > 2 ? ` · about ${left} s left` : ""}`); };
+    void ask(); const t = window.setInterval(() => { void ask(); }, 1000);
+    return () => { stop = true; window.clearInterval(t); };
+  }, [putting, controller]);
   againRef.current = () => { void findAll(); };
   // LIVE, 2: he dragged the box right on frame k: the frames around it are looked at again FROM there (up to half-way to the next
   // frame he placed, on either side; everything, when there is none)

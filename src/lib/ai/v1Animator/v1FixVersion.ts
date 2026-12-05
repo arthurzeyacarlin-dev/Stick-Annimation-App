@@ -9,7 +9,7 @@
 import { followInkPart } from "../../multiFrame/inkPart.ts";
 import { applyPool } from "../../multiFrame/applyPool.ts";
 import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { followBox } from "../../multiFrame/followLook.ts";
 import { linePool } from "../../multiFrame/linePool.ts";
 import { applyTracked, isInk, slideStill, type Half, type HalfMask, type Still } from "../../multiFrame/pieceTrack.ts";
@@ -842,7 +842,12 @@ async function ridePlaces(dir: string, at: { picture: number; x: number; y: numb
 }
 /** (Dec 4, 20:30 review) the page's counter: how far the AI tracker is on this version's pictures - [found, of, ms per picture, done] (one row
  *  of places, so it goes the same way as every other dry answer). Nothing is read from disk, nothing changes. */
-export function findProgress(dir: string): number[][] { const p = samProgress(join(dir, "layers")); return p ? [[p.found, p.of, Math.round(p.sPerPicture * 1000), p.done ? 1 : 0]] : []; }
+export function findProgress(dir: string): number[][] { const p = samProgress(join(dir, "layers")), u = putting.get(resolve(dir));
+  // (Dec 5) row 2: putting the change on the pictures - done, of, ms a picture as measured (the page's "Working… 41 of 118")
+  const rows = [p ? [p.found, p.of, Math.round(p.sPerPicture * 1000), p.done ? 1 : 0] : [0, 0, 0, 1]];
+  if (u) rows.push([u.done, u.of, u.done ? Math.round((Date.now() - u.started) / u.done) : 300]);
+  return u || p ? rows : []; }
+const putting = new Map<string, { done: number; of: number; started: number }>();
 export async function readPicturesAhead(dir: string): Promise<void> {
   const sharp = (await import("sharp")).default, names = pngNames(join(dir, "layers")); if (names.length < 2 || names.length > 800) return;
   const file = (i: number) => join(dir, "layers", names[i]);
@@ -886,6 +891,15 @@ export async function followFixOps(prevDir: string, op: V1FixOp, first: number, 
         return { x: m.x0 * 2, y: m.y0 * 2, w, h, bits: Buffer.from(bytes).toString("base64") }; };
       if (ownM) previews[op.picture] = preview(ownM);
       const mid = (m: { x0: number; y0: number; w: number; h: number }) => [(m.x0 + m.w / 2) * 2, (m.y0 + m.h / 2) * 2];
+      // (Dec 5, the PM's test: a head that only bowed got a box 2.72x too big) the size compared is the thing's LENGTH ALONG ITS OWN LONG AXIS
+      // (2nd-98th percentile of its pixels): it does not change when the thing turns, ignores specks, still grows when a thing breaks in two.
+      // And like is compared with like: when his mark rides on the thing, other frames hold the ridden mark, so the frame next to his is the base.
+      const spanOf = (m: HalfMask) => { let n = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+        for (let y = 0; y < m.h; y += 1) for (let x = 0; x < m.w; x += 1) if (m.m[y * m.w + x]) { n += 1; sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; }
+        if (n < 4) return Math.max(m.w, m.h); const mx = sx / n, my = sy / n, a2 = sxx / n - mx * mx, c2 = syy / n - my * my, b2 = sxy / n - mx * my, th = 0.5 * Math.atan2(2 * b2, a2 - c2), ux = Math.cos(th), uy = Math.sin(th);
+        const pr: number[] = []; for (let y = 0; y < m.h; y += 1) for (let x = 0; x < m.w; x += 1) if (m.m[y * m.w + x]) pr.push((x - mx) * ux + (y - my) * uy);
+        pr.sort((p, q) => p - q); return Math.max(1, pr[Math.floor(0.98 * (pr.length - 1))] - pr[Math.floor(0.02 * (pr.length - 1))]); };
+      const rides = Boolean(tr.ai?.small), baseM = rides ? (decidedMask(file(0), tk, Math.min(b, tk.own + 1), tr).m ?? decidedMask(file(0), tk, Math.max(a, tk.own - 1), tr).m ?? ownM) : ownM, baseSpan = baseM ? spanOf(baseM) : 1;
       for (let i = a; i <= b; i += 1) {
         // (Dec 1) THE ONE ANSWER: what both sides of every frame he showed agree on (trackServer.decidedMask) - the boxes, the preview
         // and the change all read it
@@ -893,7 +907,7 @@ export async function followFixOps(prevDir: string, op: V1FixOp, first: number, 
         const [cx, cy] = mid(m), [ox2, oy2] = mid(ownM);
         // (Nov 30, Arthur: the frisbee broke in half - "it needed to get bigger, the square, because there were two separate objects
         // now") the box is as big as the thing really is on that frame: both halves inside it
-        const grow = Math.max(m.w / Math.max(1, ownM.w), m.h / Math.max(1, ownM.h)), scale = Math.round(Math.max(0.25, Math.min(6, grow)) * 100) / 100;
+        const grow = spanOf(m) / baseSpan, scale = Math.round(Math.max(0.25, Math.min(6, grow)) * 100) / 100;
         ops.push({ ...op, picture: i, move: { dx: Math.round(cx - ox2), dy: Math.round(cy - oy2), ...(Math.abs(scale - 1) > 0.12 ? { scale } : {}) } });
         previews[i] = preview(m);
       }
@@ -1170,10 +1184,10 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
         written.set(ino, target);
       }
     };
-    const queue = [...ops]; let failed: unknown = null;
-    await Promise.all(Array.from({ length: Math.min(8, queue.length) }, async () => {
-      for (let op = queue.shift(); op && !failed; op = queue.shift()) { try { await one(op); } catch (error) { failed = error; } }
-    }));
+    const queue = [...ops]; let failed: unknown = null; const pk = resolve(prevDir), prog = { done: 0, of: ops.length, started: Date.now() }; putting.set(pk, prog);
+    try { await Promise.all(Array.from({ length: Math.min(8, queue.length) }, async () => {
+      for (let op = queue.shift(); op && !failed; op = queue.shift()) { try { await one(op); prog.done += 1; } catch (error) { failed = error; } }
+    })); } finally { if (putting.get(pk) === prog) putting.delete(pk); }
     if (failed) throw failed;
     // ---- THE SECOND LOOK (Nov 28 night: on 12 of the boxer's 116 frames a glove stayed black). A black / grey thing that lies
     // AGAINST something big of its own brightness (a glove tucked under the head) cannot be cut out of that picture alone. But the

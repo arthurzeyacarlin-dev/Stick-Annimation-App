@@ -382,7 +382,6 @@ function checked(c: Cand, count: number, own: number, facts: { picture: number; 
 async function shaped(st: Map<number, HalfMask>, own: number, count: number, read: (i: number) => Promise<Half>, partOf: { part: HalfMask; whole: HalfMask } | null, joined: boolean): Promise<Map<number, HalfMask> | undefined> {
   let wholes: Map<number, HalfMask> | undefined;
   if (partOf) { const r = Math.floor(0.6 * halfThick(partOf.part)); wholes = new Map([...st].map(([i, m]) => [i, trimThin(m, r)])); wholes.set(own, partOf.whole);
-    if (process.env.MF_DUMP_WHOLES) { const pk = (m: HalfMask) => ({ x0: m.x0, y0: m.y0, w: m.w, h: m.h, count: m.count, m: Buffer.from(m.m).toString("base64") }); writeFileSync(process.env.MF_DUMP_WHOLES, JSON.stringify({ own, masks: Object.fromEntries([...wholes].map(([k, m]) => [k, pk(m)])), part: pk(partOf.part), partof: pk(partOf.whole), trimmed: true })); }   // (for the measuring scripts)
     const parts = partInThing(partOf.whole, partOf.part, wholes, own, count); st.clear(); for (const [i, p] of parts) if (p.count >= 4) st.set(i, p); }
   // (only a thing with ink of its own colour joined to it on his picture - the card says so - can have such a line through it; any other thing is left
   // exactly as Meta gave it. Not when a whole thing is taken OFF: there what is behind it is put back by the taking-off itself - measured on the

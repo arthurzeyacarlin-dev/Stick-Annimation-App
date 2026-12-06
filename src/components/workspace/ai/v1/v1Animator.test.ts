@@ -10,7 +10,7 @@ import { dirname, resolve as resolvePath } from "node:path";
 import ts from "typescript";
 import type { V1AnimationSnapshot, V1Version } from "../../../../lib/ai/v1Animator/v1AnimatorContract.ts";
 import { V1AnimatorController, V1_PANEL_WORDS, emptyV1PanelState, framesDelta, framesSummary, friendlyLabel, gentleBarPct, progressWords, readV1Pictures, readV1Progress, readV1Effort, readV1Snapshot, saveV1Effort, timeLeftWords, undoRedoState, v1EffortKey, type V1PanelState, type V1VersionPictures, V1_LAYER_REMOVED } from "./v1AnimatorController.ts";
-import { createV1CanvasPlacer, v1PlacementFps, v1RetimeIndices } from "./v1CanvasPlacer.ts";
+import { createV1CanvasPlacer, v1LaidFps, v1PlacementFps, v1RetimeIndices } from "./v1CanvasPlacer.ts";
 
 // ---- A tiny loader so the .tsx view can be rendered here: "@/..." paths, extensionless imports, .tsx and .css files.
 const ROOT = resolvePath(dirname(fileURLToPath(import.meta.url)), "../../../../..");
@@ -1039,4 +1039,36 @@ test("(dad + Arthur, Nov 26) the plan card as people see it: the optional pictur
     const box = (title: string, html: string) => `<section style="width:300px;margin:0 12px 24px 0;display:inline-block;vertical-align:top"><h3 style="font:600 13px system-ui;color:#9aa;margin:0 0 8px">${title}</h3><div class="ai-animator-v1">${html}</div></section>`;
     writeFileSync(`${dir}/plan-card.html`, `<!doctype html><html data-theme="dark" data-accent="blue"><head><meta charset="utf-8">${css}<style>${v1ThreadStyles}</style></head><body style="background:#111113;padding:20px">${box("Step 1: the text plan", offered)}${box("Step 2: the first picture, then Animate", drawn)}${box("An edit: two ways", edit)}${box("A look the AI can't change", lookFix)}</body></html>`);
   }
+});
+
+test("(Dec 6, Arthur's FPS bug) canvas placer: a later put of the SAME animation keeps its frames - 145 at 24 fps stay 145 when the project's fps is changed to 10", async () => {
+  let projectFps = 24, layers = 0, active = "";
+  const counts: number[] = [], set: number[] = [];
+  const bridge = {
+    place: (scene: unknown, placement: { mode: string }) => { counts.push((scene as { prebuiltFrames: { frames: unknown[] } }).prebuiltFrames.frames.length); if (placement.mode === "new-layer") active = `layer-${++layers}`; return true; },
+    info: () => ({ frameIndex: 0, layerId: active, layerName: "AI", fps: projectFps, spans: [] }), goToFrame: () => {}, pageMap: () => null, frameInk: () => null,
+    setFps: (fps: number) => { set.push(fps); projectFps = fps; },
+  };
+  const decode = async (urls: readonly (string | null)[]) => urls.map((url) => (url ? ({ url } as unknown as CanvasImageSource) : null));
+  const clip = (n: number) => ({ fps: 24, stage: [1920, 1080] as [number, number], pictures: Array.from({ length: n }, (_, i) => `data:${i}`) });
+  const placer = createV1CanvasPlacer(bridge as never, decode, async () => {});
+  assert.deepEqual(await placer({ animationId: "box", version: 1 }, clip(145)), { layerId: "layer-1", count: 145 });
+  projectFps = 10;   // (he types 10 in the FPS box)
+  for (const version of [2, 1, 2]) assert.deepEqual(await placer({ animationId: "box", version }, clip(145)), { layerId: "layer-1", count: 145 }, "an edit, Undo, Redo: still 145");
+  assert.deepEqual(await placer({ animationId: "box", version: 2, speed: 1 }, clip(145)), { layerId: "layer-1", count: 145 }, "a timing put: still 145");
+  assert.equal(placer.shown()!.pictures.length, 145); assert.equal(placer.laidFps(), 24);
+  assert.deepEqual([projectFps, set], [10, []], "the project's fps is his: never set by a later put");
+  // after a reload the placer only knows the layer and its count from the server
+  const again = createV1CanvasPlacer(bridge as never, decode, async () => {});
+  assert.deepEqual(await again({ animationId: "box", version: 2, layer: { layerId: "layer-1", count: 145 } }, clip(145)), { layerId: "layer-1", count: 145 }, "after a reload: still 145");
+  assert.deepEqual([projectFps, set], [10, []]);
+  // the AI's own fps request still re-times (and sets the fps), as before
+  assert.deepEqual(await again({ animationId: "box", version: 3, fps: 12 }, clip(145)), { layerId: "layer-1", count: 73 });
+  assert.deepEqual([projectFps, set], [12, [12]]);
+  // (Nov 11, Arthur) a NEW animation in a 12 fps project still gets every 2nd picture
+  const fresh = createV1CanvasPlacer(bridge as never, decode, async () => {});
+  assert.deepEqual(await fresh({ animationId: "new", version: 1 }, clip(145)), { layerId: "layer-2", count: 73 });
+  assert.deepEqual(await fresh({ animationId: "new", version: 2 }, clip(145)), { layerId: "layer-2", count: 73 }, "and keeps them on a later put");
+  assert.equal(v1LaidFps(145, 145, 24, 10), 24); assert.equal(v1LaidFps(60, 145, 24, 10), 10); assert.equal(v1LaidFps(73, 145, 24, 24), 12);
+  assert.equal(v1LaidFps(145, 145, 24, 24), 24); assert.equal(v1LaidFps(999, 145, 24, 10), null, "no fps gives that count: as before");
 });

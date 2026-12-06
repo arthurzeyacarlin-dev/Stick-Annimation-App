@@ -169,9 +169,9 @@ export async function POST(request: Request) {
     const out = await v1Animator().fix(who.ownerId, projectId!, animationId, Number(body.version), fixes, body.quiet === true, follow);
     if (!out.ok) return NextResponse.json({ error: out.error }, { status: out.status });
     // (Nov 28) only where the thing is on each picture was asked for: nothing changed, no pictures come back
-    if (follow?.dry) return NextResponse.json({ animation: out.animation, places: out.places ?? [], lost: out.lost ?? 0, ...((out as { previews?: unknown }).previews ? { previews: (out as { previews?: unknown }).previews } : {}) });
+    if (follow?.dry) return NextResponse.json({ animation: out.animation, places: out.places ?? [], lost: out.lost ?? 0, ...(out.unsure ? { unsure: out.unsure, unsureAt: out.unsureAt ?? [] } : {}), ...((out as { previews?: unknown }).previews ? { previews: (out as { previews?: unknown }).previews } : {}), ...((out as { pick?: unknown }).pick ? { pick: (out as { pick?: unknown }).pick } : {}) });   // (Dec 6, the one path: Meta's levels for Smaller / Bigger)
     // (Nov 28) quiet = his own strokes are already on the canvas: only the new version comes back, no pictures (fast, nothing re-placed)
-    return NextResponse.json({ animation: out.animation, ...(out.lost ? { lost: out.lost } : {}), ...(out.missed ? { missed: out.missed } : {}), ...(body.quiet === true ? {} : withResult(who.ownerId, projectId!, animationId, true)) });
+    return NextResponse.json({ animation: out.animation, ...(out.lost ? { lost: out.lost } : {}), ...(out.unsure ? { unsure: out.unsure } : {}), ...(out.missed ? { missed: out.missed } : {}), ...(body.quiet === true ? {} : withResult(who.ownerId, projectId!, animationId, true)) });
   }
   if (body.action === "layer") {
     const layerId = text(body.layerId, 256), count = Number(body.count);

@@ -6,6 +6,9 @@ import { AI_ACTION_CREDITS, FREE_PLAN_CHANGES, gatePictureEstimate } from "../..
 import { changedStepRange, handFixPlace, type V1HandFix } from "./v1HandFix.ts";
 import { findProgress, followFixOps, headPlaces, makeFixVersion, projectCopy, readV1FixOps, readPicturesAhead } from "./v1FixVersion.ts";
 import { priceOf, storyLeftAfter, type V1Price } from "./v1Price.ts";
+import { mfCheck, mfClaim, mfRefusedSince } from "../../multiFrame/mfMeter.ts";
+import { MF_SCOPES } from "../../multiFrame/mfPool.ts";
+import { samHas } from "../../multiFrame/samTrack.ts";
 import type { EngineBlockResult } from "../engineBlocks/engineBlocksContract.ts";
 import type {
   V1ActionCheck, V1AnimationSnapshot, V1BlockReport, V1EditOp, V1Fit, V1KeptPrevious, V1JobStatus, V1Look, V1LunaTurn, V1Plan, V1Report, V1SavedLine, V1Stage, V1StageCode, V1Style, V1Timing, V1Version, V1CanvasPicture, V1Block, V1KimodoStep, V1Progress,
@@ -1902,7 +1905,7 @@ export function createV1Animator(deps: V1CoreDeps) {
   // are one version - the animation's record and every answer stay small, and the AI's Undo takes the whole hand fix back at once.
   // (Nov 28, Multi-Frame on H3's coloured drawings) follow = his ONE fix goes on the pictures from..to, each time where the thing IS on
   // that picture: looked for picture by picture (v1FixVersion.followFixOps - pixels only, no AI). lost = pictures it could not be seen on.
-  async function fix(ownerId: string, projectId: string, animationId: string, onVersion: number, fixes: unknown, same = false, follow?: { from: number; to: number; ownFrom?: number; ownClean?: boolean; dry?: boolean; start?: { picture: number; dx: number; dy: number; box?: [number, number, number, number] } }): Promise<V1ActionOutcome & { lost?: number; missed?: number; places?: number[][] }> {
+  async function fix(ownerId: string, projectId: string, animationId: string, onVersion: number, fixes: unknown, same = false, follow?: { from: number; to: number; ownFrom?: number; ownClean?: boolean; dry?: boolean; start?: { picture: number; dx: number; dy: number; box?: [number, number, number, number] } }): Promise<V1ActionOutcome & { lost?: number; unsure?: number; unsureAt?: number[]; missed?: number; places?: number[][] }> {
     const anim = own(ownerId, projectId, animationId);
     if (!anim) return { ok: false, status: 404, error: plain("animation_missing") };
     const changed = { ok: false as const, status: 409, error: "The animation changed while you were changing it by hand. Please do it again." };
@@ -1916,6 +1919,16 @@ export function createV1Animator(deps: V1CoreDeps) {
     if (follow?.dry && Array.isArray(fixes) && fixes.length === 1 && (fixes[0] as { alive?: unknown } | null)?.alive === true) { void import("../../multiFrame/samTrack.ts").then((m) => m.samAlive()).catch(() => undefined); return { ok: true, animation: snapshot(anim), places: [] }; }
     // (Dec 4, 20:30 review) Multi-Frame is finding: how far the AI tracker really is ("Finding it… 64 of 242"). Only read from memory, nothing changes.
     if (follow?.dry && Array.isArray(fixes) && fixes.length === 1 && (fixes[0] as { progress?: unknown } | null)?.progress === true) return { ok: true, animation: snapshot(anim), places: findProgress(versionDir(anim, base.n)) };
+    // (Dec 6, Arthur: "I can't be losing money" / "a limit on how many changes") THE CHANGES METER (mfMeter.ts). Multi-Frame is free, and every
+    // account has a number of changes. This animation's pictures are this account's: every run of the rented card on them counts for it.
+    // mfGate = asked BEFORE anything can reach the card (no changes left = the plain words, nothing changed; a change already found may still be
+    // finished: its answer is in memory, the card is not asked again). mfRefused = the card itself said no meanwhile (samTrack asks the meter too).
+    mfClaim(anim.dir, ownerId);
+    const mfSince = Date.now(), mfNo = (error: string) => ({ ok: false as const, status: 429, error });
+    const mfGate = async () => { const s = await mfCheck(ownerId); return s.ok || (s.code !== "blocked" && samHas(anim.dir)) ? null : mfNo(s.message ?? ""); };
+    const mfRefused = async () => { const words = await mfRefusedSince(ownerId, mfSince); return words ? mfNo(words) : null; };
+    // (the small line near the Multi-Frame button: "27 changes left today". Only read, nothing changes.)
+    if (follow?.dry && Array.isArray(fixes) && fixes.length === 1 && (fixes[0] as { changesLeft?: unknown } | null)?.changesLeft === true) { const s = await mfCheck(ownerId); return { ok: true, animation: snapshot(anim), places: [[s.left, s.limit, MF_SCOPES.indexOf(s.scope), s.ok || s.code === "used_up" ? 1 : 0]] }; }
     // (Dec 2) "Set it myself": where the head next to his change is, on every picture. Only looked at, nothing changes.
     const near = follow?.dry && Array.isArray(fixes) && fixes.length === 1 ? (fixes[0] as { headAt?: { picture?: unknown; x?: unknown; y?: unknown; w?: unknown; h?: unknown; set?: unknown; stroke?: unknown; where?: unknown } } | null)?.headAt : undefined;
     if (near) {
@@ -1927,20 +1940,23 @@ export function createV1Animator(deps: V1CoreDeps) {
       // (hand edits never change the movement: the head is looked for on the pictures as they were BEFORE any of them - a head with a hat,
       // eyes and a mouth on it does not look like a head any more)
       let clean = base; for (let k = 0; k < 500 && clean.fixOf !== undefined && anim.versions[clean.fixOf - 1]?.status === "done" && existsSync(join(versionDir(anim, clean.fixOf), "layers")); k += 1) clean = anim.versions[clean.fixOf - 1];
-      try { return { ok: true, animation: snapshot(anim), places: await headPlaces(versionDir(anim, clean.n), at, set, stroke, near.where === "him" || near.where === "scenery" ? near.where : undefined) }; } catch (error) { console.error("[fix] the head could not be looked for:", error); return { ok: true, animation: snapshot(anim), places: [] }; }
+      { const no = await mfGate(); if (no) return no; }
+      try { const places = await headPlaces(versionDir(anim, clean.n), at, set, stroke, near.where === "him" || near.where === "scenery" ? near.where : undefined, versionDir(anim, base.n)), no = await mfRefused(); return no ?? { ok: true, animation: snapshot(anim), places }; } catch (error) { console.error("[fix] the head could not be looked for:", error); return { ok: true, animation: snapshot(anim), places: [] }; }
     }
     const total = report.blocks.reduce((t, b) => t + b.frames, 0);
     const read = readV1FixOps(fixes, total, report.stage);
     if (typeof read === "string") return { ok: false, status: 400, error: read };
-    let ops = read, lost = 0, missed = 0;
+    let ops = read, lost = 0, unsure = 0, missed = 0;
     const sourceDirs: Record<number, string> = {};
     if (follow && ops.length === 1) {
+      if (ops[0].recolor?.track) { const no = await mfGate(); if (no) return no; }   // (only a change that is FOLLOWED by the AI tracker can reach the card)
       try {
         const found = await followFixOps(versionDir(anim, base.n), ops[0], follow.from, follow.to, base.fixOf && anim.versions[base.fixOf - 1]?.status === "done" ? versionDir(anim, base.fixOf) : undefined, follow.dry ? follow.start : undefined);
-        ops = found.ops; lost = found.lostAt.length;
+        { const no = await mfRefused(); if (no) return no; }
+        ops = found.ops; lost = found.lostAt.length; unsure = found.unsureAt?.length ?? 0;   // (Dec 6: frames where it is not sure - said as "not sure", never as "not found")
         // (Nov 28 18:40, his way made stronger: "dry" = only WHERE it is on each picture is told - [picture, dx, dy] - and nothing is
         // changed: the blue box is put there for him on every frame, and he drags it wherever the app got it wrong)
-        if (follow.dry) return { ok: true, animation: snapshot(anim), places: ops.map((o) => [o.picture, o.move?.dx ?? 0, o.move?.dy ?? 0, o.move?.rot ?? 0, o.move?.scale ?? 1]), ...(lost ? { lost } : {}), ...(found.previews ? { previews: found.previews } : {}) };
+        if (follow.dry) return { ok: true, animation: snapshot(anim), places: ops.map((o) => [o.picture, o.move?.dx ?? 0, o.move?.dy ?? 0, o.move?.rot ?? 0, o.move?.scale ?? 1]), ...(lost ? { lost } : {}), ...(unsure ? { unsure, unsureAt: found.unsureAt } : {}), ...(found.previews ? { previews: found.previews } : {}), ...(found.pick ? { pick: found.pick } : {}) };
         // (he covered a thing up, and his change was read against the very version this fix was made from: his OWN frame is made
         // again from the picture before he covered it - closed with the colours around like every other frame, not a flat patch)
         // (Remove: his scribble was never kept, so his own frame's picture is still clean here: it gets the same fix as the others)
@@ -1979,7 +1995,7 @@ export function createV1Animator(deps: V1CoreDeps) {
       if (base.report) base.report.frames = { edited: (base.report.frames?.edited ?? 0) + ops.length, added: 0, deleted: 0 };
       base.finishedAt = now();
       persist(anim);
-      return { ok: true, animation: snapshot(anim), ...(lost ? { lost } : {}), ...(missed ? { missed } : {}) };
+      return { ok: true, animation: snapshot(anim), ...(lost ? { lost } : {}), ...(unsure ? { unsure } : {}), ...(missed ? { missed } : {}) };
     }
     try { renameSync(newDir, finalDir); } catch (error) { console.error("[fix] the fixed version could not be put in its place:", finalDir, error); rmSync(newDir, { recursive: true, force: true }); return { ok: false, status: 500, error: "The fix could not be saved, so nothing changed. Please try again." }; }
     const at = now(), inkBox = placementOf(anim, base, report);
@@ -1991,7 +2007,7 @@ export function createV1Animator(deps: V1CoreDeps) {
     });
     anim.current = versions + 1;
     persist(anim);
-    return { ok: true, animation: snapshot(anim), ...(lost ? { lost } : {}), ...(missed ? { missed } : {}) };
+    return { ok: true, animation: snapshot(anim), ...(lost ? { lost } : {}), ...(unsure ? { unsure } : {}), ...(missed ? { missed } : {}) };
   }
 
   // (Nov 20, Fable) "Leave it as it is": the kept story is let go; nothing is made, nothing charged

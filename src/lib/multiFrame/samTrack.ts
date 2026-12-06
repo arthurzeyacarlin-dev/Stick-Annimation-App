@@ -5,6 +5,7 @@
 import { statSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Half, HalfMask } from "./pieceTrack.ts";
+import { mfCardEnd, mfCardStart } from "./mfMeter.ts";
 
 const URL = process.env.SAM_URL ?? "http://127.0.0.1:58791";
 type Packed = { x0: number; y0: number; w: number; h: number; count: number; bits: string };
@@ -12,6 +13,10 @@ type Packed = { x0: number; y0: number; w: number; h: number; count: number; bit
 const pack = (m: HalfMask): Packed => { const n = m.w * m.h, b = new Uint8Array(Math.ceil(n / 8)); for (let i = 0; i < n; i += 1) if (m.m[i]) b[i >> 3] |= 128 >> (i & 7); return { x0: m.x0, y0: m.y0, w: m.w, h: m.h, count: m.count, bits: Buffer.from(b).toString("base64") }; };
 const unpack = (p: Packed): HalfMask => { const b = Buffer.from(p.bits, "base64"), n = p.w * p.h, m = new Uint8Array(n); let c = 0; for (let i = 0; i < n; i += 1) if (b[i >> 3] & (128 >> (i & 7))) { m[i] = 1; c += 1; } return { x0: p.x0, y0: p.y0, w: p.w, h: p.h, m, count: c }; };
 
+// (Dec 6 night, Arthur's boxing clip: the glove touching the bag) "split": when his pick is joined to more of its own ink, the card follows HIS
+// PICK itself with the rest of the bigger thing as its rival (serve2.py SPLIT), never the bigger thing cut by shape afterwards. MF_SPLIT=1 on.
+const splitOn = (): boolean => process.env.MF_SPLIT === "1";
+// (v2: the card still follows the whole thing as "mask"; his pick inside it comes back as "mine" on every picture. Not with his drags.)
 /** is the AI tracker there? (asked quickly; when it is not, Multi-Frame works as before) */
 export async function samReady(): Promise<boolean> {
   if (process.env.MF_SAM_OFF) return false;
@@ -23,9 +28,10 @@ export async function samReady(): Promise<boolean> {
  *  follows his mark, the whole thing round it (when the model finds one 3x his mark or more) and his mark filled in (when `filled` is given).
  *  Kept per clip + picture + mark: a second asker for the same mark waits on the same run. The newest run of a clip wins on the service:
  *  an older one stops within a picture (it then ends with `stopped`, and is forgotten here so a later ask starts it again). */
-export type SamRun = { /** (Dec 5, Fable) the card told ONE STORY for his thing and its look-alikes (serve.py story_track): who is who is decided there */ story?: boolean;
+export type SamRun = { /** (Dec 6, the one path, serve2.py) Meta's own answers to his stroke, small to big, and the one that is followed; how many twins are followed with it as rivals */ levels?: { mask: HalfMask; sure: number }[]; level?: number; /** the level Meta follows (his pick, or the solid thing it is a part of) */ follows?: number; twins?: number;
+  /** (Dec 5, Fable) the card told ONE STORY for his thing and its look-alikes (serve.py story_track): who is who is decided there */ story?: boolean;
   key: string; clip: string; of: number; own: number;
-  masks: Map<number, HalfMask>; wholeMasks: Map<number, HalfMask>; filledMasks: Map<number, HalfMask>; /** (Dec 5) the things next door (a hat on the head), followed apart */ otherMasks: Map<number, HalfMask>;
+  masks: Map<number, HalfMask>; wholeMasks: Map<number, HalfMask>; filledMasks: Map<number, HalfMask>; /** (Dec 5) the things next door (a hat on the head), followed apart */ otherMasks: Map<number, HalfMask>; /** (Dec 6 night, split) his pick inside the whole thing, Meta's answer on every picture */ mineMasks: Map<number, HalfMask>;
   scores: Map<number, number>; wholeScores: Map<number, number>; filledScores: Map<number, number>;
   /** (Dec 5 night, a part of a thing: serve.py parts_of) Meta follows the WHOLE thing (`masks`); on his picture his part of it is `part`, the whole is `partof` */ part: HalfMask | null; partof: HalfMask | null; /** the card dropped its first answers and follows the whole thing */ switched?: boolean; /** ink of the thing's own colour is joined to it on his picture (a black hammer in a black hand): lines of that ink can run through it */ joined: boolean;
   whole: HalfMask | null; /** (Dec 5, "thing first") the real thing(s) he meant, on his picture, and how much of it his paint covers */ thing: HalfMask | null; covers: number | null; fallback: number; grid: number; groups: string[]; sPerPicture: number; frames: number; started: number;
@@ -39,9 +45,9 @@ const hashOf = (m: HalfMask | null | undefined): string => { if (!m) return "-";
 const stampOf = (file0: string): string => { try { return `${dirname(file0)}|${statSync(dirname(file0)).mtimeMs}`; } catch { return dirname(file0); } };
 
 export function samRun(file: (i: number) => string, count: number, own: number, mark: HalfMask, hw: number, hh: number, opt: { more?: { picture: number; mask: HalfMask; kind?: "box" | "paint" | "rub"; not?: HalfMask | null; /** (Dec 5 night) the loop he drew round the thing there, half pixels [x, y, w, h]: Meta's own box question */ loop?: [number, number, number, number] }[]; filled?: HalfMask | null; box?: [number, number, number, number]; whole?: boolean;
-  /** (Dec 5 night, cost) what Meta had on every picture before this drag (and the pictures of his earlier facts): the card follows only the thing under his new box, not the whole clip again */ have?: { masks: ReadonlyMap<number, HalfMask>; scores: ReadonlyMap<number, number>; fixed: number[]; stamp: string } } = {}): SamRun {
+  /** (Dec 5 night, cost) what Meta had on every picture before this drag (and the pictures of his earlier facts): the card follows only the thing under his new box, not the whole clip again */ have?: { masks: ReadonlyMap<number, HalfMask>; scores: ReadonlyMap<number, number>; fixed: number[]; stamp: string }; /** (Dec 6, the one path) which of Meta's levels is followed (not given: the surest) */ level?: number; /** (Dec 6, riding drawings, rideSeen.ts) the card's "sure" bar for this ask: 0 = always climb to the thing Meta can hold. Not given: the card's own */ sure?: number } = {}): SamRun {
   const clip = dirname(file(0)), stamp = stampOf(file(0)), more = opt.more ?? [], wantWhole = opt.whole !== false && !opt.box && !more.length;
-  const base = `${stamp}|${count}|${own}|${hw}x${hh}|${hashOf(mark)}|${opt.box?.join(",") ?? ""}|${more.map((x) => `${x.picture}:${hashOf(x.mask)}${x.kind ? `:${x.kind}` : ""}${x.not ? `:${hashOf(x.not)}` : ""}${x.loop ? `:L${x.loop.join(",")}` : ""}`).join(";")}${opt.have ? `|have:${opt.have.stamp}` : ""}`;
+  const split = splitOn() && !more.length, base = `${split ? "S|" : ""}${stamp}|${count}|${own}|${hw}x${hh}|${hashOf(mark)}|${opt.box?.join(",") ?? ""}|${more.map((x) => `${x.picture}:${hashOf(x.mask)}${x.kind ? `:${x.kind}` : ""}${x.not ? `:${hashOf(x.not)}` : ""}${x.loop ? `:L${x.loop.join(",")}` : ""}`).join(";")}${opt.have ? `|have:${opt.have.stamp}` : ""}${opt.level !== undefined ? `|level:${opt.level}` : ""}${opt.sure !== undefined ? `|sure:${opt.sure}` : ""}`;
   // (a run that already follows more than is asked is as good: the filled shape or the whole thing are extra objects of the same pass)
   const hit = runs.find((r) => r.key.startsWith(base + "|") && !r.stopped && (r.ok || !r.ended) && (!opt.filled || r.key.endsWith("|filled")) && (!wantWhole || !r.key.includes("|nowhole")));
   if (hit) return hit;
@@ -50,7 +56,7 @@ export function samRun(file: (i: number) => string, count: number, own: number, 
   const key = `${base}|${wantWhole ? "whole" : "nowhole"}|${opt.filled ? "filled" : "plain"}`;
   const seen = new Set<number>(), waiters: { a: number; b: number; go: () => void }[] = [], ctl = new AbortController(), job = Math.random().toString(36).slice(2, 10);
   let finish: (v: boolean) => void = () => undefined;
-  const run: SamRun = { key, clip, of: count, own, masks: new Map(), wholeMasks: new Map(), filledMasks: new Map(), otherMasks: new Map(), scores: new Map(), wholeScores: new Map(), filledScores: new Map(),
+  const run: SamRun = { key, clip, of: count, own, masks: new Map(), wholeMasks: new Map(), filledMasks: new Map(), otherMasks: new Map(), mineMasks: new Map(), scores: new Map(), wholeScores: new Map(), filledScores: new Map(),
     whole: null, part: null, partof: null, joined: false, thing: null, covers: null, fallback: 0, grid: 0, groups: [], sPerPicture: 0, frames: 0, started: performance.now(), found: () => seen.size,
     wait: (a, b) => new Promise<void>((go) => { const a2 = Math.max(0, a), b2 = Math.min(count - 1, b); let all = true; for (let i = a2; i <= b2 && all; i += 1) if (!seen.has(i)) all = false; if (all || run.ended) go(); else waiters.push({ a: a2, b: b2, go }); }),
     done: new Promise<boolean>((go) => { finish = go; }), ok: false, stopped: false, ended: false,
@@ -60,23 +66,28 @@ export function samRun(file: (i: number) => string, count: number, own: number, 
   runs.push(run); { const mine = runs.filter((r) => r.clip === clip); for (const r of mine.slice(0, Math.max(0, mine.length - 8))) runs.splice(runs.indexOf(r), 1); } while (runs.length > 24) runs.shift();
   void (async () => {
     if (!(await samReady())) return end(false);
+    // (Dec 6, Arthur: "I can't be losing money") the changes meter: asked BEFORE the card is called (no = the card is not called), and told
+    // how long the card was kept when it answered, failed or was stopped. Nothing about the tracking itself is changed by it.
+    const ticket = await mfCardStart(clip, job); if (!ticket) { console.log("[multi-frame] AI tracker: not started (no changes left for this account)"); return end(false); }
+    const sent = performance.now();
     try {
       // (streamed: the reply starts at once, so Node's own 300 s "no answer" give-up can never hit; the lines come as Meta finds them)
       const r = await fetch(URL + "/track", { method: "POST", headers: { "Content-Type": "application/json" }, signal: ctl.signal,
-        body: JSON.stringify({ stream: true, clip, job, layers: clip, count, own, hw, hh, whole: wantWhole, ...(opt.box ? { box: opt.box } : {}), mask: pack(mark), ...(opt.filled ? { filled: pack(opt.filled) } : {}), more: more.map((x) => ({ picture: x.picture, ...pack(x.mask), ...(x.kind ? { kind: x.kind } : {}), ...(x.not?.count ? { not: pack(x.not) } : {}), ...(x.loop ? { loop: x.loop } : {}) })),
+        body: JSON.stringify({ stream: true, clip, job, layers: clip, count, own, hw, hh, whole: wantWhole, ...(split ? { split: true } : {}), ...(opt.level !== undefined ? { level: opt.level } : {}), ...(opt.sure !== undefined ? { sure: opt.sure } : {}), ...(opt.box ? { box: opt.box } : {}), mask: pack(mark), ...(opt.filled ? { filled: pack(opt.filled) } : {}), more: more.map((x) => ({ picture: x.picture, ...pack(x.mask), ...(x.kind ? { kind: x.kind } : {}), ...(x.not?.count ? { not: pack(x.not) } : {}), ...(x.loop ? { loop: x.loop } : {}) })),
           ...(opt.have ? { have: { masks: Object.fromEntries([...opt.have.masks].map(([k, m]) => [k, pack(m)])), scores: Object.fromEntries(opt.have.scores), fixed: opt.have.fixed } } : {}) }) });
       if (!r.ok || !r.body) { console.error("[multi-frame] AI tracker:", r.status, await r.text().catch(() => "")); return end(false); }
       const dec = new TextDecoder(); let buf = "", fin = false;
       type Line = { switch?: boolean; part?: Packed; partof?: Packed; grid?: number; of?: number; groups?: string[]; whole?: Packed; thing?: Packed; covers?: number; fallback?: number; k?: number; s?: number; done?: boolean; stopped?: boolean; why?: string; error?: string; frames_s?: number; track_s?: number; mask?: Packed | null; mask_score?: number; filled?: Packed | null; filled_score?: number } & Record<string, unknown>;
       const take = (j: Line) => {
-        if (j.grid !== undefined) { run.story = j.story === true; run.grid = j.grid; run.groups = j.groups ?? []; run.whole = j.whole ? unpack(j.whole) : null; run.thing = j.thing ? unpack(j.thing) : null; run.covers = j.covers ?? null; run.joined = j.joined === true; run.fallback = j.fallback ?? 0; run.frames = j.frames_s ?? 0; return; }
+        if (j.grid !== undefined) { run.story = j.story === true; run.grid = j.grid; run.groups = j.groups ?? []; run.whole = j.whole ? unpack(j.whole) : null; run.thing = j.thing ? unpack(j.thing) : null; run.covers = j.covers ?? null; run.joined = j.joined === true; run.fallback = j.fallback ?? 0; run.frames = j.frames_s ?? 0;
+          if (Array.isArray(j.levels)) { run.levels = (j.levels as (Packed & { sure: number })[]).map((l) => ({ mask: unpack(l), sure: l.sure })); run.level = j.level as number; run.follows = (j.follows ?? j.level) as number; run.twins = j.twins as number; } return; }
         // (Dec 5 night) "his thing is a part of this whole thing": the lines are the WHOLE thing. When Meta followed his thing first and could not
         // keep it apart ("switch"), those first answers are dropped - every picture comes again; which part of it is his ("part" / "partof",
         // on his picture) comes when the whole thing has been followed
-        if (j.switch) { run.masks.clear(); run.otherMasks.clear(); run.scores.clear(); seen.clear(); run.switched = true; return; }
+        if (j.switch) { run.masks.clear(); run.otherMasks.clear(); run.mineMasks.clear(); run.scores.clear(); seen.clear(); run.switched = true; return; }
         if (j.partof) { run.part = j.part ? unpack(j.part as Packed) : null; run.partof = unpack(j.partof as Packed); return; }
         if (j.k !== undefined) { const k = j.k;
-          for (const [g, M, S] of [["mask", run.masks, run.scores], ["whole", run.wholeMasks, run.wholeScores], ["filled", run.filledMasks, run.filledScores], ["other", run.otherMasks, new Map<number, number>()]] as const) {
+          for (const [g, M, S] of [["mask", run.masks, run.scores], ["whole", run.wholeMasks, run.wholeScores], ["filled", run.filledMasks, run.filledScores], ["other", run.otherMasks, new Map<number, number>()], ["mine", run.mineMasks, new Map<number, number>()]] as const) {
             if (!(g in j)) continue; const p = j[g] as Packed | null; if (p) { const m = unpack(p); if (m.count >= 4) M.set(k, m); } S.set(k, j[`${g}_score`] as number); }
           if (j.s) run.sPerPicture = j.s; seen.add(k); tell(); return; }
         if (j.done) { fin = true; console.log(`[multi-frame] AI tracker: found on ${run.masks.size} of ${count} in ${((performance.now() - run.started) / 1000).toFixed(1)} s (frames ${j.frames_s} s, tracking ${j.track_s} s, one pass: ${run.groups.join(" + ")})${run.whole ? `, the whole thing ${run.whole.count} px for his ${mark.count}` : ""}${run.thing ? `, the thing ${run.thing.count} px for his ${mark.count}, his paint covers ${Math.round((run.covers ?? 0) * 100)}% of it${run.fallback ? `, ${run.fallback} piece(s) not a thing of the picture: his own paint` : ""}` : ""}`); return; }
@@ -90,9 +101,14 @@ export function samRun(file: (i: number) => string, count: number, own: number, 
       if (buf.trim()) take(JSON.parse(buf) as Line);
       end(fin && !run.stopped);
     } catch (e) { if (!ctl.signal.aborted) console.error("[multi-frame] AI tracker failed:", e); else console.log("[multi-frame] AI tracker: stopped (the asker is gone)"); run.stopped = ctl.signal.aborted; end(false); }
+    finally { void mfCardEnd(ticket, (performance.now() - sent) / 1000); }
   })();
   return run;
 }
+
+/** (the changes meter) is an answer of the card for pictures inside this folder still in memory, or on its way? Then a change that was found
+ *  can be finished without asking the card again. */
+export const samHas = (dir: string): boolean => runs.some((r) => r.clip.startsWith(dir) && !r.stopped && (r.ok || !r.ended));
 
 /** how far the newest run of this clip (layers folder) is: for the page's counter ("Finding it… 64 of 242") */
 export function samProgress(layers: string): { found: number; of: number; sPerPicture: number; done: boolean } | null {

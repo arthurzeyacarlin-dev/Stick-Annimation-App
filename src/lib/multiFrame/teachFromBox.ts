@@ -454,6 +454,16 @@ export function pieceRecipe(raw: FixPicture, own: number, added: { x: number; y:
   return { kind: added ? "recolour" : "remove", many: 1, recolor: { ...base, to: added ? to : null, ...(fade ? { fade } : { fade: undefined }), grow: undefined, track: seed } } as Understood;
 }
 
+/** (Dec 6, the one path: "build in Meta's strong suit") HIS STROKE AS HE DREW IT goes to Meta, and Meta picks the thing - no guess on the
+ *  page first (the page's own picker said "not sure" on his boxing glove and Meta was never asked). Paint = recolour, rub = take off. */
+export function strokeRecipe(raw: FixPicture, own: number, added: { x: number; y: number; w: number; h: number; data: ArrayLike<number> } | null | undefined, erased: readonly { x: number; y: number; w: number; h: number; m: Uint8Array }[], to: [number, number, number] | null, u: Understood | null): Understood | null {
+  const dots: number[] = [];
+  if (added) for (let y = 0; y < added.h; y += 1) for (let x = 0; x < added.w; x += 1) if (added.data[(y * added.w + x) * 4 + 3] > 8) dots.push(added.x + x, added.y + y);
+  for (const e of erased) for (let y = 0; y < e.h; y += 1) for (let x = 0; x < e.w; x += 1) if (e.m[y * e.w + x]) dots.push(e.x + x, e.y + y);
+  const seed = seedOf(own, dots); if (!seed) return null;
+  const base = u?.recolor ?? { from: [], max: raw.width * raw.height, min: 1 };
+  return { kind: added ? "recolour" : "remove", many: 1, recolor: { ...base, box: [seed.x, seed.y, seed.w, seed.h], to: added ? to : null, fade: undefined, grow: undefined, track: seed } } as Understood;
+}
 function seedOf(own: number, dots: readonly number[]): { own: number; x: number; y: number; w: number; h: number; bits: string } | null {
   if (dots.length < 16) return null;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -490,7 +500,9 @@ export function attachRecipe(raw: FixPicture, own: number, added: { x: number; y
       for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= W || Y >= H) continue; const r2 = Y * W + X; if (region[r2] >= 0 || inkQ(r2)) continue;
         if (Math.abs(half.rgb[r2 * 3] - r0) + Math.abs(half.rgb[r2 * 3 + 1] - g0) + Math.abs(half.rgb[r2 * 3 + 2] - b0) > 60) continue; region[r2] = id; st.push(r2); } }
     regBack.push(size >= cap || edgeHit || size > 0.02 * N); return regBack[id]; };
-  const isBack = (q: number) => { const l = sg.lab[q]; return white(q) || sg.cnt[l] > 0.03 * N || (edge[l] === 1 && sg.cnt[l] > 40) || (sg.cnt[l] < 30 && !inkQ(q) && backAt(q)); };
+  // (Dec 6 night, found in the real app: a big BLACK thing - his punching bag, 29,367 px, not at the edge - counted as background,
+  // so red paint over it became "a drawing added to it". A big dark patch is background only when it runs to the picture's edge.)
+  const isBack = (q: number) => { const l = sg.lab[q]; return white(q) || (sg.cnt[l] > 0.03 * N && (edge[l] === 1 || !inkQ(q))) || (edge[l] === 1 && sg.cnt[l] > 40) || (sg.cnt[l] < 30 && !inkQ(q) && backAt(q)); };
   let onBack = 0; const covered = new Map<number, number>();
   for (let q = 0; q < N; q += 1) if (pm[q] && isBack(q)) { onBack += 1; if (!white(q)) covered.set(sg.lab[q], (covered.get(sg.lab[q]) ?? 0) + 1); }
   if (onBack < 0.75 * n) return null;

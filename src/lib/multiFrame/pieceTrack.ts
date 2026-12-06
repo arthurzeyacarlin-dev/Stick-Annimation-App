@@ -8,12 +8,14 @@
 import { fillHole } from "./fillHole.ts";
 import { placeThing, type PlaceHere } from "./movePlace.ts";
 import { behindOf, growShape, paintArea, withOutline } from "./shapeFollow.ts";
+import { isOnePut, putThing } from "./putThing.ts";
+export { isOnePut };
 
 export type Pic = { width: number; height: number; data: ArrayLike<number> };
 /** a frame at half size, as it looks on the white page (3 values a pixel) */
 export type Half = { w: number; h: number; rgb: Uint8Array };
 /** the thing on one frame: its half-size pixels inside a box */
-export type HalfMask = { x0: number; y0: number; w: number; h: number; m: Uint8Array; count: number; /** (Dec 2, the brain) the mask already holds the thing's own soft edge: take off only a hair round it */ tight?: boolean; /** (Dec 3, goneStill.ts) the whole place is put back to how it looks without the thing: every pixel of it, nothing looked for */ all?: boolean; /** (Dec 3 night, manPart.ts) a whole figure that goes */ man?: boolean; /** (Dec 2, lines) the OTHER lines' own ink right round it - never touched by its change */ keep?: { x0: number; y0: number; w: number; h: number; m: Uint8Array }; /** (lines) where another line goes straight through it: [ax, ay, bx, by, half-width], half-size */ lines?: number[][]; /** (Dec 4, Arthur: specks of rubbed-out text) what he rubbed off on HIS picture (its ink, half size): where the thing stands still, that place goes whole */ zone?: { x0: number; y0: number; w: number; h: number; m: Uint8Array } };
+export type HalfMask = { x0: number; y0: number; w: number; h: number; m: Uint8Array; count: number; /** (Dec 6 night) the thing's LINE INK changes, by these two lightnesses (thingTrack.intentOf `lines`) */ lineInk?: { dark: number; light: number }; /** (Dec 6 night) the recolour's way, decided once on his picture (putThing Recipe) */ recipe?: { allDark: boolean; mid: number }; /** (Dec 6, the one path) the mask is Meta's WHOLE thing and only the pixels that have these colours change: his part's colours, r g b r g b ... (putThing.partColours) */ only?: readonly number[]; /** (Dec 2, the brain) the mask already holds the thing's own soft edge: take off only a hair round it */ tight?: boolean; /** (Dec 3, goneStill.ts) the whole place is put back to how it looks without the thing: every pixel of it, nothing looked for */ all?: boolean; /** (Dec 3 night, manPart.ts) a whole figure that goes */ man?: boolean; /** (Dec 2, lines) the OTHER lines' own ink right round it - never touched by its change */ keep?: { x0: number; y0: number; w: number; h: number; m: Uint8Array }; /** (lines) where another line goes straight through it: [ax, ay, bx, by, half-width], half-size */ lines?: number[][]; /** (Dec 4, Arthur: specks of rubbed-out text) what he rubbed off on HIS picture (its ink, half size): where the thing stands still, that place goes whole */ zone?: { x0: number; y0: number; w: number; h: number; m: Uint8Array } };
 
 export function toHalf(pic: Pic): Half {
   const W = pic.width, H = pic.height, w = W >> 1, h = H >> 1, d = pic.data, rgb = new Uint8Array(w * h * 3);
@@ -842,8 +844,10 @@ export function snapToLines<T extends { x0: number; y0: number; w: number; h: nu
 /** THE EDIT on one picture, on the thing's own pixels there (hm = where it is on this frame). to = new colour (mid = its middle
  *  lightness on his frame, its light and dark kept); fade = more see-through by that much; grow = [times, ax, ay]; none = it goes.
  *  What is behind it comes from the still place where that is seen, else is closed smoothly from around it. -> pixels changed */
-export function applyTracked(pic: { width: number; height: number; data: Uint8ClampedArray | Uint8Array }, hm: HalfMask, edit: { to: readonly number[] | null; mid: number; fade?: number; grow?: readonly number[]; mk?: Makeup; ink?: boolean; /** moved, bigger, turned (movePlace.ts) */ place?: PlaceHere }, flip: boolean, still: Still | null): number {
+export function applyTracked(pic: { width: number; height: number; data: Uint8ClampedArray | Uint8Array }, hm: HalfMask, edit: { to: readonly number[] | null; mid: number; fade?: number; grow?: readonly number[]; mk?: Makeup; ink?: boolean; /** (Dec 6) the one path: the change is decided at full size on the picture's own pixels (putThing.ts) */ one?: boolean; /** moved, bigger, turned (movePlace.ts) */ place?: PlaceHere }, flip: boolean, still: Still | null): number {
   const W = pic.width, H = pic.height, d = pic.data;
+  // (Dec 6) THE ONE PATH'S PUT: recolour and take-off of a thing Meta followed are made by putThing.ts - one rule, at full size. Everything below is the older put.
+  if (isOnePut(hm, edit)) return putThing(pic, hm, edit.to, flip, still, hm.only);
   if (edit.place) { const { place, ...rest } = edit; return placeThing(pic, hm, place, flip, still, hm.all && still ? null : fullMask(pic, hm, flip), () => applyTracked(pic, hm, { ...rest, to: null }, flip, still)); }
   if (hm.all && !edit.to && !edit.fade && !edit.grow && still && still.width === W && still.height === H) { let n = 0;
     // (Dec 4, Arthur's rubbed-out text: specks) the place is first checked for bits of it the mask left at its edge (leftBits)

@@ -45,3 +45,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# (Dec 6) the Multi-Frame exam's keys, copies and results: big, local only
+tools/mf-exam/data
+tools/mf-exam/data-old-dec6/
+tools/mf-exam/guard-old-dec6/
+tools/mf-exam/guard

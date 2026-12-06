@@ -19,7 +19,7 @@ export const V1_LAYER_NAME = `AI: ${V1_LAYER_TITLE} ${V1_FIGURE_LAYER_NAME}`;
 export type V1ClearBridge = { clearCanvas?: (request: { layerIds: string[]; layerNames: string[]; all: boolean }) => boolean };
 
 type Decode = (urls: readonly (string | null)[]) => Promise<(CanvasImageSource | null)[]>;
-type Placed = { animationId: string; layerId: string; count: number };
+type Placed = { animationId: string; layerId: string; count: number; fps: number };
 
 export function v1EngineResult(pictures: V1VersionPictures, ground: V1PlaceTarget["ground"] = null): EngineBlockResult {
   // (Nov 2 final round) camera "still" (fit by his first picture) + the user's ground lines ride to the page fit (v1PageFit.ts)
@@ -42,6 +42,20 @@ export function v1EngineResult(pictures: V1VersionPictures, ground: V1PlaceTarge
 export function v1PlacementFps(projectFps: number | null, engineFps: number, asked: number | null | undefined): number {
   if (asked && asked > 0) return asked;
   return projectFps && projectFps > 0 ? projectFps : engineFps;
+}
+
+// (Dec 6, Arthur: "after a Multi-Frame edit, 24 fps became 10 and 170 frames became 60") FPS = how fast it plays, never how many frames.
+// The pictures are fitted to the project's fps ONCE, when a new animation is first laid. Every later put of the SAME animation (an
+// edit, Undo, Redo, a timing button, after a reload) keeps the fps it was laid at; only the AI's own fps request re-times it.
+// After a reload only the laid frame count is known: the fps that gives that count (the project's first, else the made one, else
+// the nearest whole fps to the project's). null = none gives it (today's way: the project's fps).
+export function v1LaidFps(laidCount: number, pictures: number, madeFps: number, projectFps: number | null): number | null {
+  const gives = (fps: number) => resampleIndex(pictures, madeFps, fps).length === laidCount;
+  if (!(laidCount > 0) || !(pictures > 0) || !(madeFps > 0)) return null;
+  if (projectFps && projectFps > 0 && gives(projectFps)) return projectFps;
+  if (gives(madeFps)) return madeFps;
+  const near = projectFps && projectFps > 0 ? projectFps : madeFps;
+  return Array.from({ length: 60 }, (_, i) => i + 1).filter(gives).sort((a, b) => Math.abs(a - near) - Math.abs(b - near))[0] ?? null;
 }
 
 // (Nov 2) op speed, $0: the same pictures re-timed at the same fps — faster drops pictures, slower repeats them (1 = as made).
@@ -118,7 +132,7 @@ type Wait = (ms: number) => Promise<void>;
 const realWait: Wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const PAUSE_SETTLE_MS = 50, PAUSE_MAX_MS = 3000;
 
-export function createV1CanvasPlacer(bridge: EngineDrawingBridge & { setFps?: (fps: number) => void } & PlaybackControls & V1ClearBridge, decode: Decode, wait: Wait = realWait): V1Placer & { forget: () => void; clearCanvas: (scope: V1ClearScope, layer: { layerId: string; count: number } | null) => boolean; layerId: () => string | null; shown: () => { animationId: string; version: number; pictures: number[] } | null } {
+export function createV1CanvasPlacer(bridge: EngineDrawingBridge & { setFps?: (fps: number) => void } & PlaybackControls & V1ClearBridge, decode: Decode, wait: Wait = realWait): V1Placer & { forget: () => void; clearCanvas: (scope: V1ClearScope, layer: { layerId: string; count: number } | null) => boolean; layerId: () => string | null; shown: () => { animationId: string; version: number; pictures: number[] } | null; laidFps: () => number | null } {
   let placed: Placed | null = null;
   const decoded = new Map<string, (CanvasImageSource | null)[]>(); // "animation:version" -> pictures, until they are on the canvas
   const evenRate = new Map<string, number[]>(); // (Nov 21) "animation:version" -> the picture to show for every picture (one even rate)
@@ -136,6 +150,12 @@ export function createV1CanvasPlacer(bridge: EngineDrawingBridge & { setFps?: (f
     }
     return out;
   };
+  // (Dec 6) the fps this animation was laid at, for a later put of the SAME animation (null = a new animation, or the AI's own fps request)
+  const laidFor = (target: V1PlaceTarget, madeFps: number, pictures: number): number | null => {
+    if (target.fps && target.fps > 0) return null;
+    if (placed && placed.animationId === target.animationId) return placed.fps;
+    return target.layer ? v1LaidFps(target.layer.count, pictures, madeFps, bridge.info()?.fps ?? null) : null;
+  };
   const placer = async (target: V1PlaceTarget, made: V1VersionPictures) => {
     const key = `${target.animationId}:${target.version}`;
     let decodedImages = decoded.get(key);
@@ -146,7 +166,7 @@ export function createV1CanvasPlacer(bridge: EngineDrawingBridge & { setFps?: (f
       decodedImages = made.pictures.map((url, i) => (url && stands.get(url)) || here[i]); decoded.set(key, decodedImages); }
     if (!decodedImages.some(Boolean)) return false;
     // (Nov 21) one even rate on screen - only when the project shows more than 12 pictures a second (at 12 every second picture is shown anyway)
-    const shownFps = v1PlacementFps(bridge.info()?.fps ?? null, made.fps, target.fps);
+    const shownFps = laidFor(target, made.fps, v1RetimeIndices(made.pictures.length, target.speed).length) ?? v1PlacementFps(bridge.info()?.fps ?? null, made.fps, target.fps);
     let even = evenRate.get(key);
     if (!even) { even = shownFps > 12 ? v1EvenRateIndices(copyFlags(decodedImages)) : decodedImages.map((_, i) => i); evenRate.set(key, even); }
     const evenMap = even;
@@ -167,8 +187,9 @@ export function createV1CanvasPlacer(bridge: EngineDrawingBridge & { setFps?: (f
   let shown: { animationId: string; version: number; pictures: number[] } | null = null;
   const placeNow = (target: V1PlaceTarget, pictures: V1VersionPictures, images: (CanvasImageSource | null)[], indices: readonly number[]) => {
     const projectFps = bridge.info()?.fps ?? null;
-    const fps = v1PlacementFps(projectFps, pictures.fps, target.fps);
-    if (fps !== projectFps && bridge.setFps) bridge.setFps(fps);
+    const laid = laidFor(target, pictures.fps, pictures.pictures.length);
+    const fps = laid ?? v1PlacementFps(projectFps, pictures.fps, target.fps);
+    if (laid === null && fps !== projectFps && bridge.setFps) bridge.setFps(fps);   // (a later put of the same animation never sets the project's fps)
     const scene = engineBlockScene(v1EngineResult(pictures, target.ground ?? null), V1_LAYER_TITLE, `v1-${target.animationId}-${target.version}`, fps, null, null, [{ name: V1_FIGURE_LAYER_NAME, pictures: images }]);
     const count = scene.prebuiltFrames.frames.length;
     // (after a reload the panel knows the layer from the server)
@@ -180,7 +201,7 @@ export function createV1CanvasPlacer(bridge: EngineDrawingBridge & { setFps?: (f
     if (!ok) ok = bridge.place(scene, { mode: "new-layer", frameIndex: 0 });
     if (!ok) return false;
     const layerId = bridge.info()?.layerId ?? into?.layerId ?? null;
-    placed = layerId ? { animationId: target.animationId, layerId, count } : null;
+    placed = layerId ? { animationId: target.animationId, layerId, count, fps } : null;
     shown = { animationId: target.animationId, version: target.version, pictures: resampleIndex(pictures.pictures.length, pictures.fps, fps).map((j) => indices[j] ?? j) };
     return placed ? { layerId: placed.layerId, count } : true;
   };
@@ -192,5 +213,5 @@ export function createV1CanvasPlacer(bridge: EngineDrawingBridge & { setFps?: (f
     if (ok) forget();
     return ok;
   };
-  return Object.assign(placer, { ahead, forget, clearCanvas, layerId: () => placed?.layerId ?? null, shown: () => shown }); // (layerId: the AI layer, left out of the canvas picture)
+  return Object.assign(placer, { ahead, forget, clearCanvas, layerId: () => placed?.layerId ?? null, shown: () => shown, laidFps: () => placed?.fps ?? null }); // (layerId: the AI layer, left out of the canvas picture)
 }

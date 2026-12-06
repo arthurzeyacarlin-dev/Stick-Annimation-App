@@ -48,6 +48,8 @@ export function v1Paragraphs(text: string): string[] {
 }
 // (Nov 10, Arthur: "reply professionally, like a real app") the reply as blocks: "## x" = a headline, "- x" = a bullet, other lines =
 // paragraphs; **x** = bold. Plain text pieces only: nothing the AI writes ever becomes HTML.
+/** (Dec 6, the one path) Meta's answers to his stroke on his picture, small to big, in the previews' form; which one he has and which Meta follows */
+export type V1FixPick = { level: number; follows: number; levels: { x: number; y: number; w: number; h: number; bits: string; count: number; sure: number }[]; part: { x: number; y: number; w: number; h: number; bits: string } | null; twins: number; fallback: boolean; choice: { part: boolean; behind: boolean }; /** his loop / box on a picture did NOT reach Meta (nothing was learned) */ noAnswer?: boolean };
 export type V1ReplySeg = { text: string; bold: boolean };
 export type V1ReplyBlock = { kind: "h" | "li" | "p"; segs: V1ReplySeg[] };
 export function v1ReplyBlocks(text: string): V1ReplyBlock[] {
@@ -950,7 +952,7 @@ export class V1AnimatorController {
    *  null = kept; else the plain words why not (nothing changed). */
   /** (Nov 28 18:40) Where the thing of his fix is on the pictures from..to: [picture, dx, dy] each, found by how the pictures look
    *  (no AI, nothing is changed, free). For the blue box: put there for him, corrected by him. A string = the plain words why not. */
-  async findPlaces(version: number, fixes: readonly unknown[], span: { from: number; to: number }, start?: { picture: number; dx: number; dy: number; box?: [number, number, number, number] }, signal?: AbortSignal): Promise<{ places: number[][]; lost: number; previews?: Record<number, { x: number; y: number; w: number; h: number; bits: string }> } | string> {
+  async findPlaces(version: number, fixes: readonly unknown[], span: { from: number; to: number }, start?: { picture: number; dx: number; dy: number; box?: [number, number, number, number] }, signal?: AbortSignal): Promise<{ places: number[][]; lost: number; unsureAt?: number[]; previews?: Record<number, { x: number; y: number; w: number; h: number; bits: string }>; pick?: V1FixPick } | string> {
     if (!this.canFix() || this.state.snapshot!.current !== version) return "The animation changed meanwhile. Please do it again.";
     try {
       // (Dec 4, 20:30 review) signal: a new mark stops the old question (the AI tracker on the server stops by itself: the newest mark wins)
@@ -958,7 +960,12 @@ export class V1AnimatorController {
       if (!ok || !isObject(body) || !Array.isArray(body.places)) return errorWords(body, "I couldn't look for it just now. Place the box yourself, or try again.");
       const places = (body.places as unknown[]).filter((p): p is number[] => Array.isArray(p) && p.length >= 3 && p.every((v) => typeof v === "number" && Number.isFinite(v)));
       const previews = isObject(body.previews) ? (body.previews as Record<number, { x: number; y: number; w: number; h: number; bits: string }>) : undefined;
-      return { places, lost: typeof body.lost === "number" ? body.lost : 0, ...(previews ? { previews } : {}) };
+      // (Dec 6, the one path) Meta's own answers to his stroke on his picture: Smaller / Bigger, his part, the choices as they stand
+      const pick = isObject(body.pick) && Array.isArray((body.pick as { levels?: unknown }).levels) ? (body.pick as V1FixPick) : undefined;
+      // (Dec 6, Arthur 13:13: "every time I teach it, it never listens") what he showed did not reach Meta: said plainly, never "Got it"
+      if (start && pick?.noAnswer) return start.box ? "Meta did not answer just now, so I learned nothing from what you drew around. Nothing changed. Please draw around it once more." : "Meta did not answer just now, so I learned nothing from what you showed me on that frame. Nothing changed. Please show it once more.";
+      const unsureAt = Array.isArray(body.unsureAt) ? (body.unsureAt as unknown[]).filter((v): v is number => typeof v === "number" && Number.isFinite(v)) : [];   // (Dec 6: the pictures where it is not sure)
+      return { places, lost: typeof body.lost === "number" ? body.lost : 0, ...(unsureAt.length ? { unsureAt } : {}), ...(previews ? { previews } : {}), ...(pick ? { pick } : {}) };
     } catch { return "I couldn't connect. Place the box yourself, or try again."; }
   }
   /** (Dec 4, 20:30 review: "about 20 seconds" was never true) how far the AI tracker really is on this version: pictures done, of how many,
@@ -977,6 +984,8 @@ export class V1AnimatorController {
   }
   /** (Nov 28) after a followed fix: on how many of the chosen pictures the thing could not be seen (those stay as they were) */
   lastFixLost = 0;
+  /** (Dec 6) ... and on how many it was not sure where his part is (those stay as they were too) */
+  lastFixUnsure = 0;
   /** ... and on how many a covered-up thing was not found (his own patch was put there instead) */
   lastFixMissed = 0;
   async keepFix(version: number, fixes: readonly unknown[], quiet: boolean, sameOn?: { from: number; to: number; moves?: number[][]; skip?: number[]; follow?: boolean; ownFrom?: number; ownClean?: boolean }): Promise<string | null> {
@@ -989,6 +998,7 @@ export class V1AnimatorController {
         if (!quiet) this.idle(); return errorWords(body, "That didn't work, so nothing changed. Please try again."); }
       this.lastFixLost = isObject(body) && typeof body.lost === "number" ? body.lost : 0;
       this.lastFixMissed = isObject(body) && typeof body.missed === "number" ? body.missed : 0;
+      this.lastFixUnsure = isObject(body) && typeof body.unsure === "number" ? body.unsure : 0;
       this.adopt(snapshot);
       this.settled.add(snapshot.current);
       // (the canvas already shows it: his own strokes. The pictures kept here of that version are from before these strokes: let go)

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { seenCopy } from "@/src/lib/multiFrame/seenOnPage";
 import { paintOnPaper, wholeHole } from "@/src/lib/multiFrame/meansAdd";
 import { afterAnother, besides, isMoved, landed, liftSeed, placeOfLift, saidOf, type Lifted, type LiftPlace, type Rect } from "@/src/lib/multiFrame/liftedThing";
-import { attachRecipe, growRecipe, pieceRecipe, shapeRecipe, teachFromBox } from "@/src/lib/multiFrame/teachFromBox";
+import { attachRecipe, growRecipe, pieceRecipe, shapeRecipe, strokeRecipe, teachFromBox } from "@/src/lib/multiFrame/teachFromBox";
 import { createPortal } from "react-dom";
 import {
   applyExample, cellsNear, exampleDiff, fixFrameCount, fixPictureOfFrame, fixPicturesOfFrames, markToErase, recolorOf, understand, type Understood,
@@ -14,11 +14,13 @@ import {
 import { FIX_FRAMES_EVENT, type FixFramesRequest } from "@/src/lib/ai/v1Animator/v1FixEvent";
 import { applyOwnStep, ownDiff, type OwnPic } from "@/src/lib/multiFrame/ownFrames";
 import { MultiFrameIcon } from "@/src/components/ui/ToolIcons";
+import { isMfRefusal, MF_SCOPES, mfLeftLine } from "@/src/lib/multiFrame/mfPool";
 import type { EngineDrawingBridge } from "../engineDrawingBridge";
 import { setStuckAiLayer } from "@/src/lib/learn/stuckWatch";
 import { CloseButton } from "@/src/components/ui/CloseButton";
 import { setAiLayerForBackground } from "@/src/lib/background/h3Background";
-import type { V1AnimatorController, V1VersionPictures } from "./v1AnimatorController.ts";
+import type { V1AnimatorController, V1FixPick, V1VersionPictures } from "./v1AnimatorController.ts";
+import { v1LaidFps, v1RetimeIndices } from "./v1CanvasPlacer.ts";
 
 // (Arthur + dad, Nov 28) THE HUMAN MANUAL EDITOR. There is no new tool and no other screen: the person fixes a frame of the AI
 // animation by hand with the normal Eraser and Pencil. This file does three things around that, and nothing else:
@@ -38,6 +40,8 @@ const COMMIT_EVENT = "diamond:drawing-committed";
 // (Nov 29 15:47, Arthur: "I don't want him to use my drawing, never in a million years. He makes his own drawing.") Copying his
 // drawing onto his own layers' other frames is exactly that: switched off. Multi-Frame learns changes on the AI's animation.
 const OWN_LAYERS = false;
+// (Dec 6) the one path (Meta picks from his stroke as drawn): on when the app copy runs with NEXT_PUBLIC_MF_PATH=one (and MF_PATH=one on the server)
+const ONE_PATH = process.env.NEXT_PUBLIC_MF_PATH === "one";
 
 type Props = {
   readOnly: boolean;
@@ -119,6 +123,10 @@ const smoothPose = (moves: Moves, keys: ReadonlySet<number>, own: number): Moves
  *  run is short (6 frames at most, between two known places) or lies between two frames HE placed. Those stay as they are.
  *  (Nov 28 20:14, TRIED AND TAKEN OUT: filling a whole stretch from ONE placed frame, in a straight line. On his backflip one drag
  *  in mid-air "covered" all 19 frames - and put the erase box on the HEAD on frame 20. A wrong erase is worse than a grey box.) */
+/** (Dec 6, Arthur: no false counts - the page said "found on every frame" and the button "145 frames" when it was 142) The frames
+ *  (from..to) with no place that `unseenFrames` lets through as a short gap. On the followed-outline path nothing fills those in: the
+ *  change is not made there, so they are not "found" and not counted. (A box he places IS filled in between: not counted for that.) */
+const gapFrames = (moves: Moves, own: number, from: number, to: number, unseen: readonly number[]): number => { const u = new Set(unseen); let k = 0; for (let f = from; f <= to; f += 1) if (f !== own && !moves[f] && !u.has(f)) k += 1; return k; };
 const unseenFrames = (moves: Moves, keys: ReadonlySet<number>, own: number, from: number, to: number, show = false, gone?: ReadonlySet<number>): number[] => {
   const known = (f: number) => f === own || Boolean(moves[f]), his = (f: number) => f === own || keys.has(f), out: number[] = [];
   for (let f = from; f <= to; f += 1) {
@@ -232,6 +240,8 @@ function Progress({ stage, n }: { stage: "learn" | "track" | "edit"; n: { found:
   </div>;
 }
 /** the frames it is on, in words: "frames 28-30", "frame 12, frames 40-44" */
+// (Dec 6) frames where it is not sure where his part is: said as "not sure", never as "not found"
+const unsureWords = (n: number): string => (n <= 0 ? "" : n === 1 ? "On 1 frame I'm not sure where your part is, so that one stays as it was. " : `On ${n} frames I'm not sure where your part is, so those stay as they were. `);
 const framesWords = (sp: readonly number[], unseen: readonly number[], own: number): string => {
   const no = new Set(unseen), runs: string[] = []; let s0 = -1;
   for (let f = sp[0]; f <= sp[1] + 1; f += 1) { const on = f <= sp[1] && (!no.has(f) || f === own); if (on && s0 < 0) s0 = f; if (!on && s0 >= 0) { runs.push(s0 === f - 1 ? `frame ${s0 + 1}` : `frames ${s0 + 1}–${f}`); s0 = -1; } }
@@ -415,6 +425,9 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   // around his correction are looked at again from it. stay = "it doesn't move" (same place on every frame, no box).
   const stay = false;      // (the "it doesn't move" tick box: taken out Nov 28 21:17 - "only keep the buttons that are priorities")
   const [finding, setFinding] = useState(false);
+  // (Dec 6, Arthur: "a limit on how many changes") Multi-Frame is free and every account has a number of changes: how many are left ("27 changes left today")
+  const [changesLeft, setChangesLeft] = useState<string | null>(null), [leftAsk, setLeftAsk] = useState(0);
+  const [mfNo, setMfNo] = useState<string | null>(null);   // (no changes left: the plain words stand in the panel instead of a finding)
   // (Dec 4, 20:30 review: "about 20 seconds" was never true) THE REAL COUNTER while it is finding: pictures done by the AI tracker, of how many,
   // and the time left from its own measured speed - asked once a second, never a fixed guess
   const [findCount, setFindCount] = useState<{ found: number; of: number; left: number } | null>(null);
@@ -425,6 +438,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   const wholeBox = false;        // (Nov 30 12:22: OFF - "everything in the box" cut a straight strip out of the legs on every frame)
   const wholeBoxRef = useRef(true); wholeBoxRef.current = wholeBox;
   const keysRef = useRef<Set<number>>(new Set());       // the frames HE put the box on
+  const unsurePics = useRef<ReadonlySet<number>>(new Set());   // (Dec 6) the pictures where the look-ahead was not sure
   const foundFor = useRef<Last | null>(null);           // the change the app has already looked for
   const liveRef = useRef(false);
   const goneRef = useRef<ReadonlySet<number>>(new Set());   // (frames that are another scene: his change is not there)
@@ -438,6 +452,9 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
   // (Dec 5 night, Arthur: "when I see the pixelated things start drifting away, I want to get a draw tool from multi-frame... you would need
   // to draw around a thing it was supposed to be changed") ON: his next stroke on the picture is a loop around the right thing
   const [circling, setCircling] = useState(false);
+  // (Dec 6, the one path) Meta's own answers to his stroke: Smaller / Bigger, only what he painted / the whole thing, what crosses stays in front
+  const [metaPick, setMetaPick] = useState<V1FixPick | null>(null);
+  const pickSig = useRef<string | undefined>(undefined);
   const loopRef = useRef<number[]>([]);
   const [loopPath, setLoopPath] = useState("");
   const loopBox = useRef<Record<number, [number, number, number, number]>>({});   // (by frame: the loop he drew there, picture pixels)
@@ -600,6 +617,14 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
     return () => window.clearInterval(t);
   }, [mode, controller]);
 
+  // (Dec 6) the changes left, read again whenever Multi-Frame is turned on and after every finding or putting (only read, nothing changes)
+  useEffect(() => {
+    if (!mode || finding || putting !== null) return; let gone = false;
+    const t = window.setTimeout(() => { const c = controller(), n = c?.current.snapshot?.current ?? 0; if (!c || !n || !c.canFix()) return;
+      void c.findPlaces(n, [{ changesLeft: true }], { from: 0, to: 0 }).then((got) => { const q = typeof got === "object" ? got.places[0] : undefined; if (!gone) setChangesLeft(q && q[3] === 1 && MF_SCOPES[q[2]] ? mfLeftLine(q[0], MF_SCOPES[q[2]]) : null); }).catch(() => undefined); }, 500);
+    return () => { gone = true; window.clearTimeout(t); };
+  }, [mode, finding, putting, leftAsk, controller]);
+
   // (Dec 5, Fable's speed design) WHILE HE WORKS in Multi-Frame (he moved or typed in the last minute), the page says so every 6 s: the
   // AI tracker's card stays awake, so his next mark does not wait for it to wake up. Nothing changes; it stops when he stops.
   // (Dec 5 night, Arthur: "cost first, speed second... under half a penny") OFF: the card was paid the whole time he was in Multi-Frame.
@@ -623,7 +648,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       const c = controller(), b = bridge(), info = b.info(), layer = aiLayerId(); if (openLook.current > 60) { window.clearInterval(t); return; } openLook.current += 1;
       if (!c || !info || !layer || info.layerId !== layer || !c.canFix() || b.isPlaying?.() || downRef.current) return;
       openLook.current = 99; window.clearInterval(t); if (acted.current.frames.size) return;   // (he is already at work: never under his hands)
-      const cur = c.current.snapshot?.current ?? 0, got = await pictures(), pics = got?.pictures; if (!got || !pics) return; const total = pics.pictures.length, placed = got.frames, timing: FixTiming = { pictures: total, madeFps: pics.fps, shownFps: c.current.snapshot?.fps || info.fps || pics.fps, speed: c.current.snapshot?.speed || 1 }, count = placed ? placed.length : fixFrameCount(timing), [W, H] = pics.stage;
+      const cur = c.current.snapshot?.current ?? 0, got = await pictures(), pics = got?.pictures; if (!got || !pics) return; const total = pics.pictures.length, placed = got.frames, timing: FixTiming = { pictures: total, madeFps: pics.fps, shownFps: c.current.snapshot?.fps || v1LaidFps(Number(c.current.snapshot?.layerCount ?? 0), v1RetimeIndices(total, c.current.snapshot?.speed || 1).length, pics.fps, info.fps) || info.fps || pics.fps, speed: c.current.snapshot?.speed || 1 }, count = placed ? placed.length : fixFrameCount(timing), [W, H] = pics.stage;
       if (firstMovedFrame(info.states, count, (f) => (placed ? placed[f] === placed[f - 1] : fixPictureOfFrame(f, timing) === fixPictureOfFrame(f - 1, timing)))) return;   // (he changed the timing)
       const spots = [...new Set(Array.from({ length: 8 }, (_, k) => Math.round(((k + 0.5) * (count - 1)) / 8)))], of = (f: number) => (placed ? placed[f] : fixPictureOfFrame(f, timing)), far = (pic: ImageData, f: number) => { const ink = b.frameInk(f) as PageInk | null; return exampleDiff(pic as FixPicture, ink).changed > 60; };
       const off: number[] = []; for (const f of spots) { const pic = await whole(pics, of(f)); if (pic && far(pic, f)) off.push(f); } if (off.length < 2) return;
@@ -702,7 +727,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
     try {
       const got = await pictures(); if (!got) { why("the frames could not be loaded"); return; }
       const { pictures: pics, frames: placed } = got, total = pics.pictures.length;
-      const timing: FixTiming = { pictures: total, madeFps: pics.fps, shownFps: c.current.snapshot?.fps || info.fps || pics.fps, speed: c.current.snapshot?.speed || 1 };
+      const timing: FixTiming = { pictures: total, madeFps: pics.fps, shownFps: c.current.snapshot?.fps || v1LaidFps(Number(c.current.snapshot?.layerCount ?? 0), v1RetimeIndices(total, c.current.snapshot?.speed || 1).length, pics.fps, info.fps) || info.fps || pics.fps, speed: c.current.snapshot?.speed || 1 };
       const pictureAt = (f: number) => (placed ? placed[Math.max(0, Math.min(placed.length - 1, f))] : fixPictureOfFrame(f, timing));
       // (he held, added or removed frames: the frames no longer fit the animator's pictures. Nothing is saved, and it is said once)
       { const n = placed ? placed.length : fixFrameCount(timing), moved = firstMovedFrame(info.states, n, (f) => pictureAt(f) === pictureAt(f - 1)), sig = moved ? `${c.current.snapshot?.current}/${moved.frame}/${moved.place}/${info.states?.length}` : "";
@@ -938,7 +963,9 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
         // (Nov 29 21:45) a thing of a colour of its own: found on every frame by THE PIECE MAP - the flat-colour pieces his change
         // covers, followed piece by piece (multiFrame/pieceTrack.ts); what is behind it comes from frames where it is seen
         { let pr: Understood | null = null; try { pr = pieceRecipe(raw, picture, fresh.added ?? null, rubbed, u); } catch { pr = null; } if (pr) u = pr.recolor.track && pr.recolor.track.own < 0 ? { ...pr, recolor: { ...pr.recolor, track: { ...pr.recolor.track, own: picture } } } : pr; }
+        // (Dec 6, the one path) his stroke as drawn goes to Meta, which picks the thing (Smaller / Bigger after) - the page does not guess first
         }
+        if (ONE_PATH && !grown && !(att && att !== "floating") && (fresh.added || rubbed.length)) { let su: Understood | null = null; try { su = strokeRecipe(raw, picture, fresh.added ?? null, rubbed, fresh.added ? mainColour(fresh.added) : null, u); } catch { su = null; } why("one path: his stroke to Meta", { att: att ? "floating" : null, ok: Boolean(su) }); if (su) u = su; }
         const here = bridge().info();
         if (u && here && here.frameIndex === frame) {
           queue.current.delete(picture);
@@ -1128,11 +1155,11 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       if (applied.current) appliedAll.current.set(made, applied.current);
       verRef.current = made;
       bridge().goToFrame(l.frame);   // (putting the animation on the canvas goes to its first frame: he stays on the frame he fixed)
-      const lost = byHand ? 0 : c.lastFixLost, missed = cover ? c.lastFixMissed : 0;
+      const lost = byHand ? 0 : c.lastFixLost, missed = cover ? c.lastFixMissed : 0, unsure = byHand ? 0 : c.lastFixUnsure;
       if (gone) { removingRef.current = false; tintRef.current = false; setRemoving(false); setTinting(false); }
-      if (smart) { const n2 = span[1] - span[0] + 1 - unseen.length, miss = c.lastFixMissed; plainRef.current = false; kindRef.current = null; const many = (l.smart?.many ?? 1) > 1, bad = miss; say(`Done: ${l.smart?.recolor.attach ? "your drawing is on it, moving with it," : l.smart?.recolor.place ? saidOf(l.smart.recolor.place as LiftPlace).done : l.smart?.kind === "remove" ? (many ? "they are gone" : "it is gone") : l.smart?.recolor.grow ? "it is bigger" : l.smart?.recolor.fade ? "it is more see-through" : many ? "they have their new colour" : "it has its new colour"} on ${Math.max(1, n2 - miss)} ${n2 - miss === 1 ? "frame" : "frames"}, in ${many ? "their" : "its"} own shape on each · free. ${unseen.length ? `I didn't find ${many ? "them" : "it"} on the other ${unseen.length === 1 ? "frame" : `${unseen.length} frames`}, so ${unseen.length === 1 ? "that one stays" : "those stay"} as ${unseen.length === 1 ? "it was" : "they were"}. ` : ""}${bad ? `On ${bad} ${bad === 1 ? "frame" : "frames"} I couldn't make ${many ? "all of them" : "it"} out, so ${bad === 1 ? "that one is" : "those are"} as ${bad === 1 ? "it was" : "they were"}${l.smart?.kind === "remove" ? ": go to one, drag the box onto the thing and press the button again" : ""}. ` : ""}Press play to check it.`, true); }
-      else if (gone && l.tint) say(`Done: it has its new colour on ${span[0] === span[1] ? `frame ${span[0] + 1}` : `frames ${span[0] + 1}–${span[1] + 1}`} · free. ${lost + missed ? `On ${lost + missed} of them I couldn't find it, so ${lost + missed === 1 ? "that one stays" : "those stay"} as ${lost + missed === 1 ? "it was" : "they were"}. ` : ""}Press play to check it.`, true);
-      else if (gone) say(`Done: it is gone on ${span[0] === span[1] ? `frame ${span[0] + 1}` : `frames ${span[0] + 1}–${span[1] + 1}`} · free. ${lost + missed ? `On ${lost + missed} of them I couldn't find it, so ${lost + missed === 1 ? "that one stays" : "those stay"} as ${lost + missed === 1 ? "it was" : "they were"}. ` : ""}Press play to check it.`, true);
+      if (smart) { const n2 = span[1] - span[0] + 1 - unseen.length, miss = c.lastFixMissed, uns = unseen.length ? unseen.filter((f) => unsurePics.current.has(pic(f))).length : unsure, nf = unseen.length - uns; plainRef.current = false; kindRef.current = null; const many = (l.smart?.many ?? 1) > 1, bad = miss; say(`Done: ${l.smart?.recolor.attach ? "your drawing is on it, moving with it," : l.smart?.recolor.place ? saidOf(l.smart.recolor.place as LiftPlace).done : l.smart?.kind === "remove" ? (many ? "they are gone" : "it is gone") : l.smart?.recolor.grow ? "it is bigger" : l.smart?.recolor.fade ? "it is more see-through" : many ? "they have their new colour" : "it has its new colour"} on ${Math.max(1, n2 - miss)} ${n2 - miss === 1 ? "frame" : "frames"}, in ${many ? "their" : "its"} own shape on each · free. ${nf ? `I didn't find ${many ? "them" : "it"} on the other ${nf === 1 ? "frame" : `${nf} frames`}, so ${nf === 1 ? "that one stays" : "those stay"} as ${nf === 1 ? "it was" : "they were"}. ` : ""}${unsureWords(uns)}${bad ? `On ${bad} ${bad === 1 ? "frame" : "frames"} I couldn't make ${many ? "all of them" : "it"} out, so ${bad === 1 ? "that one is" : "those are"} as ${bad === 1 ? "it was" : "they were"}${l.smart?.kind === "remove" ? ": go to one, drag the box onto the thing and press the button again" : ""}. ` : ""}Press play to check it.`, true); }
+      else if (gone && l.tint) say(`Done: it has its new colour on ${span[0] === span[1] ? `frame ${span[0] + 1}` : `frames ${span[0] + 1}–${span[1] + 1}`} · free. ${lost + missed ? `On ${lost + missed} of them I couldn't find it, so ${lost + missed === 1 ? "that one stays" : "those stay"} as ${lost + missed === 1 ? "it was" : "they were"}. ` : ""}${unsureWords(unsure)}Press play to check it.`, true);
+      else if (gone) say(`Done: it is gone on ${span[0] === span[1] ? `frame ${span[0] + 1}` : `frames ${span[0] + 1}–${span[1] + 1}`} · free. ${lost + missed ? `On ${lost + missed} of them I couldn't find it, so ${lost + missed === 1 ? "that one stays" : "those stay"} as ${lost + missed === 1 ? "it was" : "they were"}. ` : ""}${unsureWords(unsure)}Press play to check it.`, true);
       else if (l.show) { plainRef.current = false; kindRef.current = null; const n2 = span[1] - span[0] + 1 - unseen.length; say(`Done: your change is on ${n2} ${n2 === 1 ? "frame" : "frames"} · free.${unseen.length ? ` The other ${unseen.length} stay as they were.` : ""} Press play to check it.`, true); }
       else if (unseen.length) say(`Done: the change is on ${span[1] - span[0] + 1 - unseen.length} frames · free. On ${unseen.length} I couldn't see the thing and you didn't show me (frame ${unseen[0] + 1}${unseen.length > 1 ? ` to ${unseen[unseen.length - 1] + 1}` : ""}${unseen.length > 1 && unseen.length < unseen[unseen.length - 1] - unseen[0] + 1 ? ", except the ones you placed" : ""}): ${unseen.length === 1 ? "that one stays" : "those stay"} as ${unseen.length === 1 ? "it was" : "they were"}. Press play to check it.`, true);
       else say(`Done: the same change is on frames ${span[0] + 1}–${span[1] + 1} · free. ${lost ? `On ${lost} of them I couldn't see it, so ${lost === 1 ? "that one stays" : "those stay"} as ${lost === 1 ? "it was" : "they were"}. ` : ""}${missed ? `On ${missed} ${missed === 1 ? "frame" : "frames"} I couldn't find the thing, so your own patch is there. ` : ""}Press play to check it.`, true);
@@ -1161,7 +1188,8 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
     const c = controller(), l = last.current; if (!c || !l || l.own || l.remove || !l.smart) return;
     // (Dec 4, 20:30 review) a new look stops the old question (the AI tracker on the server stops by itself: the newest mark wins)
     findCtl.current?.abort(); const ctl = new AbortController(); findCtl.current = ctl;
-    setFinding(true); previewsRef.current = {};   // (what was found for another change is not shown in the colour of this one)
+    setFinding(true); setMfNo(null); previewsRef.current = {};   // (what was found for another change is not shown in the colour of this one)
+    if (pickSig.current !== l.sig) { pickSig.current = l.sig; setMetaPick(null); }   // (a new change: Meta's answers for the old one go; a choice on this one keeps them)
     // (Nov 30, Arthur: "it's taking literally forever") his change was looked at afresh while this was still finding (he went to
     // another frame, drew again): this answer is for the old look and is dropped - and the finding STARTS AGAIN for the new one by
     // itself. Before, nothing started it again, and the panel stood on "Finding it on every frame..." for ever.
@@ -1190,11 +1218,22 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       if (ctl.signal.aborted || dropped()) return;
       foundFor.current = l;
       if (typeof got !== "string" && got.previews) previewsRef.current = { ...got.previews }; noteThing();
+      if (isMfRefusal(got)) { setMfNo(got); return; }   // (Dec 6: no changes left - only these words are shown, no old "It is on 1 of 208 frames")
       if (typeof got === "string") { say(got); return; }   // (it could not look just now: said, and he can place the box himself or look again)
+      setMetaPick(got.pick ?? null); unsurePics.current = new Set(got.unsureAt ?? []);
       show(got.places, 0, l.count - 1);
     } catch { if (!ctl.signal.aborted) foundFor.current = l; }
     finally { if (findCtl.current === ctl) setFinding(false); }
   }, [controller, lookFor, say]);
+  // (Dec 6, the one path) HIS CHOICE after Meta: another of Meta's answers (Smaller / Bigger: a new follow on the card, or ~1 s when it leads
+  // to the thing already followed), only what he painted / the whole thing, what crosses stays in front (both made in the app: free). It
+  // rides on the same seed, so the put makes exactly what he sees.
+  const chooseMeta = useCallback((patch: { level?: number; part?: boolean; behind?: boolean }) => {
+    const l = last.current, tr = l?.smart?.recolor.track; if (!l || !l.smart || !tr) return;
+    const recolor = { ...l.smart.recolor, track: { ...tr, ...patch } as typeof tr };
+    last.current = { ...l, smart: { ...l.smart, recolor }, cover: { recolor, rest: l.cover?.rest ?? null } };
+    foundFor.current = null; againRef.current();
+  }, []);
   useEffect(() => {
     if (!finding) { setFindCount(null); return; }
     const c = controller(), n = c?.current.snapshot?.current ?? 0; let stop = false;
@@ -1225,16 +1264,19 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       const ks = [...new Set([l.frame, ...keysRef.current])].sort((a, b) => a - b), A = [...ks].reverse().find((f) => f < k), B = ks.find((f) => f > k);
       let lo = A !== undefined ? A + 1 : 0, hi = B !== undefined ? B - 1 : l.count - 1;
       const lb = loopBox.current[k], got = await c.findPlaces(ready.n, [ready.op], { from: pic(lo), to: pic(hi) }, { picture: pic(k), dx: Math.round(at[0]), dy: Math.round(at[1]), ...(lb ? { box: lb } : {}) });
-      if (last.current !== l || typeof got === "string") return;
+      setLeftAsk((v) => v + 1);
+      if (last.current !== l) return; if (typeof got === "string") { say(got); return; }
       // (Dec 5, Fable B, Arthur: "Meta must learn it for the WHOLE animation") the AI tracker followed the whole clip again from his box: the
       // server tells pictures beyond the frames asked - then every box is replaced, except the ones he placed himself
       const whole = got.places.some((q) => q[0] < pic(lo) || q[0] > pic(hi));
       if (whole) { lo = 0; hi = l.count - 1; }
+      { const us = new Set([...unsurePics.current].filter((q) => q < pic(lo) || q > pic(hi))); for (const q of got.unsureAt ?? []) us.add(q); unsurePics.current = us; }
       if (got.previews) { const pv = { ...previewsRef.current }; for (let f = lo; f <= hi; f += 1) delete pv[pic(f)]; previewsRef.current = { ...pv, ...got.previews }; noteThing(); }
       const byPicture = new Map(got.places.map((q) => [q[0], q] as const)), keys = keysRef.current, next: Moves = { ...movesRef.current };
       // (a thing he pointed at, and even under his box it cannot be made out on this frame - it runs into something of its own
       // colour there: said at once, and the frame goes back to grey. Never a box that promises a change that will not come.)
-      if (l.smart && pic(k) !== pic(l.frame) && !byPicture.has(pic(k))) {
+      // (Dec 6, Arthur 08:16: a loop on a grey or drifting frame is a fact - the one path (got.pick) always answers it, so it is never refused)
+      if (l.smart && !got.pick && pic(k) !== pic(l.frame) && !byPicture.has(pic(k))) {
         // (a thing that GOES: he showed where it is, so there what is inside his box is rubbed out - the box stays)
 
         const fewer = new Set(keys); fewer.delete(k); keysRef.current = fewer; delete next[k]; setMoves(next);
@@ -1285,6 +1327,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
       // (then the ONE answer on every frame: a mark can change frames far away too - what he rubbed off is gone everywhere)
       const all = await c.findPlaces(ready.n, [ready.op], { from: pic(0), to: pic(l.count - 1) });
       if (last.current !== l || typeof all === "string") return;
+      unsurePics.current = new Set(all.unsureAt ?? []);
       if (all.previews) previewsRef.current = { ...all.previews }; noteThing();
       const byPicture = new Map(all.places.map((q) => [q[0], q] as const)), was = movesRef.current, next: Moves = {};
       let changed = 0, grey = 0;
@@ -1594,7 +1637,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
           <div className="fxb-words fxb-ready">
             <strong><FixIcon />Multi-Frame is on. Change this frame with any tool.</strong>
             {/* (on a phone the bar is small: the tools under it stay free) */}
-            {!phone && <span>Then you choose the other frames that get the same change.</span>}
+            {!phone && <span>Then you choose the other frames that get the same change.{changesLeft ? ` (${changesLeft})` : ""}</span>}
           </div>
           <div className="fxb-actions"><button type="button" className="fxb-x" aria-label="Turn Multi-Frame off" title="Turn Multi-Frame off" onClick={() => turn(false)}>×</button></div>
         </> : <>
@@ -1703,7 +1746,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
           // (the tag stays level and always UNDER the box, so it never lies on the turn handle or on what he is placing)
           const down = ((Math.abs(Math.sin(turn)) * spot!.width + Math.abs(Math.cos(turn)) * spot!.height) / 2) * pose[1] + 9 + (Math.cos(turn) < -0.3 ? 30 : 0);
           const tagAt: React.CSSProperties = { left: "50%", top: "50%", bottom: "auto", margin: 0, transformOrigin: "0 0", transform: `scale(${1 / pose[1]}) rotate(${-pose[0]}deg) translate(0, ${down}px) translate(-50%, 0)` };
-          return <div className="fxb-spot" data-v1-fix-spot="" data-unsure={unsure ? "" : undefined} title={unsure ? "I didn't find your thing on this frame: I leave this frame alone. If it IS there, drag me onto it" : "Wrong place? Drag me onto the thing"} style={{ left: spot!.left, top: spot!.top, width: spot!.width, height: spot!.height, transform: `rotate(${pose[0]}deg) scale(${pose[1]})`, ...(teachable ? { pointerEvents: "none" as const } : {}) }}
+          return <div className="fxb-spot" data-v1-fix-spot="" data-unsure={unsure ? "" : undefined} title={unsure ? "I'm not sure here: either I stopped before this frame, or I found your thing but not your part of it. I leave this frame alone. If it IS there, drag me onto it." : "Wrong place? Drag me onto the thing"} style={{ left: spot!.left, top: spot!.top, width: spot!.width, height: spot!.height, transform: `rotate(${pose[0]}deg) scale(${pose[1]})`, ...(teachable ? { pointerEvents: "none" as const } : {}) }}
           // (Dec 1) for a thing the brain follows, the INSIDE of the box lets his brush and eraser through - painting more of the thing or
           // rubbing off what isn't it is how he teaches it (markAt); the box is moved by its tag. Other things: as before.
           {...(teachable ? {} : { onPointerDown: dragStart("move"), onPointerMove: dragMove, onPointerUp: dragEnd, onPointerCancel: dragEnd })}>
@@ -1721,9 +1764,9 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
         onPointerUp={() => { const p = loopRef.current; if (p.length >= 6) drawnAround(p); else { loopRef.current = []; setLoopPath(""); setCircling(false); } }}
         onPointerCancel={() => { loopRef.current = []; setLoopPath(""); }}>
         <svg width="100%" height="100%" style={{ position: "absolute", inset: 0, pointerEvents: "none" }} aria-hidden="true">
-          {loopPath && <path d={`${loopPath} Z`} fill="rgba(37,120,255,0.12)" stroke="#2578ff" strokeWidth={3} strokeDasharray="7 5" strokeLinejoin="round" />}
+          {/* (Dec 6, Arthur: "it looks like lasso") the very line the Lasso tool draws (DrawingCanvas: rgba(77,148,255,.96), 1.3, dash 6 4, open, no fill) */}
+          {loopPath && <path d={loopPath} fill="none" stroke="rgba(77, 148, 255, 0.96)" strokeWidth={1.3} strokeDasharray="6 4" />}
         </svg>
-        <div className="fxb-card" role="status" style={{ position: "fixed", left: "50%", top: 18, transform: "translateX(-50%)", pointerEvents: "none" }}>Draw a loop around the right thing on this frame · Esc to stop</div>
       </div>}
       {mode && panelHost && createPortal((() => {
         const l = last.current, has = Boolean(bar && l && bar.state !== "failed"), total = l ? l.count : 0, off = Boolean(busy) || !can;   // (off = playing, or the AI is busy: it waits)
@@ -1744,6 +1787,7 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
           : l.own ? "It's on your own drawing." : "I'm not sure which thing you mean yet. Your change stays on this frame only.";
         return <div className="fxp" data-multi-frame-steps="" data-workspace-theme-exempt="">
           <div className="fxp-head"><FixIcon size={20} /><strong>Multi-Frame</strong><button type="button" className="fxp-quiet" title="Turn Multi-Frame off" onClick={() => turn(false)}>Turn off</button></div>
+          {changesLeft && <div className="fxp-left" data-mf-changes-left="" title="Multi-Frame is free. Every change you put on many frames uses one of your changes (a very long animation can use two or three).">{changesLeft}</div>}
           <div className="fxp-step" data-now={!has ? "" : undefined} data-done={has ? "" : undefined}>
             <i>{has ? "✓" : "1"}</i>
             <div><b>{bar && bar.state === "failed" ? `Frame ${bar.frame + 1} is changed, but the AI couldn't note it yet` : has && l ? (l.remove ? `Got it, on frame ${l.frame + 1}` : `Frame ${l.frame + 1} changed`) : removing ? (tinting ? "Paint a bit of the thing in its new colour" : "Scribble over the thing") : retimed ? "The timing was changed" : "Change this frame"}</b>
@@ -1770,6 +1814,8 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
             const live = liveRef.current && Boolean(range), n = sp[1] - sp[0] + 1;
             const waiting = live && !l.own && !l.remove && (finding || foundFor.current !== l);
             const unseen = live && !l.own && !l.remove && !waiting ? unseenFrames(moves, keysRef.current, l.frame, sp[0], sp[1], Boolean(last.current?.show), goneRef.current) : [];
+            const gaps = live && !l.own && !l.remove && !waiting && l.smart && !l.smart.recolor.place ? gapFrames(moves, l.frame, sp[0], sp[1], unseen) : 0;
+            if (mfNo) return <div className="fxp-next" role="status" data-mf-refused="">{mfNo}</div>;
             return <>
               {!l.remove && <div className="fxp-step" data-now="">
                 <i>2</i>
@@ -1781,14 +1827,27 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
                   : !live ? <span data-v1-fix-auto="">It goes in the same place on every frame you choose.</span>
                     : l.own ? <span data-v1-fix-auto="">Slide through the frames. Drag the <b>blue box</b> where it should be: I do the frames in between.</span>
                     : waiting ? <span data-v1-fix-auto="" data-v1-fix-finding=""><Progress stage={findCount ? "track" : "learn"} n={findCount} /></span>
-                    : unseen.length ? (() => { const it = (l?.smart?.many ?? 1) > 1 ? "them" : "it", on = n - unseen.length, holes = missedInside(unseen, l.frame, sp);
+                    : unseen.length ? (() => { const it = (l?.smart?.many ?? 1) > 1 ? "them" : "it", on = n - unseen.length - gaps, holes = missedInside(unseen, l.frame, sp);
                       // (Nov 30, Arthur: "if there's something for a few frames he thinks there needs to be 100 frames") where it is NOT, it
                       // simply is not there: said so, and nothing is asked of him there. Only a frame in the MIDDLE of where it is, that it
                       // was not seen on, is pointed at.)
                       return <span data-v1-fix-auto="" data-v1-fix-unseen={unseen.length}>{it === "it" ? "It is" : "They are"} on <b>{on} of {n}</b> frames{on <= 12 ? ` (${framesWords(sp, unseen, l.frame)})` : ""}. On the grey frames I didn't find {it}, so I leave them alone.{holes.length ? <> On <b>{holes.length}</b> {holes.length === 1 ? "frame" : "frames"} in between I lost {it}: if you see {it} there, {l.smart?.recolor.place ? <>drag the box onto {it}</> : <>press Draw around it and draw a loop around {it}</>}.</> : <> See {it} on a grey frame after all? {l.smart?.recolor.place ? <>Drag the box onto {it}.</> : <>Press Draw around it there.</>}</>}</span>; })()
                     : l.smart?.recolor.place ? <span data-v1-fix-auto="">I found it on every frame. Slide through: <b>blue</b> is where it goes. Is the box on the wrong thing on some frame? Drag it onto the thing by its tag.</span>
-                    : <span data-v1-fix-auto="">I found {(l?.smart?.many ?? 1) > 1 ? "them" : "it"} on every frame. Slide through: the <b>blue outline</b> shows {(l?.smart?.many ?? 1) > 1 ? "them" : "it"}, already in the new look. All right? Press the blue button.{l?.smart?.recolor.track ? <> Missed a part, or took a part that isn't it? Paint over the part I missed, or rub off the part that isn't it, on any frame - I learn from that and fix every frame.</> : null}</span>}
+                    : <span data-v1-fix-auto="" data-v1-fix-gaps={gaps}>{gaps ? <>I found {(l?.smart?.many ?? 1) > 1 ? "them" : "it"} on <b>{n - gaps} of {n}</b> frames. On the other {gaps} I couldn't make {(l?.smart?.many ?? 1) > 1 ? "them" : "it"} out, so {gaps === 1 ? "that one stays as it was" : "those stay as they were"}.</> : <>I found {(l?.smart?.many ?? 1) > 1 ? "them" : "it"} on every frame.</>} Slide through: the <b>blue outline</b> shows {(l?.smart?.many ?? 1) > 1 ? "them" : "it"}, already in the new look. All right? Press the blue button.{l?.smart?.recolor.track ? <> Missed a part, or took a part that isn't it? Paint over the part I missed, or rub off the part that isn't it, on any frame - I learn from that and fix every frame.</> : null}</span>}
                   {!l.smart && !l.own && !l.show && <button type="button" className="fxb-primary" data-hover="bright" data-v1-fix-draw-around="" aria-pressed={circling} disabled={off || finding} style={{ marginTop: 8 }} onClick={() => { if ((bridge().info()?.frameIndex ?? l.frame) !== l.frame) go(l.frame); setCircling((was) => !was); setLoopPath(""); loopRef.current = []; }}>{circling ? "Drawing… (press to stop)" : "Draw around it"}</button>}
+                  {/* (Dec 6, the one path) Meta's own answers: Smaller / Bigger; only what he painted / the whole thing; what crosses stays in front */}
+                  {l.smart && !l.own && live && !l.smart.recolor.place && metaPick && <div data-v1-fix-pick="" style={{ marginTop: 8 }}>
+                    {metaPick.levels.length > 1 && <div className="fxp-row fxp-kind" role="group" aria-label="How much of it?">
+                      <button type="button" data-v1-fix-smaller="" disabled={off || finding || metaPick.level <= 0} onClick={() => chooseMeta({ level: metaPick.level - 1 })}>Smaller</button>
+                      <button type="button" data-v1-fix-bigger="" disabled={off || finding || metaPick.level >= metaPick.levels.length - 1} onClick={() => chooseMeta({ level: metaPick.level + 1 })}>Bigger</button>
+                    </div>}
+                    {metaPick.follows !== metaPick.level && <div className="fxp-row fxp-kind" role="group" aria-label="Only what you painted?" style={{ marginTop: 6 }}>
+                      <button type="button" data-v1-fix-part="" aria-pressed={metaPick.choice.part} disabled={off || finding} onClick={() => { if (!metaPick.choice.part) chooseMeta({ part: true }); }}>Only what I painted</button>
+                      <button type="button" data-v1-fix-whole="" aria-pressed={!metaPick.choice.part} disabled={off || finding} onClick={() => { if (metaPick.choice.part) chooseMeta({ part: false }); }}>The whole thing</button>
+                    </div>}
+                    <label className="fxp-hint" data-v1-fix-behind="" style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 6, fontSize: 12 }}>
+                      <input type="checkbox" checked={metaPick.choice.behind} disabled={off || finding} onChange={(e) => chooseMeta({ behind: e.target.checked })} />Lines that cross in front of it stay in front</label>
+                  </div>}
                   {l.smart && !l.own && live && !l.smart.recolor.place && <>
                     <button type="button" className="fxb-primary" data-hover="bright" data-v1-fix-draw-around="" aria-pressed={circling} disabled={off || finding} style={{ marginTop: 8 }} onClick={() => { setCircling((was) => !was); setLoopPath(""); loopRef.current = []; }}>{circling ? "Drawing… (press to stop)" : "Draw around it"}</button>
                     <span className="fxp-hint" data-v1-fix-reteach="" style={{ display: "block", marginTop: 6 }}>Is the blue outline on the wrong thing, or drifting off it? Go to that frame, press Draw around it and draw a loop around the right thing. One loop fixes the whole animation.</span>
@@ -1814,8 +1873,8 @@ export function V1FixBar({ readOnly, controller, bridge, aiLayerId, shown }: Pro
                 : !l.cover?.recolor.mask && <div className="fxp-set"><span>Clean-up around it</span><div className="fxp-row">{(["Tight", "Normal", "Wide"] as const).map((name, k) => <button key={name} type="button" disabled={off} aria-pressed={opt.ring === k} onClick={() => setOpt((was) => ({ ...was, ring: k as 0 | 1 | 2 }))}>{name}</button>)}</div></div>}
             </div></div>}
           {has && putting !== null && <Progress stage="edit" n={putCount} />}
-          {has && <button type="button" data-hover="bright" className="fxb-primary fxp-go" data-v1-fix-range-go="" disabled={off || (!l?.smart && !l?.remove && !l?.own && !l?.show) || (sp[0] === sp[1] && !l?.remove) || (liveRef.current && Boolean(l) && !l?.own && !l?.remove && (finding || foundFor.current !== l || unseenFrames(moves, keysRef.current, l!.frame, sp[0], sp[1], Boolean(last.current?.show), goneRef.current).length >= sp[1] - sp[0]))} onClick={() => { const hand = !(autoWay && !follow && !l?.own); setFollow(false); void sameOnMore(sp, hand); }}>
-            {busy ? "Working…" : l?.tint ? (sp[0] === sp[1] ? `Recolour it on frame ${sp[0] + 1}` : `Recolour it on frames ${sp[0] + 1}–${sp[1] + 1}`) : l?.remove ? (sp[0] === sp[1] ? `Remove it on frame ${sp[0] + 1}` : `Remove it on frames ${sp[0] + 1}–${sp[1] + 1}`) : (() => { const u = l && liveRef.current && !l.own && foundFor.current === l && !finding ? unseenFrames(moves, keysRef.current, l.frame, sp[0], sp[1], Boolean(last.current?.show), goneRef.current).length : 0, k = sp[1] - sp[0] + 1 - u, verb = l?.smart?.recolor.place ? saidOf(l.smart.recolor.place as LiftPlace).verb : l?.smart ? (l.smart.kind === "remove" ? (l.smart.many > 1 ? "Take them off" : "Take it off") : l.smart.many > 1 ? "Colour them on" : "Colour it on") : "Put it on"; return !l?.smart && !l?.own && !l?.show ? "Draw around the thing first" : u && k <= 1 && !l?.smart ? "First show me where it is on another frame" : `${verb} ${Math.max(1, k)} ${k <= 1 ? "frame" : "frames"}`; })()}</button>}
+          {has && !mfNo && <button type="button" data-hover="bright" className="fxb-primary fxp-go" data-v1-fix-range-go="" disabled={off || (!l?.smart && !l?.remove && !l?.own && !l?.show) || (sp[0] === sp[1] && !l?.remove) || (liveRef.current && Boolean(l) && !l?.own && !l?.remove && (finding || foundFor.current !== l || unseenFrames(moves, keysRef.current, l!.frame, sp[0], sp[1], Boolean(last.current?.show), goneRef.current).length >= sp[1] - sp[0]))} onClick={() => { const hand = !(autoWay && !follow && !l?.own); setFollow(false); void sameOnMore(sp, hand); }}>
+            {busy ? "Working…" : l?.tint ? (sp[0] === sp[1] ? `Recolour it on frame ${sp[0] + 1}` : `Recolour it on frames ${sp[0] + 1}–${sp[1] + 1}`) : l?.remove ? (sp[0] === sp[1] ? `Remove it on frame ${sp[0] + 1}` : `Remove it on frames ${sp[0] + 1}–${sp[1] + 1}`) : (() => { const us = l && liveRef.current && !l.own && foundFor.current === l && !finding ? unseenFrames(moves, keysRef.current, l.frame, sp[0], sp[1], Boolean(last.current?.show), goneRef.current) : [], u = us.length, g = l && liveRef.current && !l.own && foundFor.current === l && !finding && l.smart && !l.smart.recolor.place ? gapFrames(moves, l.frame, sp[0], sp[1], us) : 0, k = sp[1] - sp[0] + 1 - u - g, verb = l?.smart?.recolor.place ? saidOf(l.smart.recolor.place as LiftPlace).verb : l?.smart ? (l.smart.kind === "remove" ? (l.smart.many > 1 ? "Take them off" : "Take it off") : l.smart.many > 1 ? "Colour them on" : "Colour it on") : "Put it on"; return !l?.smart && !l?.own && !l?.show ? "Draw around the thing first" : u && k <= 1 && !l?.smart ? "First show me where it is on another frame" : `${verb} ${Math.max(1, k)} ${k <= 1 ? "frame" : "frames"}`; })()}</button>}
           {has && l?.remove && !busy && <button type="button" className="fxp-quiet fxp-cancel" onClick={stopRemove}>Cancel</button>}
           {!has && busy && (putting !== null ? <Progress stage="edit" n={putCount} /> : <div className="fxp-next" role="status"><i className="fxb-spin" aria-hidden="true" /> {busy}</div>)}
           {done && !busy && <div className="fxp-done" role="status"><span>{done.text}</span>
@@ -1959,6 +2018,7 @@ body[data-multi-frame="on"] [data-workspace-tool] { outline: 1.5px solid var(--d
 /* THE MULTI-FRAME PANEL (top of the Properties panel): the app's own gray card, its own blue, its own buttons */
 .workspace-properties-scroll:not([data-workspace-right-panel-content="properties"]) > [data-multi-frame-panel] { display: none !important; }
 .fxp { box-sizing: border-box; margin: 0 0 14px; padding: 12px; display: flex; flex-direction: column; gap: 10px; border-radius: 12px; border: 1px solid var(--da-accent, #0066ff); background: var(--da-panel, #1a1a1e); color: var(--da-text, #f5f5f6); font: 13px/1.4 var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif); box-shadow: 0 0 18px rgba(0, 102, 255, .22); }
+.fxp-left { margin: -6px 0 0 28px; color: var(--da-muted, #b4b4bd); font-size: 12px; }
 .fxp-head { display: flex; align-items: center; gap: 8px; } .fxp-head strong { font-size: 15px; flex: 1 1 auto; } .fxp-head .fxb-icon { color: var(--da-link, #4d94ff); }
 .fxp-step { display: grid; grid-template-columns: 22px 1fr; gap: 10px; align-items: start; } .fxp-step > div { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .fxp-step > i { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 12px; font-weight: 700; background: var(--da-line, #2c2c32); color: var(--da-muted, #b4b4bd); }

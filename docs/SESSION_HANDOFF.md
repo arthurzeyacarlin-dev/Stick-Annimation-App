@@ -1,5 +1,43 @@
 # Session Handoff
 
+**THE GOAL FOR VERSION 1 (Oliver, Dec 2, 2026): easy editing. Read `docs/GOAL_V1_EASY_EDITING.md` before any editing or Multi-Frame work, and test it yourself in the Chrome browser.**
+
+## Dec 3, 22:45: NIGHT WORK (Oliver: "back in 8 hours, Arthur tests in the morning")
+TEST 18 deleted (Oliver's yes, 21 GB). Whole man in one colour (3b), whole man out (7d), words on frames X to Y (15), canvas + AI version together (23c), duplicates share pictures (22). Details: end of `EASY_EDITING_ROOT_CAUSES_DEC2.md`, rows in `V1_EDITING_LIST.md`. Installed in the app copy, not live. Arthur's clean test clip: CLAUDE TEST 24 for Arthur (127.0.0.1). My own: CLAUDE TEST 23 night. Next: 16 (timing), Watch/Export, 7d's ground line.
+
+## Dec 3, 2026, 19:55: the 5 faults of Arthur's own test are fixed
+Playing looks like the editor, erasing takes only the figure, moving and doubling work on any frame, the crystal stays whole, painting over a head recolours it. Root causes: last section of `EASY_EDITING_ROOT_CAUSES_DEC2.md`; list rows 8, 14b, 14c, 23c, 3b. Installed in the app copy, not live; in the private repository. Next: Arthur or Oliver tests again, then 3b, 23c, 15, 16, 7d. Disk 11 GB.
+
+## Dec 3, 2026, 17:55: move, resize, turn and duplicate on every frame work
+List row 8, with Lasso or Select and one button; tested in Chrome on 3 clips. Root causes of 9 faults found on the way and what is open: last section of `EASY_EDITING_ROOT_CAUSES_DEC2.md`. Installed in the app copy, not live; in the private repository. Arthur tests it on TEST 20 (127.0.0.1) and TEST 19 (localhost). Next: the 6 mine frames, 23c, then 15 (words over several frames), 16, 7d.
+
+## Dec 3, 2026, 16:10: saved to a private repository; untested rows tested
+Branch `easy-editing-dec3` is in the PRIVATE repository `diamond-work-private` (remote `private`); the app's own repository is PUBLIC, never push it there. Tested in Chrome: Fill on a head works (194 of 195), backpack partly, Lasso move or resize NO (row 8), words on one frame only (15), timing only as the last step with a new safety stop (16). Details: last section of `EASY_EDITING_ROOT_CAUSES_DEC2.md`. Next: row 8, then 7d, 15, 16; GIF, Pictures, W4, 14 still untested.
+
+## Dec 3, 2026, 15:25: big objects can be removed
+Oliver / Arthur: "Big objects". Works in Chrome on 2 clips (crystal 208 of 208 frames, whole trampoline 194 of 195), 15 of 17 offline; list rows 7, 7d, 7e; root causes: last section of `EASY_EDITING_ROOT_CAUSES_DEC2.md`. Installed in the app copy, not committed, not live. Arthur's TEST 13, 15, 16 were not changed; TEST 18 was undone, TEST 9 is left as proof. Next: row 6c, 22, 14b, 7d, NOT TESTED rows.
+
+## Dec 3, 2026, 13:00: Arthur's own two tests fixed
+Rubbed-out leg and claw joint work in Chrome (list rows 7b, 7c; root causes: last section of `EASY_EDITING_ROOT_CAUSES_DEC2.md`). Installed in the app copy, not committed, not live. Arthur's TEST 13 and 16 were not changed; my repeats are in TEST 15 (undone) and TEST 11 (joint left orange). Next: rows 6c, 7 (remove big objects), 22 (disk), NOT TESTED rows.
+
+## Dec 3, 2026, 12:25: memory fix installed and tested
+Oliver: "Right, Arthur had to leave ... go, you have my approval ... just proceed as needed" (11:16). Coloured clips: tab 7.0 -> 2.2 GB after an edit, freeze 30 -> 0.8 s; Redo bug fixed; numbers, code and traps in `docs/MEMORY_FIX_PLAN_DEC3.md`. Installed in the app copy, not committed, not live. Arthur did both tests at 10:31 and 10:34 before leaving but has not said how they felt: list rows 7b and 7c are what I saw. Next (PM's order): 7b and 7c, 6c, 22 (disk), NOT TESTED rows.
+
+## Dec 3, 2026, 10:15: memory cause found
+Coloured pictures are kept unpacked (1.7 GB more per edit). OK given 10:26, fix BUILT in the test copy, NOT installed, not tested in Chrome: `docs/MEMORY_FIX_PLAN_DEC3.md` (status on top). The week's work in `hand-editor` (81 changed files) is uncommitted and only on this Mac.
+
+## Dec 3, 2026, 08:45: export works, two people and a dark coloured clip work, Undo fixed for Background layers
+All in both copies, not committed, not live. Biggest new risk: browser memory on coloured clips (`V1_EDITING_LIST.md` row 23b). With coloured clips: close the Chrome tab after each test, watch the swap.
+
+## Dec 3, 2026, 07:55: answer key, scenery, drawing always adds
+Built in both copies (not committed, not live), tested in Chrome on CLAUDE TEST 13 and 16. The tracked list of what works and what doesn't: `V1_EDITING_LIST.md`. Details: last section of `EASY_EDITING_ROOT_CAUSES_DEC2.md`. Next: test every NOT TESTED row (export first), then things behind him, then dragon + horse with the answer key. The body reader may be changed again, but only by the key's rule.
+
+## Dec 3 (05:10) — EASY EDITING: ARMS, LEGS, HATS, SWORDS, SHOES, REPAIRS WORK IN THE APP COPY — READ FIRST
+
+Read the last section of `docs/EASY_EDITING_ROOT_CAUSES_DEC2.md` ("Night of Dec 3, part 2"): what works, numbers, what is open, undo. Uncommitted, not live.
+Waits on Arthur / Oliver: when to commit; any paid clip; which CLAUDE TEST copies may go; a rule for old versions on the disk.
+Arthur's one small test: open CLAUDE TEST 15 for Arthur in the app copy (port 58696), press play, then change one small thing himself.
+
 ## Nov 26 (08:46) — LIVE ON THE DIGITALOCEAN SERVER, NOTHING ON ARTHUR'S MAC — READ FIRST
 
 app.diamondanimator.com is served by the droplet `diamond-app` 45.55.215.235 (rented by dad's session "Diamond Animator live

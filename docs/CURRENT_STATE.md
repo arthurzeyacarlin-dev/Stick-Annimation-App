@@ -4,6 +4,14 @@
 
 **Easy editing, newest (Dec 3, 05:10):** in the app copy and the test copy only (not committed, not live) Multi-Frame puts one drawing or colour on every frame of a moving figure: hats, eyes, gloves, swords, shoes, arms and legs, through jumps and a flip; a repair on one frame works. Numbers, open items and undo: last section of `docs/EASY_EDITING_ROOT_CAUSES_DEC2.md`.
 
+## Dec 9, 2026 (afternoon): Website — opening-day email moved to Klaviyo and scheduled (website PM)
+
+Arthur said no dad and no card, so the opening-day email no longer needs Resend, Zero Trust or the admin page.
+
+- **Klaviyo, scheduled for Jan 1, 2027, 12:00 AM US Central:** "Opening day Jan 1: First 50 (25% code)" → segment of profiles with `da_first50` true who can get email (19 today: the 19 first-50 sign-ups were imported into list "First 50 (25% off)"); "Opening day Jan 1: Everyone else" → Email List + "Website sign-ups before Dec 1", minus that segment. Recipients picked at send time; Smart Sending off. Same words as the site's launch email; link app.diamondanimator.com/plans?code=…&from=launch_email.
+- **Website commit f7f891c (local, waiting for Arthur's OK to push):** every sign-up with a first-50 place now sends `da_first50` / `da_first50_place` to Klaviyo, so people who join before Jan 1 get the 25% email too. GO-LIVE.md says not to also press Send on the admin page, and to reschedule both campaigns if the date moves.
+- **Still needed, app side:** the app server's `DIAMOND_FIRST50_CODE` must equal the code in the email, or checkout rejects it.
+
 ## Dec 9, 2026 (evening): Website — Cloudflare settings started (website PM)
 
 On Arthur's go: the website's Cloudflare project now has `BETA_CODE` (Arthur's random 25% code, encrypted, not written anywhere else) and `ADMIN_EMAILS` (Arthur). They apply on the next deployment.

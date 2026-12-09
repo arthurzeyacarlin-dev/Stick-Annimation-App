@@ -4,6 +4,15 @@
 
 **Easy editing, newest (Dec 3, 05:10):** in the app copy and the test copy only (not committed, not live) Multi-Frame puts one drawing or colour on every frame of a moving figure: hats, eyes, gloves, swords, shoes, arms and legs, through jumps and a flip; a repair on one frame works. Numbers, open items and undo: last section of `docs/EASY_EDITING_ROOT_CAUSES_DEC2.md`.
 
+## Dec 9, 2026 (later): Website — the first-50 25% discount tested end to end (website PM)
+
+Tested only in copies, Stripe TEST mode, nothing live touched: the website's real sign-up and opening-day email code (52 sign-ups, a repeat, an unsubscribe, a test address) gave the code to exactly the right 49, none to #51+, nobody twice, admin lock held (23/23). The email's button kept the code through the app copy's sign-up; Basic $9.99 showed and charged $7.49, coupon `diamond-first50-25` until Dec 9 2027 in Stripe; the app's 39 money checks pass (wrong code, used up, trial ended, YouTube + first-50).
+
+- **Arthur chose a random code (Dec 9).** It is NOT written in any repo or doc. It goes in exactly two settings: the app server's `DIAMOND_FIRST50_CODE` and the website's Cloudflare `BETA_CODE`. Don't make it in Stripe by hand (the app makes it; a hand-made one breaks paying).
+- **Found:** the website's Cloudflare settings list is empty (no RESEND_API_KEY, UNSUBSCRIBE_SECRET, BETA_CODE, ADMIN_EMAILS, CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD), so no welcome email has ever been sent and the opening-day email can't go out yet. 19 of 50 spots were taken on Dec 9.
+- **Website commit:** `d090cf6` (docs/GO-LIVE.md: the code rule, never in Stripe by hand, the two admin-lock settings, launch-day checks).
+- **Open (dad/Arthur):** all those settings, Resend domain, and the app server's code setting before Jan 1.
+
 ## Dec 9, 2026: Website — the January 1 opening is ready, the site sells at zero (website PM, live)
 
 diamondanimator.com (diamond-website, commits `ff7434a`, `9997e8f`, `1ed74af` on main, live on Cloudflare). Website only; the app was not touched.

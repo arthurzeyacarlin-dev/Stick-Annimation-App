@@ -4,6 +4,18 @@
 
 **Easy editing, newest (Dec 3, 05:10):** in the app copy and the test copy only (not committed, not live) Multi-Frame puts one drawing or colour on every frame of a moving figure: hats, eyes, gloves, swords, shoes, arms and legs, through jumps and a flip; a repair on one frame works. Numbers, open items and undo: last section of `docs/EASY_EDITING_ROOT_CAUSES_DEC2.md`.
 
+## Dec 9, 2026: Website — the January 1 opening is ready, the site sells at zero (website PM, live)
+
+diamondanimator.com (diamond-website, commits `ff7434a`, `9997e8f`, `1ed74af` on main, live on Cloudflare). Website only; the app was not touched.
+
+- **Blog finished (Dec 8):** all 13 articles rebuilt in Arthur's style (hook, teach, story, soft offer; moving hand-coded examples plus honestly checked real AI clips). The last two: best software (`4e8f324`) and Chromebook (`7bf8764`).
+- **Opening-second switch fixed (Dec 8):** a rehearsal in a copy found that after zero every fresh page load showed the old "Reserve" buttons (the visitor's clock made React redraw the page and drop the switch). Fixed: the build's own time decides, and the switch holds. The date people read comes from one setting (`LAUNCH_ISO` in `config/site.ts`, Jan 1 2027 US Central midnight), so opening early or pushing the date is one change plus a rebuild.
+- **At zero the site sells, not trials (Arthur: "Stop thinking free trials… we're going to make money"):** Beta disappears; buttons say Get Diamond Animator; the header adds Log in; plan cards say Get Basic / Pro / Creator and open the app's plans page; the free trial is only a small "or try it free for 14 days". Before zero nothing changes (Beta, Reserve, countdown).
+- **Opening-day email (sent from the website's admin page at zero):** "Diamond Animator is open. Get it now", button to the app's plans page; the first 50 get the subject "your 25% off is ready" with their code already in the link (it lasts until their 14-day trial ends, the app's rule). `docs/GO-LIVE.md` launch-day steps now say January 1.
+- **Tab titles (Dec 9):** the Beta and Reserve pages' tab titles and Google text switch to "open, get it now" at zero too.
+- **Checked:** rehearsed in a copy with zero minutes ahead (Arthur watched it switch in Chrome), then on the live site with the clock set before and after Jan 1: desktop and iPhone; 79 website tests pass.
+- **Open (dad):** set `BETA_CODE` and `RESEND_API_KEY` in Cloudflare before Jan 1; a rebuild right after midnight (or a Cloudflare deploy hook for it) so Google gets the open version sooner.
+
 ## Dec 3, 2026, 22:45: whole man in one colour or out, words on many frames, light duplicates
 In the app copy (not live), tested in Chrome by the PM; rows 3b, 7d, 15, 22, 23c of `V1_EDITING_LIST.md`.
 

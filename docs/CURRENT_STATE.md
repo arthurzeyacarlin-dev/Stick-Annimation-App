@@ -4,6 +4,12 @@
 
 **Easy editing, newest (Dec 3, 05:10):** in the app copy and the test copy only (not committed, not live) Multi-Frame puts one drawing or colour on every frame of a moving figure: hats, eyes, gloves, swords, shoes, arms and legs, through jumps and a flip; a repair on one frame works. Numbers, open items and undo: last section of `docs/EASY_EDITING_ROOT_CAUSES_DEC2.md`.
 
+## Dec 9, 2026 (afternoon, later): 25% code ready end to end on the live servers (website PM, on Arthur's two OKs)
+
+- **Website f7f891c pushed and deployed:** sign-ups with a first-50 place now send `da_first50` / `da_first50_place` to Klaviyo, so people who join before Jan 1 get the scheduled 25% email. The deploy also applied the Cloudflare settings `BETA_CODE` and `ADMIN_EMAILS`.
+- **App server (droplet 45.55.215.235):** `DIAMOND_FIRST50_CODE` held an older 12-character code; it now holds Arthur's Dec 9 code (same as the website and the Klaviyo email). The old file is kept as `/srv/diamond/settings.env.bak-dec9-first50`. Only the app container was recreated (`up -d --no-deps app`, no rebuild, same version); healthy again in under 20 s; the email's link `/plans?code=…` answers. Stripe makes the new promotion code itself on its first use (50 uses, 12 months, 25%).
+- **Opening day is now fully set:** two Klaviyo campaigns scheduled Jan 1, 2027 00:00 US Central. If the date moves, reschedule both.
+
 ## Dec 9, 2026 (afternoon): Website — opening-day email moved to Klaviyo and scheduled (website PM)
 
 Arthur said no dad and no card, so the opening-day email no longer needs Resend, Zero Trust or the admin page.

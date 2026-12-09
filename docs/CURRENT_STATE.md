@@ -4,6 +4,13 @@
 
 **Easy editing, newest (Dec 3, 05:10):** in the app copy and the test copy only (not committed, not live) Multi-Frame puts one drawing or colour on every frame of a moving figure: hats, eyes, gloves, swords, shoes, arms and legs, through jumps and a flip; a repair on one frame works. Numbers, open items and undo: last section of `docs/EASY_EDITING_ROOT_CAUSES_DEC2.md`.
 
+## Dec 9, 2026 (evening): Website — Cloudflare settings started (website PM)
+
+On Arthur's go: the website's Cloudflare project now has `BETA_CODE` (Arthur's random 25% code, encrypted, not written anywhere else) and `ADMIN_EMAILS` (Arthur). They apply on the next deployment.
+
+- **Blocked on dad (needs a card or his accounts, Claude may not do these):** Zero Trust Free plan asks for a card even at $0 — without it the admin page (and its Send button) refuses everyone; a Resend account + diamondanimator.com verified + its key in `RESEND_API_KEY`; a long random `UNSUBSCRIBE_SECRET`; the app server's `DIAMOND_FIRST50_CODE` = the same code (app side).
+- **After those:** Claude makes the Access application for /admin and /api/admin, fills `CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD`, adds Resend's DNS records, redeploys and presses Dry run.
+
 ## Dec 9, 2026 (later): Website — the first-50 25% discount tested end to end (website PM)
 
 Tested only in copies, Stripe TEST mode, nothing live touched: the website's real sign-up and opening-day email code (52 sign-ups, a repeat, an unsubscribe, a test address) gave the code to exactly the right 49, none to #51+, nobody twice, admin lock held (23/23). The email's button kept the code through the app copy's sign-up; Basic $9.99 showed and charged $7.49, coupon `diamond-first50-25` until Dec 9 2027 in Stripe; the app's 39 money checks pass (wrong code, used up, trial ended, YouTube + first-50).

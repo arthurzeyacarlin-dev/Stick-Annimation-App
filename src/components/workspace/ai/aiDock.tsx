@@ -18,8 +18,11 @@ import { useAccountSession } from "@/src/components/account/AccountSessionProvid
 import { ShowcaseReel } from "@/src/components/auth/AuthShowcase";
 import { TestimonialAsk } from "@/src/components/testimonials/TestimonialAsk";
 import { brainSay } from "@/src/lib/learn/teach";
-import { FIX_FRAMES_EVENT, openFixFrames } from "@/src/lib/ai/v1Animator/v1FixEvent";
+import { FIX_FRAMES_EVENT } from "@/src/lib/ai/v1Animator/v1FixEvent";
 import { FlowStrip } from "./FlowStrip";
+import { WorkBar } from "@/src/components/ui/WorkBar";
+import { ActivityWords } from "@/src/components/assistant/AssistantText";
+import { gentleBarPct } from "./v1/v1AnimatorController.ts";
 
 export type AiLayout = "panel" | "spot";
 const DOCK_EVENT = "diamond-ai-dock";
@@ -68,14 +71,14 @@ function statusWords(s: AiStatus | null): { text: string; tone: "work" | "ready"
   if ((s.busy === "running" || s.busy === "finishing") && typeof s.pct === "number" && s.pct >= 99.5) return { text: "Putting it on the canvas…", tone: "work" };
   if (s.busy === "running" || s.busy === "finishing") {
     const part = s.part && s.part[1] > 1 ? ` · part ${s.part[0]} of ${s.part[1]}` : "";
-    return { text: `Animating${typeof s.pct === "number" ? ` · ${Math.round(s.pct)}%` : "…"}${part}`, tone: "work" };
+    return { text: `Animating${typeof s.pct === "number" ? ` · ${Math.round(gentleBarPct(s.pct, 0))}%` : "…"}${part}`, tone: "work" };
   }
   if (s.busy === "placing" || s.busy === "switching") return { text: "Putting it on the canvas…", tone: "work" };
   if (s.busy === "cancelling") return { text: "Stopping…", tone: "work" };
-  if (s.waiting) return { text: "Your plan is ready · press Animate", tone: "ready" };
+  if (s.waiting) return { text: "Your plan is ready · change it or say yes", tone: "ready" };   // (Dec 13, Arthur: changing the plan must feel as easy as Animate)
   return null;
 }
-const animatingPct = (s: AiStatus | null) => (s && typeof s.pct === "number" && (s.busy === "running" || s.busy === "finishing") ? Math.max(2, Math.min(100, s.pct)) : null);
+const animatingPct = (s: AiStatus | null) => (s && typeof s.pct === "number" && (s.busy === "running" || s.busy === "finishing") ? gentleBarPct(s.pct, 0) : null);   // (Dec 12) the same number as the chat's own bar
 
 // (Nov 23) a NEW animation really landed: it was being animated, the work is over, and the canvas shows a new version.
 // (Undo / Redo / reopening a project also place a version, but they never animate, so they never count; a failed run
@@ -170,12 +173,12 @@ export function AiTopBarSlot() {
       data-state={words ? words.tone : done ? "done" : undefined}>
       <span className="ai-top-spark"><Spark size={13} /></span>
       {words
-        ? <span className="ai-top-text"><span className="ai-top-dot" aria-hidden="true" />{words.text}</span>
+        ? <span className="ai-top-text">{words.tone === "work" ? <ActivityWords label={words.text} /> : <><span className="ai-top-dot" aria-hidden="true" />{words.text}</>}</span>
         : done
           ? <span className="ai-top-text"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 12 12" style={{ flexShrink: 0 }}><path d="M2.5 6.2 5 8.6l4.6-5" stroke="currentColor" strokeWidth="1.7" fill="none" strokeLinecap="round" strokeLinejoin="round" /></svg>Done · it&apos;s on your canvas</span>
-          : <span className="ai-top-text ai-top-placeholder">{status?.hasAnimation ? "Say what to change, or make another…" : "Type what you want to see — AI animates it"}</span>}
+          : <span className="ai-top-text ai-top-placeholder">{(status?.placed ?? 0) > 0 ? "Say what to change, or make another…" : "Type what you want to see — AI animates it"}</span>}
       <kbd>{mac ? "⌘" : "Ctrl"} K</kbd>
-      {pct !== null && <span className="ai-field-progress" aria-hidden="true"><span style={{ width: `${pct}%` }} /></span>}
+      {words?.tone === "work" && <span className="ai-field-progress" aria-hidden="true"><WorkBar pct={pct} size="thin" /></span>}
     </button>
     {/* (Nov 23, Arthur: "Oh, I can see AI credits here") the credits circle beside it, the same one as on Home */}
     <CreditRing busy={Boolean(status?.busy)} showNumber size={16} tip="below" className="ai-top-ring" />
@@ -184,7 +187,7 @@ export function AiTopBarSlot() {
 }
 
 // ---- the command itself: big and centred over the editor
-export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout; onPlay?: () => void; onExport?: () => void }) {
+export function AiAnimatorDock({ layout, drawnFrames, onPlay, onExport }: { layout: AiLayout; drawnFrames: number; onPlay?: () => void; onExport?: () => void }) {
   useEffect(() => { slotsOf().current = layout; placeHost(); }, [layout]);
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
@@ -310,8 +313,8 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
     <>
       <style>{aiDockStyles}</style>
       {/* (Nov 29, Arthur: "I still don't know the flow") the flow, always on the screen, as the buttons that do it */}
-      {mounted && <FlowStrip hasAnimation={Boolean(status?.hasAnimation)} busy={Boolean(status?.busy)} hidden={open}
-        onAnimate={openAiAnimator} onByHand={() => openFixFrames()} onLonger={() => { prefillAiAnimator("Then "); openAiAnimator(); }} onExport={onExport}/>}
+      {mounted && <FlowStrip drawnFrames={drawnFrames} byAi={(status?.placed ?? 0) > 0} making={isMaking(status)} changed={(status?.placed ?? 0) > 1} hidden={open}
+        onAnimate={openAiAnimator} onByHand={() => window.dispatchEvent(new Event("diamond:multi-frame-on"))} onLonger={() => { prefillAiAnimator("Then "); openAiAnimator(); }} onExport={onExport}/>}
       {createPortal(
         <div className={workspaceThemeStyles.workspace} style={{ display: "contents" }}>
           <div className="ai-spot-scrim" data-open={open ? "true" : undefined} onPointerDown={(e) => { if (e.target === e.currentTarget) setOpen(false); }}>
@@ -320,10 +323,10 @@ export function AiAnimatorDock({ layout, onPlay, onExport }: { layout: AiLayout;
               {/* (Nov 23, Arthur: "I don't want it to sound like AI Animator anymore"; the X = the app's one close X) */}
               <header className="ai-spot-head" data-workspace-theme-exempt="">
                 <span className="ai-spot-logo" aria-hidden="true"><DiamondLogo size={18} /></span>
-                <span className="ai-spot-status" data-tone={words ? words.tone : "idle"}><span className="ai-top-dot" aria-hidden="true" />{words ? words.text.toLowerCase() : "ready"}</span>
+                <span className="ai-spot-status" data-tone={words ? words.tone : "idle"}>{words?.tone !== "work" && <span className="ai-top-dot" aria-hidden="true" />}{words ? words.text.toLowerCase() : "ready"}</span>
                 <CloseButton label="Close" onClick={() => setOpen(false)} className="ai-spot-close" />
               </header>
-              <div className="ai-spot-line" data-mode={pct !== null ? "progress" : working ? "work" : undefined} aria-hidden="true">{pct !== null && <span style={{ width: `${pct}%` }} />}</div>
+              <div className="ai-spot-line" data-mode={pct !== null ? "progress" : working ? "work" : undefined} aria-hidden="true">{(pct !== null || working) && <WorkBar pct={pct} size="thin" />}</div>
               {/* (Nov 23) proof before the first word: real clips made by typing here (only while the window is open, so nothing
                   plays in the background) */}
               {open && status?.fresh && <div className="ai-spot-proof"><ShowcaseReel variant="window" /></div>}
@@ -377,11 +380,9 @@ const aiDockStyles = `
 .ai-top-placeholder { color: inherit; }
 .ai-top-field[data-state="done"] .ai-top-text { color: #fff; }
 .ai-top-field kbd, .ai-spot-hints kbd { font: inherit; font-size: 11px; line-height: 16px; color: var(--da-muted, #a3a3ab); border: 1px solid var(--da-border, #2c2c32); border-radius: 6px; padding: 1px 6px; background: var(--da-panel, #1a1a1e); }
-.ai-top-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--da-text-2, #d2d2d7); flex-shrink: 0; animation: ai-pulse 1.4s ease-in-out infinite; }
-[data-state="ready"] .ai-top-dot, [data-tone="ready"] .ai-top-dot { background: var(--da-accent, #0066ff); animation: none; }
-.ai-field-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--da-line, #2c2c32); pointer-events: none; }
-.ai-field-progress > span, .ai-spot-line > span { display: block; height: 100%; background: var(--da-accent, #0066ff); transition: width .4s ease; }
-@keyframes ai-pulse { 50% { opacity: .3; } }
+.ai-top-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--da-text-2, #d2d2d7); flex-shrink: 0; }
+[data-state="ready"] .ai-top-dot, [data-tone="ready"] .ai-top-dot { background: var(--da-accent, #0066ff); }
+.ai-field-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; pointer-events: none; }
 
 /* ---- the command: centred over a dimmed editor */
 .ai-spot-scrim { position: fixed; inset: 0; z-index: 1200; display: flex; justify-content: center; align-items: flex-start; padding: 7vh 16px 4vh;
@@ -398,12 +399,9 @@ const aiDockStyles = `
   font-size: 12px; font-weight: 500; color: var(--da-text-2, #d2d2d7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .ai-spot-head .ai-spot-close { margin-left: auto !important; }
 
-/* the line under the head: still when idle, a moving sweep while he thinks, the blue bar while he animates */
+/* the line under the head: still when idle, the app's one loading bar while he works (ui/WorkBar.tsx) */
 .ai-spot-line { position: relative; height: 1px; flex-shrink: 0; background: var(--da-line, #2c2c32); overflow: hidden; }
 .ai-spot-line[data-mode] { height: 2px; }
-.ai-spot-line[data-mode="work"]::after { content: ""; position: absolute; inset: 0; width: 34%;
-  background: linear-gradient(90deg, transparent, rgba(255,255,255,.75), transparent); animation: ai-sweep 1.3s ease-in-out infinite; }
-@keyframes ai-sweep { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
 
 /* the AI panel inside: the chat in the middle, the message box at the bottom */
 .ai-spot .workspace-ai-panel-shell { background: transparent !important; position: static !important; height: auto !important; min-height: 0 !important; border: 0 !important;
@@ -431,24 +429,25 @@ const aiDockStyles = `
 .ai-spot .drawing-ai-cost { margin-top: 4px; }
 
 /* ---- the command terminal feel (Arthur: "like a terminal: simple, professional, powerful" - not another chat) */
-.ai-spot { --ai-mono: var(--font-geist-mono, ui-monospace, "SF Mono", Menlo, monospace); background: #141417; }
+/* (Dec 14, Arthur: "it looks different from everywhere else in the app") the app's own font here too; only the layout stays */
+.ai-spot { --ai-mono: inherit; background: #141417; }
 .ai-spot-head { border-bottom: 0; }
 .ai-spot-status { font-family: var(--ai-mono); font-size: 12px; letter-spacing: 0; background: transparent; border: 0; padding: 0 4px; height: auto; color: var(--da-muted, #a3a3ab); }
 .ai-spot-status[data-tone="work"] { color: var(--da-text-2, #d2d2d7); }
 .ai-spot-status[data-tone="ready"] { color: #fff; }
-.ai-spot-status[data-tone="idle"] .ai-top-dot { background: #3ccf7a; animation: none; }
+.ai-spot-status[data-tone="idle"] .ai-top-dot { background: #3ccf7a; }
 .ai-spot .workspace-ai-messages-scroll { font-size: 14px; }
 /* his commands: a prompt line, not a chat bubble */
-.ai-spot .v1-user { align-self: stretch !important; max-width: none !important; padding: 2px 0 !important; border-radius: 0 !important; background: transparent !important;
-  font-family: var(--ai-mono); font-size: 13.5px !important; line-height: 1.55 !important; color: #fff !important; }
-.ai-spot .v1-user::before { content: "› "; color: var(--da-muted, #a3a3ab); font-weight: 600; }
+/* (Dec 14, Arthur: "I don't know which message is mine... they blend in") his messages: a clear bubble on the right, the same as Help's */
+.ai-spot .v1-user { align-self: flex-end !important; max-width: 78% !important; padding: 10px 14px !important; border-radius: 14px 14px 4px 14px !important; background: #2c2c31 !important;
+  font-size: 14px !important; line-height: 1.5 !important; color: #fff !important; }
 .ai-spot .v1-copy { display: none !important; }
 /* the input: one prompt line at the bottom */
 .ai-spot .workspace-ai-composer-slot { padding: 0 !important; border-top: 1px solid var(--da-line, #2c2c32); background: #111113 !important; }
 .ai-spot .workspace-ai-composer-slot > :not(form) { margin: 12px 20px 0; }
 .ai-spot form[aria-label="AI Animator message composer"] { display: flex !important; flex-direction: row !important; align-items: flex-start !important; gap: 10px !important;
   border: 0 !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important; padding: 14px 14px 12px 20px !important; min-height: 0 !important; }
-.ai-spot form[aria-label="AI Animator message composer"]::before { content: "›"; font-family: var(--ai-mono); font-size: 18px; line-height: 24px; font-weight: 600; color: #fff; flex: 0 0 auto; }
+.ai-spot form[aria-label="AI Animator message composer"]::before { content: none; }
 .ai-spot form[aria-label="AI Animator message composer"] textarea { flex: 1 1 0 !important; width: auto !important; min-width: 0; font-family: var(--ai-mono) !important; font-size: 14px !important; line-height: 24px !important;
   min-height: 48px !important; max-height: 168px; padding: 0 !important; caret-color: #fff; border: 0 !important; outline: none !important; box-shadow: none !important; background: transparent !important; }
 .ai-spot form[aria-label="AI Animator message composer"] textarea::placeholder { color: #6e6e76; }
@@ -468,7 +467,7 @@ const aiDockStyles = `
 .ai-spot .drawing-ai-empty-text { color: var(--da-muted, #a3a3ab) !important; }
 .ai-spot .drawing-ai-examples { justify-content: flex-start !important; flex-direction: row !important; flex-wrap: wrap !important; }
 .ai-spot .drawing-ai-examples button { font-family: var(--ai-mono) !important; font-size: 12.5px !important; }
-.ai-spot .drawing-ai-examples button::before { content: "›" !important; width: auto !important; height: auto !important; flex: 0 0 auto !important; background: none !important; -webkit-mask: none !important; mask: none !important; font-weight: 600; color: var(--da-muted, #a3a3ab); }
+.ai-spot .drawing-ai-examples button::before { content: none !important; width: auto !important; height: auto !important; flex: 0 0 auto !important; background: none !important; -webkit-mask: none !important; mask: none !important; font-weight: 600; color: var(--da-muted, #a3a3ab); }
 .ai-spot .drawing-ai-examples button:hover:enabled::before { color: #fff; }
 .ai-spot .drawing-ai-cost { font-family: var(--ai-mono); font-size: 11.5px !important; color: var(--da-muted, #a3a3ab) !important; }
 .ai-spot-proof { flex-shrink: 0; padding: 18px 28px 0; }
@@ -483,7 +482,7 @@ const aiDockStyles = `
 .ai-spot [class*="dictationPanel"] [class*="waveform"] { height: 38px !important; }
 .ai-spot [class*="dictationPanel"] [class*="waveform"] span { background: #fff !important; height: calc(4px + var(--wave, 0) * 34px) !important; }
 /* (Nov 23) his words and the answers read like one session: the same type, no bubbles */
-.ai-spot .v1-reply { font-family: var(--ai-mono); font-size: 13px !important; line-height: 1.65 !important; color: #c8c8ce !important; max-width: 100% !important; }
+.ai-spot .v1-reply { font-size: 14px !important; line-height: 1.6 !important; color: #c8c8ce !important; max-width: 100% !important; }
 .ai-spot .v1-reply strong, .ai-spot .v1-reply h4 { color: #fff !important; }
 .ai-spot .v1-note, .ai-spot .v1-error, .ai-spot .v1-activity { font-family: var(--ai-mono); font-size: 12px !important; }
 .ai-spot [class*="effortButton"] { font-family: var(--ai-mono); }

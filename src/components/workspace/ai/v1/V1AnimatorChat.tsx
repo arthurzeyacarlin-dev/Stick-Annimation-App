@@ -2,6 +2,8 @@
 
 import { smallPosterFrom, writeHomePoster } from "@/src/components/project-library/homePosterStore";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { DropLook } from "@/src/components/ui/DropLook";
 import type { FormEvent, KeyboardEvent, ReactNode, RefObject } from "react";
 import { DiamondLogo } from "@/src/components/chrome/DiamondLogo";
 import { ChatDictateButton, ChatDictationPanel, ChatDictationStatus, ChatEffortPicker, ChatSendButton, ChatToolsRow, chatComposerStyles, type ChatEffort } from "@/src/components/ui/ChatComposerParts";
@@ -16,6 +18,8 @@ const LOOK_WORDS = /\b(colou?rs?|red|blue|green|yellow|orange|purple|pink|black|
 import { V1FixBar } from "./V1FixBar";
 import { createV1CanvasPlacer, V1_LAYER_NAME } from "./v1CanvasPlacer.ts";
 import { makeV1CanvasPicture, makeV1ContactSheet, makeV1GroundLines } from "./v1CanvasPicture.ts";
+import { MAX_SHOTS, screenshotPicture, screenshotsPicture } from "./v1Screenshot";
+import type { V1CanvasPicture } from "@/src/lib/ai/v1Animator/v1AnimatorContract";
 import type { V1GroundRule } from "@/src/lib/ai/v1Animator/v1PageFit";
 import type { V1CanvasLimits } from "@/src/lib/ai/v1Animator/v1AnimatorContract";
 import { V1AnimatorThread, v1LineIdFromReply, v1ThreadStyles, type V1ReplyComponent } from "./V1AnimatorThread";
@@ -119,7 +123,7 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
   // One controller per project (a new project = a new chat; the canvas layer it made stays a normal layer).
   useEffect(() => {
     placer.forget();
-    const controller = new V1AnimatorController({ projectId, copiedFrom, canvasFps: () => bridgeRef.current.info()?.fps ?? null, page: () => bridgeRef.current.pageSize?.() ?? null, fetch: (url, init) => fetch(url, init), place: placer, holds: (layerId) => (bridgeRef.current.hasLayer ? bridgeRef.current.hasLayer(layerId) : null), savedAt: () => bridgeRef.current.savedAt?.() ?? null, kept: {
+    const controller = new V1AnimatorController({ projectId, copiedFrom, selfReview: true, canvasFps: () => bridgeRef.current.info()?.fps ?? null, page: () => bridgeRef.current.pageSize?.() ?? null, fetch: (url, init) => fetch(url, init), place: placer, holds: (layerId) => (bridgeRef.current.hasLayer ? bridgeRef.current.hasLayer(layerId) : null), savedAt: () => bridgeRef.current.savedAt?.() ?? null, kept: {
       read: () => { try { const v = JSON.parse(window.localStorage.getItem(`diamond-ai-saved-version:${projectId}`) ?? "null"); return v && Number.isFinite(v.n) && Number.isFinite(v.at) ? { n: Number(v.n), at: Number(v.at) } : null; } catch { return null; } },
       write: (note) => { try { window.localStorage.setItem(`diamond-ai-saved-version:${projectId}`, JSON.stringify(note)); } catch { /* a blocked store: as before */ } },
     }, clear: (scope, layer) => placer.clearCanvas(scope, layer),
@@ -127,6 +131,8 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
       // of his drawing read for the AI (on a phone that reading froze the page for almost a second before anything showed).
       // The pictures themselves are read exactly as before.
       picture: async (limits, aiLayerId) => { await shownOnScreen(); return picture(limits, aiLayerId); },
+      // (Dec 13, Arthur's loop) the timeline's last drawn frame, every layer, as ONE picture + where it is
+      lastFrame: (limits) => { const got = bridgeRef.current.lastFrame?.(); const pic = got ? makeV1CanvasPicture(got.bitmaps, got.canvas, got.map, limits) : null; return got && pic ? { index: got.index, picture: pic } : null; },
       sheet: async (limits) => { await shownOnScreen(); return sheet(limits); },
       ground, onChange: setState, onCreditsRefused: () => { announceAccountPlanChanged(); setRefused(true); },
       live: { everyMs: 600 } });   // (Nov 17, Part 2) his words show as he writes them
@@ -172,11 +178,13 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
     const asked = [...state.lines].reverse().find((l) => l.kind === "user")?.text ?? "";
     const fix = fresh.find((l): l is Extract<V1ChatLine, { kind: "handfix" }> => l.kind === "handfix")?.fix ?? null;
     const said = fresh.find((l): l is Extract<V1ChatLine, { kind: "ai" }> => l.kind === "ai" && l.tone !== "error")?.text ?? "";
-    const cant = /how things look stays the same/i.test(said) || (LOOK_WORDS.test(asked) && /\b(can['’]?t|cannot|can not|not able|isn['’]?t possible)\b/i.test(said));
+    // (Dec 13, seen: a role message naming his hero's colours + "this app can't make sound" showed the Multi-Frame card with nothing made yet)
+    // the card is about changing an animation that is THERE: never before one exists
+    const cant = Boolean(state.animationId) && (/how things look stays the same/i.test(said) || (LOOK_WORDS.test(asked) && /\b(can['’]?t|cannot|can not|not able|isn['’]?t possible)\b/i.test(said)));
     if (!cant && !(fix && fix.recommend === "hand" && !fix.remake)) return;
     sentAfter.current = null;
     brainSay({ kind: "ai-cant", fromFrame: fix?.fromFrame ?? null, toFrame: fix?.toFrame ?? null });
-  }, [state.lines]);
+  }, [state.lines, state.animationId]);
   // (Dec 4) a red line after something he asked: the teaching brain says what to do (money is never a puzzle: the exact number)
   const heardUpTo = useRef<number | null>(null);
   useEffect(() => {
@@ -184,17 +192,71 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
     for (const l of state.lines) {
       if (l.id <= from || l.kind !== "ai" || l.tone !== "error") continue;
       heardUpTo.current = l.id;
-      const cost = /costs ([\d,]+) credits?\b.*?([\d,]+) credits? left/i.exec(l.text);
-      if (cost) brainSay({ kind: "credits-short", need: Number(cost[1].replace(/,/g, "")) - Number(cost[2].replace(/,/g, "")) });
+      const cost = /costs ([\d,]+) credits?\b.*?([\d,]+) credits? left/i.exec(l.text), held = /\(([\d,]+) of them are held/i.exec(l.text);
+      if (cost) brainSay({ kind: "credits-short", need: Number(cost[1].replace(/,/g, "")) - Number(cost[2].replace(/,/g, "")) + Number((held?.[1] ?? "0").replace(/,/g, "")) });
       else if (/confirm your email/i.test(l.text)) brainSay({ kind: "confirm-email" });
       else if (!/trial has ended|plan has ended|payment|today's limit|free trial|already had/i.test(l.text)) brainSay({ kind: "ai-failed" });
     }
   }, [state.lines]);
   const heardFromNow = () => { heardUpTo.current = state.lines.reduce((top, l) => Math.max(top, l.id), 0); setRefused(false); };
+  // (Dec 13, Arthur: "I want to be able to drop on screenshots") paste, drop or pick a picture: the AI sees it with this message
+  // (Dec 14, Arthur: "post more than one screenshot") up to 4; they go to the AI together as one numbered picture (v1Screenshot.ts)
+  const [shots, setShots] = useState<{ file: Blob; preview: string }[]>([]);
+  const shot = shots.length > 0;
+  const [shotNote, setShotNote] = useState<string | null>(null);
+  const [shotDrag, setShotDrag] = useState(false);
+  const shotFile = useRef<HTMLInputElement | null>(null);
+  // (Dec 13 15:00, Arthur: "you can't see it glowing. How do I know to drop it in?") the moment a picture is dragged ANYWHERE over the app,
+  // the whole AI window lights up as the place to drop it, and a drop anywhere on that window is taken (not only on the message box).
+  const [dropWin, setDropWin] = useState<HTMLElement | null>(null);
+  const [shotOver, setShotOver] = useState(false);
+  const takeShotRef = useRef<(file: Blob | null | undefined) => void>(() => {});
+  useEffect(() => {
+    if (readOnly) return;
+    const slot = composerRef.current?.closest(".workspace-ai-composer-slot"); const win = (slot?.closest("section.ai-spot, [role=\"dialog\"]") ?? slot?.parentElement) as HTMLElement | null | undefined;   // (the AI window itself: the rounded card)
+    if (!win) return;
+    setDropWin(win); win.setAttribute("data-ai-drop-zone", "");
+    if (getComputedStyle(win).position === "static") win.style.position = "relative";
+    const files = (event: DragEvent) => Boolean(event.dataTransfer && [...event.dataTransfer.types].includes("Files"));
+    let depth = 0;
+    const enter = (event: DragEvent) => { if (!files(event)) return; depth += 1; setShotDrag(true); };
+    const leave = (event: DragEvent) => { if (!files(event)) return; depth = Math.max(0, depth - 1); if (depth === 0 || !event.relatedTarget) { depth = 0; setShotDrag(false); setShotOver(false); } };
+    const end = () => { depth = 0; setShotDrag(false); setShotOver(false); };
+    const over = (event: DragEvent) => { if (!files(event)) return; event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = "copy"; setShotOver(true); };
+    const out = (event: DragEvent) => { if (!win.contains(event.relatedTarget as Node | null)) setShotOver(false); };
+    const drop = (event: DragEvent) => { if (!files(event)) return; event.preventDefault(); end(); const pics = [...(event.dataTransfer?.files ?? [])].filter((f) => f.type.startsWith("image/")); if (pics.length) pics.forEach((f) => takeShotRef.current(f)); else setShotNote("Only pictures can be dropped here (PNG, JPG or WebP)."); };
+    window.addEventListener("dragenter", enter); window.addEventListener("dragleave", leave); window.addEventListener("drop", end); window.addEventListener("dragend", end);
+    win.addEventListener("dragover", over); win.addEventListener("dragleave", out); win.addEventListener("drop", drop);
+    return () => {
+      window.removeEventListener("dragenter", enter); window.removeEventListener("dragleave", leave); window.removeEventListener("drop", end); window.removeEventListener("dragend", end);
+      win.removeEventListener("dragover", over); win.removeEventListener("dragleave", out); win.removeEventListener("drop", drop); win.removeAttribute("data-ai-drop-zone");
+    };
+  }, [readOnly]);
+  const takeShot = useCallback(async (file: Blob | null | undefined) => {
+    const limits = controllerRef.current?.pictureLimits;
+    if (!file || !limits) return false;
+    const made = await screenshotPicture(file, limits);
+    if (!made) { setShotNote("That picture couldn't be used. Try a PNG or JPG screenshot."); return true; }
+    let full = false;
+    setShots((s) => { if (s.length >= MAX_SHOTS) { full = true; return s; } return [...s, { file, preview: made.preview }]; });
+    setShotNote(full ? `Up to ${MAX_SHOTS} pictures at a time.` : null);
+    return true;
+  }, []);
+  takeShotRef.current = (file) => { void takeShot(file); };
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const message = input.trim();
+    const message = input.trim() || (shot ? (shots.length > 1 ? `Here are ${shots.length} screenshots.` : "Here's a screenshot.") : "");
     if (!message || aiBusy || readOnly || waiting) return;
+    if (shot && !state.busy) {
+      const limits = controllerRef.current?.pictureLimits; const files = shots.map((s) => s.file);
+      setShots([]);
+      void (async () => {
+        const pic = limits ? await screenshotsPicture(files, limits) : null;
+        if (!pic) { setShotNote("Those pictures couldn't be used. Try PNG or JPG screenshots."); return; }
+        sentAfter.current = state.lines.reduce((top, l) => Math.max(top, l.id), 0); heardFromNow(); brainSay({ kind: "ai-sent", text: message }); onInputChange(""); onSent(); void controllerRef.current?.send(message, effort, pic);
+      })();
+      return;
+    }
     sentAfter.current = state.lines.reduce((top, l) => Math.max(top, l.id), 0);
     heardFromNow(); brainSay({ kind: "ai-sent", text: message });
     onInputChange(""); onSent();
@@ -293,17 +355,24 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
         </>}
         composer={<>
           {outOfCredits && <V1OutOfCreditsCard view={outOfCredits} />}
-          <form onSubmit={submit} className={`${chatComposerStyles.box} ${chatComposerStyles.compact} ${chatComposerStyles.quiet}`} aria-label="AI Animator message composer">
-          <textarea ref={composerRef} aria-label="Message AI Animator" value={input} onChange={(event) => onInputChange(event.target.value)} onKeyDown={handleKeyDown} placeholder={placeholder} disabled={aiBusy || readOnly} rows={2} />
+          <form onSubmit={submit} className={`${chatComposerStyles.box} ${chatComposerStyles.compact} ${chatComposerStyles.quiet}`} aria-label="AI Animator message composer" data-shot-drag={shotDrag ? "" : undefined}>
+          {shotDrag && dropWin && createPortal(<div className="v1-shot-drop" aria-hidden="true"><DropLook title="Drop your picture here" hint="The AI Animator sees it with your message" /></div>, dropWin)}
+          {shot && <div className="v1-shot-tray" data-v1-shot="">{shots.map((s, n) => <div className="v1-shot-card" key={s.preview.length + ":" + n}><img src={s.preview} alt={`Picture ${n + 1}, sent with your next message`} /><button type="button" aria-label={`Remove picture ${n + 1}`} title="Remove" onClick={() => setShots((all) => all.filter((_, i) => i !== n))}><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round"><path d="M6 6l12 12M18 6 6 18" /></svg></button></div>)}</div>}
+          {shotNote && <p className="v1-shot-note" role="status">{shotNote}</p>}
+          <textarea ref={composerRef} aria-label="Message AI Animator" value={input} onChange={(event) => onInputChange(event.target.value)} onKeyDown={handleKeyDown} placeholder={placeholder} disabled={aiBusy || readOnly} rows={2}
+            onPaste={(event) => { const pics = [...event.clipboardData.items].filter((i) => i.type.startsWith("image/")).map((i) => i.getAsFile()).filter((f): f is File => Boolean(f)); if (pics.length) { event.preventDefault(); pics.forEach((f) => void takeShot(f)); } }}
+            />
+          <input ref={shotFile} type="file" accept="image/png,image/jpeg,image/webp" multiple hidden onChange={(event) => { [...(event.target.files ?? [])].forEach((f) => void takeShot(f)); event.target.value = ""; }} />
           {dictationActive
             ? <ChatDictationPanel dictation={dictation} onCancel={onDictateCancel} onStop={onDictateStop} />
             : <ChatToolsRow
-              left={<ChatEffortPicker value={effort} onChange={chooseEffort} disabled={aiBusy || readOnly} />}
+              left={<div style={{ display: "flex", gap: 6, alignItems: "center", minWidth: 0 }}><ChatEffortPicker value={effort} onChange={chooseEffort} disabled={aiBusy || readOnly} /></div>}
               right={<>
                 <CreditRing busy={aiBusy} />
+                <button type="button" className="v1-shot-add" aria-label="Add a picture" title="Add pictures or screenshots, up to 4 (you can also paste or drop them here)" disabled={aiBusy || readOnly} onClick={() => shotFile.current?.click()}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h7" /><circle cx="8.5" cy="9.5" r="1.5" /><path d="m21 15-4.5-4.5L7 20" /><path d="M16 5h6M19 2v6" /></svg></button>
                 <ChatDictateButton disabled={dictationActive || aiBusy || readOnly} onClick={onDictateStart} />
                 {/* (Cancel lives in the Animating card, Nov 1) */}
-                <ChatSendButton disabled={!input.trim() || aiBusy || readOnly || Boolean(waiting)} />
+                <ChatSendButton disabled={(!input.trim() && !shot) || aiBusy || readOnly || Boolean(waiting)} />
               </>}
             />}
           <ChatDictationStatus dictation={dictation} />

@@ -511,11 +511,6 @@
 
 .progressTop { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; color: var(--da-text, #f5f5f6); font-size: 14px; font-weight: 600; }
 .progressTop strong { color: #d2d2d7; font-variant-numeric: tabular-nums; }
-.progressBar { position: relative; height: 10px; border-radius: 999px; background: #1a1a1e; box-shadow: none; overflow: hidden; }
-.progressBar i { position: absolute; left: 0; top: 0; bottom: 0; width: 0; border-radius: 999px; background: var(--da-text); box-shadow: none; transition: width 300ms ease; }
-.progressBar[data-waiting] i { width: 35%; animation: exportSweep 1.2s ease-in-out infinite; }
-@keyframes exportSweep { from { left: -35%; } to { left: 100%; } }
-@media (prefers-reduced-motion: reduce) { .progressBar[data-waiting] i { animation: none; left: 0; } .progressBar i { transition: none; } }
 
 .actions {
   display: flex;

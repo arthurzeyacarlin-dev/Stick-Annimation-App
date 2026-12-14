@@ -577,7 +577,7 @@ test("view: Thinking gradient line, Animating card, frames line + marks, Undo/Re
 
   const running = render({ ...emptyV1PanelState(), busy: "running", activity: null, progress: { pct: 42, etaS: 100, at: 0 }, lines: [{ id: 1, kind: "user", text: "FIXTURE backflip" }, { id: 2, kind: "ai", text: "FIXTURE sure" }] });
   assert.match(running, /data-v1-card=""/);
-  assert.match(running, /data-text="Animating"[^]*data-v1-card=""/, "Animating = the standalone gradient line ABOVE the card");
+  assert.match(running, /class="v1-steps"[^]*class="v1-step-now"><span class="v1-dot"[^>]*><\/span>Animating<\/li>[^]*data-v1-card=""/, "(Dec 14) Animating = the step list ABOVE the card, no gradient");
   assert.doesNotMatch(running.slice(running.indexOf("data-v1-card")), /data-text=/, "no action word inside the card");
   assert.match(running, /class="v1-card-time">About 1 min 40 s left</);
   // (Nov 17) the engine's 42% is drawn as 40% (scaled into 0-95: 100% only once it is on the canvas)
@@ -592,7 +592,7 @@ test("view: Thinking gradient line, Animating card, frames line + marks, Undo/Re
   assert.match(noEta, /Working out the time left/);
   assert.doesNotMatch(noEta, /aria-valuenow/, "unknown progress is not pretended");
   const stopping = render({ ...emptyV1PanelState(), busy: "cancelling", activity: null, progress: { pct: 60, etaS: 40, at: 0 } });
-  assert.match(stopping, /data-text="Stopping"/);
+  assert.match(stopping, /class="v1-step-now"><span class="v1-dot"[^>]*><\/span>Stopping<\/li>/);
   assert.match(stopping, /Nothing will be added to the canvas/);
   assert.match(stopping, /aria-label="Cancel animation" title="Stopping…" disabled="">/);
 
@@ -607,7 +607,8 @@ test("view: Thinking gradient line, Animating card, frames line + marks, Undo/Re
   assert.match(done, /4\.2 seconds/);
   assert.match(done, /on the canvas/);
   assert.match(done, /data-v1-versions=""[^]*data-v1-delta=""[^>]*title="76 frames edited · 0 added · 0 deleted"[^]*Undo[^]*Redo/, "the numbers sit ABOVE Undo / Redo in one card");
-  assert.match(done, /class="v1-plus">\+76<\/span><span class="v1-minus v1-zero">\u221200?<\/span>|class="v1-plus">\+76<\/span><span class="v1-minus v1-zero">−0<\/span>/, "green plus, −0 (always red, zero included)");
+  assert.match(done, /class="v1-plus"><b>76<\/b> frames changed<\/span>/, "(Dec 14) one plain line: 76 frames changed");
+  assert.doesNotMatch(done, /class="v1-minus"/, "(Dec 14) removed only shows when frames were removed");
   assert.doesNotMatch(done, /v1-summary/, "the plain counts line became the coloured numbers");
   assert.match(done, /does a big backflip<\/span><span class="v1-mark v1-mark-re-made">edited</);   // (Nov 15: a changed part is "edited" - an edit is never a re-make)
   assert.match(done, /kneels down<\/span><span class="v1-mark v1-mark-unchanged">unchanged</);
@@ -626,7 +627,7 @@ test("view: Thinking gradient line, Animating card, frames line + marks, Undo/Re
   assert.match(failed, /role="alert"/);
 
   const first = render({ ...emptyV1PanelState(), snapshot: snap([v1], 1), placedVersion: 1, lines: [{ id: 7, kind: "result", version: 1, edited: false, lengthS: 3, summary: "72 frames made", delta: { plus: 72, minus: 0 }, labels: [], blocks: [{ n: 1, id: "b1", sentence: "waves", mark: "made", labels: [] }] }] });
-  assert.match(first, /class="v1-plus">\+72</);
+  assert.match(first, /class="v1-plus"><b>72<\/b> frames changed</);
   assert.match(first, /disabled=""><svg[^]*?<\/svg>Undo<\/button>[^]*disabled=""><svg[^]*?<\/svg>Redo<\/button>/, "first version: the Undo / Redo card is there, both dulled");
   assert.doesNotMatch(first, /re-made|unchanged/, "first version: no marks");
   const older = render({ ...emptyV1PanelState(), snapshot: snap([v1, v2], 2), placedVersion: 2, lines: [
@@ -634,12 +635,12 @@ test("view: Thinking gradient line, Animating card, frames line + marks, Undo/Re
     { id: 9, kind: "result", version: 2, edited: true, lengthS: 3, summary: "", delta: { plus: 10, minus: 4 }, labels: [], blocks: [] },
   ] });
   assert.equal(older.match(/data-v1-versions/g)?.length, 1, "only the latest version has the Undo / Redo card");
-  assert.match(older, /class="v1-minus">−4</, "a real deletion is red");
+  assert.match(older, /class="v1-minus"><b>4<\/b> removed</, "a real deletion shows, its number red");
 
   const pending = render({ ...emptyV1PanelState(), pendingPlace: 1 });
   assert.doesNotMatch(pending, /Put it on the canvas/, "never a 'Put it on the canvas' button");
   const made = render({ ...emptyV1PanelState(), busy: "finishing", stage: "Putting it on the canvas", progress: { pct: 100, etaS: 0, at: 0 } });
-  assert.match(made, /data-text="Putting it on the canvas"/, "(Nov 17) made, not yet on the canvas: the real stage word");
+  assert.match(made, /class="v1-step-now"><span class="v1-dot"[^>]*><\/span>Putting it on the canvas<\/li>/, "(Nov 17) made, not yet on the canvas: the real stage word");
   assert.doesNotMatch(made, /100%/, "(Nov 17) never 100% before it is on the canvas");
   const full = render({ ...emptyV1PanelState(), busy: "finishing", progress: { pct: 100, etaS: 0, at: 0, onCanvas: true } });
   assert.match(full, /class="v1-pct" aria-hidden="true">100%</, "the card shows the full bar once it is on the canvas");
@@ -716,16 +717,16 @@ test("view (Nov 2): paragraphs as <p>; a still pose says Drawing; the app's own 
   const still = { n: 1, still: true, status: "running", plan: { contract: "v1-blocks", colour: "#dc2626", look: "neckless", mirror: false, blocks: [] }, edits: null, stage: null, progress: null, report: null, message: null, createdAt: "", finishedAt: null } as unknown as V1Version;
   const snap = (v: V1Version): V1AnimationSnapshot => ({ animationId: "a", projectId: "p", versions: [v], current: 0 });
   const drawing = render({ ...emptyV1PanelState(), busy: "running", snapshot: snap(still), progress: { pct: 10, etaS: 20, at: 0 } });
-  assert.match(drawing, /data-text="Drawing"/);
+  assert.match(drawing, /class="v1-step-now"><span class="v1-dot"[^>]*><\/span>Drawing<\/li>/);
   const moving = render({ ...emptyV1PanelState(), busy: "running", snapshot: snap({ ...still, still: undefined }), progress: { pct: 10, etaS: 20, at: 0 } });
-  assert.match(moving, /data-text="Animating"/);
+  assert.match(moving, /class="v1-step-now"><span class="v1-dot"[^>]*><\/span>Animating<\/li>/);
   assert.equal(V1_PANEL_WORDS.drawing, "Drawing");
   // (Nov 22, D-0246) main's gray look: one blue on the bar, no glow; gray card buttons that turn solid gray on hover; blue only on Animate
   assert.match(v1ThreadStyles, /\.v1-bar-fill \{[^}]*background-image: linear-gradient\(90deg, var\(--da-accent, #0066ff\)/);
   assert.match(v1ThreadStyles, /\.v1-versions \.v1-actions button:hover:enabled \{[^}]*background: var\(--da-hover, #3a3a41\)/);
   assert.match(v1ThreadStyles, /\.v1-versions \.v1-actions button:disabled \{[^}]*opacity: \.42[^}]*background: transparent/);
   assert.match(v1ThreadStyles, /\.v1-versions \.v1-actions button\.v1-primary \{[^}]*background: var\(--da-accent, #0066ff\)/);
-  assert.match(v1ThreadStyles, /\.v1-plus, \.v1-plus\.v1-zero \{ color: var\(--da-success/);
+  assert.match(v1ThreadStyles, /\.v1-minus b \{ color: /, "(Dec 14) only the removed number is red");
 });
 
 test("Nov 2: 'not in V1, not drawn: X' labels read friendly; a long 99% says 'Finishing up…' and the bar keeps creeping", () => {
@@ -773,7 +774,8 @@ test("effort UI: the AI Animator chat renders the SAME ChatEffortPicker (same co
   const assistant = readFileSync(resolvePath(ROOT, "src/components/assistant/AssistantComposer.tsx"), "utf8");
   const parts = readFileSync(resolvePath(ROOT, "src/components/ui/ChatComposerParts.tsx"), "utf8");
   for (const source of [chat, assistant]) assert.match(source, /import \{[^}]*\bChatEffortPicker\b[^}]*\} from "[^"]*\/ui\/ChatComposerParts"/);
-  assert.match(chat, /left=\{<ChatEffortPicker value=\{effort\} onChange=\{chooseEffort\} disabled=\{[^}]+\} \/>\}/, "in the composer's tools row, left, like the assistant");
+  // (Dec 13) the Role button sits beside it in the same row, so the row is a small group that starts with the picker
+  assert.match(chat, /left=\{<div [^>]*><ChatEffortPicker value=\{effort\} onChange=\{chooseEffort\} disabled=\{[^}]+\} \/><\/div>\}/, "in the composer's tools row, left, like the assistant (Dec 14: no Role button)");
   assert.match(chat, /send\(message, effort\)/);
   assert.doesNotMatch(chat, /effortButton|effortValue|EFFORT_STOPS/, "not restyled or copied: the shared component only");
   for (const label of ["Auto", "Low", "Medium", "High"]) assert.match(parts, new RegExp(`label: "${label}"`));
@@ -1071,4 +1073,64 @@ test("(Dec 6, Arthur's FPS bug) canvas placer: a later put of the SAME animation
   assert.deepEqual(await fresh({ animationId: "new", version: 2 }, clip(145)), { layerId: "layer-2", count: 73 }, "and keeps them on a later put");
   assert.equal(v1LaidFps(145, 145, 24, 10), 24); assert.equal(v1LaidFps(60, 145, 24, 10), 10); assert.equal(v1LaidFps(73, 145, 24, 24), 12);
   assert.equal(v1LaidFps(145, 145, 24, 24), 24); assert.equal(v1LaidFps(999, 145, 24, 10), null, "no fps gives that count: as before");
+});
+test("(Dec 11) the page makes the copy while Meta tracks, any order, and makes again only a picture whose bytes changed", async () => {
+  const server = fakeServer(); let no = 0; const made: string[][] = [];
+  const place = Object.assign((_t: unknown, _p: V1VersionPictures) => true, { ahead: async (list: readonly (string | null)[], _stage: [number, number], _first: boolean) => { made.push(list.map(String)); return list.map(() => `made:${(no += 1)}`); }, holds: () => true });
+  const controller = new V1AnimatorController({ projectId: "proj-1", fetch: server.fetch, onChange: () => {}, place: place as never, setTimer: () => 1, clearTimer: () => {}, now: () => 0, wait: async () => {} });
+  const v1 = version(1, { status: "done", report: doneReport([{ sentence: "waves", made: "new" }]) });
+  server.answer("turn", json(turnAnswer("FIXTURE one", "create", snap([v1], 1)))); server.answer("pictures", json(withPictures(snap([v1], 1), 1))); server.answer("layer", json({ animation: snap([v1], 1) }));
+  await controller.send("FIXTURE wave");
+  const A = (final: boolean, keys: (string | null)[], idx: number[], pk: string[], pictures: string[]) => json({ ahead: { version: 1, copy: "c1", total: 3, from: 0, stage: [1920, 1080], final, keys, idx, pk, pictures } });
+  server.answer("pictures", json({ ahead: null }));
+  server.answer("pictures", A(false, ["k0", null, "k2"], [0, 2], ["k0", "k2"], ["U0", "U2"]));
+  server.answer("pictures", A(false, ["k0", "k1", "k2x"], [1, 2], ["k1", "k2x"], ["U1", "U2x"]));
+  server.answer("pictures", A(true, ["k0", "k1", "k2x"], [], [], []));
+  const before = server.calls.length, m0 = made.length, n0 = no;
+  await controller.premake(1);
+  const haves = server.calls.slice(before).map((c) => new URL(c.url, "http://l").searchParams.get("have"));
+  const pm = (controller as unknown as { premade: { copy: string; names: string[] } | null }).premade;
+  assert.deepEqual(made.slice(m0), [["U0", "U2"], ["U1", "U2x"]]);
+  assert.deepEqual(haves, ["0", "0", "101", "111"]);
+  assert.deepEqual(pm && { copy: pm.copy, names: pm.names }, { copy: "c1", names: [`made:${n0 + 1}`, `made:${n0 + 3}`, `made:${n0 + 4}`] });
+});
+
+// (Dec 13, Arthur's loop: "I drew new frames after it ... he moved my frames at the end of his animation")
+test("(Dec 13) his frames after the AI's part: the turn carries his LAST frame + where it is; a part going on from them is its own layer, right after them", async () => {
+  // the placer: a part with `at` is a new layer at that frame, never in the place of the earlier part; its later versions replace it THERE
+  const placements: { mode: string; layerId?: string; frameIndex?: number }[] = [];
+  let n = 0, active = "";
+  const bridge = {
+    place: (_scene: unknown, p: { mode: "new-layer" | "replace"; layerId?: string; frameIndex: number }) => { placements.push({ mode: p.mode, layerId: p.layerId, frameIndex: p.frameIndex }); if (p.mode === "new-layer") active = `layer-${++n}`; return true; },
+    info: () => ({ frameIndex: 0, layerId: active, layerName: "AI", fps: 24, spans: [] }), goToFrame: () => {}, pageMap: () => null, frameInk: () => null,
+  };
+  const placer = createV1CanvasPlacer(bridge, async (urls) => urls.map((u) => (u ? ({ u } as unknown as CanvasImageSource) : null)));
+  await placer({ animationId: "a", version: 1 }, FIXTURE_PICTURES);
+  await placer({ animationId: "b", version: 1, at: 71 }, FIXTURE_PICTURES);
+  await placer({ animationId: "b", version: 2, at: 71 }, FIXTURE_PICTURES);
+  await placer({ animationId: "c", version: 1 }, FIXTURE_PICTURES);
+  assert.deepEqual(placements, [
+    { mode: "new-layer", layerId: undefined, frameIndex: 0 },
+    { mode: "new-layer", layerId: undefined, frameIndex: 71 },
+    { mode: "replace", layerId: "layer-2", frameIndex: 71 },
+    { mode: "replace", layerId: "layer-2", frameIndex: 0 },
+  ], "his frames and the AI's first part stay; a plain new animation still takes the last figure's layer, as before");
+
+  // the chat: an AI part of 4 frames is on the canvas; he drew up to frame 10 (index 9) -> continueAt 10 + his last frame as a PNG
+  const ask = async (lastIndex: number | null) => {
+    const r = rig();
+    const made = snap([version(1, { status: "done", report: doneReport([{ sentence: "FIXTURE", made: "new" }]) })], 1);
+    Object.assign((r.controller as unknown as { deps: Record<string, unknown> }).deps, { holds: () => true, savedAt: () => null,
+      lastFrame: () => (lastIndex === null ? null : { index: lastIndex, picture: { mediaType: "image/png", data: "AAAA", width: 1280, height: 720 } }) });
+    r.server.answer("restore", json({ animation: { ...made, layerId: "layer-3", layerCount: 4 }, lines: [] }));
+    r.server.answer("pictures", json(withPictures(made, 1)));
+    await r.controller.restore();
+    r.server.answer("turn", json(turnAnswer("FIXTURE", "clarify", null)));
+    await r.controller.send("go on from my frames");
+    const body = r.server.calls.find((c) => c.kind === "turn")!.body!;
+    return { continueAt: body.continueAt ?? null, start: (body.start as { mediaType?: string } | undefined)?.mediaType ?? null };
+  };
+  assert.deepEqual(await ask(9), { continueAt: 10, start: "image/png" }, "he animated after the AI's part: his last frame goes, and where");
+  assert.deepEqual(await ask(3), { continueAt: null, start: null }, "his last drawing is inside the AI's part: nothing extra, as before");
+  assert.deepEqual(await ask(null), { continueAt: null, start: null }, "nothing drawn: as before");
 });

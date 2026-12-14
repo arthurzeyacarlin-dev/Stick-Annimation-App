@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { AssistantError, isId } from "@/src/lib/assistant/assistantContracts";
 import { DiamondAssistantJobService } from "@/src/lib/assistant/assistantJobService";
-import { generateAssistantReply } from "@/src/lib/assistant/assistantProvider";
+import { generateClaudeAssistantReply as generateAssistantReply } from "@/src/lib/assistant/assistantClaude";   // (Dec 13, Arthur: "all the AIs are the same. Raw Claude.")
 import { recordUsageEvent } from "@/src/lib/usage-journal/usageJournalRuntime";
 import { requireAccountRequest, isTrustedAccountRequest } from "@/src/lib/account/access";
 import { withAccountUsageOwner } from "@/src/lib/account-usage/accountUsageStore";
@@ -14,7 +14,7 @@ const respond = (value: unknown, status = 200) => NextResponse.json(value, { sta
 // (Nov 25, going online) "this app only": the same check as accounts use - this Mac's own address here, the one public
 // https address online (accountConfig.ts). The account check before it still decides who may use it.
 const localRequest = (request: Request) => isTrustedAccountRequest(request);
-async function boundedJson(request: Request, max = 256000): Promise<unknown> {
+async function boundedJson(request: Request, max = 2_000_000): Promise<unknown> {   // (Dec 13) room for one dropped picture (validateRequest caps it)
   if (Number(request.headers.get("content-length") ?? 0) > max) throw new AssistantError("invalid", "The Assistant request is too large.");
   const reader = request.body?.getReader(); if (!reader) throw new AssistantError("invalid", "A request body is required.");
   const decoder = new TextDecoder("utf-8", { fatal: true }); let text = ""; let size = 0;

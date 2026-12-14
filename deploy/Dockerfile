@@ -19,6 +19,8 @@ COPY . .
 ARG NEXT_PUBLIC_SUPABASE_URL
 ARG NEXT_PUBLIC_SUPABASE_ANON_KEY
 ARG NEXT_PUBLIC_DIAMOND_V1_ANIMATOR=1
+# (Dec 12) Multi-Frame's one path, for the page (the server's own half: MF_PATH in docker-compose.yml)
+ARG NEXT_PUBLIC_MF_PATH=one
 ENV NEXT_TELEMETRY_DISABLED=1
 # --webpack: the same builder the app has always been tested with (next dev --webpack).
 # The build loads the sign-in code, which needs an account folder: a throwaway one is made for the build and deleted right

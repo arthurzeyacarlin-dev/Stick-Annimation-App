@@ -19,12 +19,39 @@ services:
     env_file: /srv/diamond/settings.env
     environment:
       DIAMOND_PUBLIC_ORIGIN: https://app.diamondanimator.com
+      # (Dec 12) Multi-Frame, as Arthur passed it: the one path, its helper (service "tracker" below), at most $20 of card time a month
+      MF_PATH: one
+      SAM_URL: http://127.0.0.1:58798
+      MF_META_BUDGET_USD: "20"
+      # (Dec 12) the AI Animator's own rulebook, the one in this repo (as in the app copy Arthur passed)
+      DIAMOND_V1_LUNA_BOOK: /app/book/luna-book.json
     volumes:
       - /srv/diamond/data:/app/.local
       - /srv/diamond/engine:/srv/engine
     expose: ["3000"]
     depends_on: [store]
     mem_limit: 6g
+
+  # (Dec 12) Multi-Frame's helper. It shares the app's own inside address (never on the internet) and reads the same animation pictures.
+  tracker:
+    image: diamond-tracker:latest
+    build:
+      context: .
+      dockerfile: Dockerfile.tracker
+    restart: always
+    network_mode: "service:app"
+    env_file:
+      - path: /srv/diamond/tracker.env   # the Modal key (deploy/send-modal-key.sh)
+        required: false
+    environment:
+      SAM_REMOTE: diamond-sam-live
+      SAM_AWAKE: "0"
+      SAM_PORT: "58798"
+    volumes:
+      - /srv/diamond/tracker:/srv/tracker:ro
+      - /srv/diamond/engine/ltx-effects/out:/srv/engine/ltx-effects/out:ro   # (only the animations' pictures: no accounts, no keys)
+    depends_on: [app]
+    mem_limit: 1g
 
   store:
     image: diamond-animator:latest

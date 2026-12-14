@@ -56,6 +56,15 @@ export const v1ThreadStyles = `
   .v1-error { align-self: flex-start; max-width: 92%; color: ${workspaceColors.danger}; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
   .v1-note { align-self: flex-start; max-width: 92%; color: ${workspaceColors.textMuted}; font-size: 11px; line-height: 1.45; }
   .v1-activity { align-self: flex-start; padding: 8px 4px 0; }
+  .v1-turn-line { align-self: stretch; width: 100%; height: 0; margin: 10px 0 2px; border: 0; border-top: 1px solid ${workspaceColors.divider}; }
+  /* (Dec 14) the working words are calm with one pulsing dot (AssistantText's .activity, the same in Help); the step list's dot matches it */
+  .v1-step-now .v1-dot { position: absolute; left: 2px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: var(--da-accent, #0066ff); animation: v1-dot 1.2s ease-in-out infinite; }
+  @keyframes v1-dot { 0%, 100% { opacity: .35; transform: scale(.85); } 50% { opacity: 1; transform: scale(1); } }
+  /* (Dec 14, Arthur: like Claude Code's list of what it did) while animating: each step done so far, the one now at the bottom */
+  .v1-steps { align-self: flex-start; margin: 0; padding: 6px 4px 0; list-style: none; display: grid; gap: 5px; font-size: 12.5px; line-height: 1.4; }
+  .v1-steps li { position: relative; padding-left: 18px; color: ${workspaceColors.textMuted}; }
+  .v1-steps .v1-step-done::before { content: "\u2713"; position: absolute; left: 0; color: var(--da-success, #5fd49a); font-weight: 700; }
+  .v1-steps .v1-step-now { color: ${workspaceColors.textPrimary}; font-weight: 600; }
   /* (Nov 17, Part 2) what he did: ONE grey line with a small arrow, closed by default; a click opens the steps */
   .v1-work { align-self: flex-start; max-width: 92%; font-size: 11.5px; line-height: 1.45; color: ${workspaceColors.textMuted}; }
   .v1-work summary { display: inline-flex; align-items: baseline; gap: 6px; cursor: pointer; list-style: none; border-radius: 6px; }
@@ -164,12 +173,29 @@ export const v1ThreadStyles = `
   .v1-gate-big .v1-gate-pic-say { padding: 12px 16px 13px; font-size: 15px; }
   .v1-gate-big-close { position: fixed; top: max(14px, env(safe-area-inset-top, 0px)); right: max(14px, env(safe-area-inset-right, 0px)); width: 36px; height: 36px; border-radius: 50%; border: 0; background: rgba(255,255,255,.14); color: #fff; font-size: 22px; line-height: 1; cursor: pointer; }
   .v1-delta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .01em; }
+  .v1-plus, .v1-minus { font-weight: 500; color: ${workspaceColors.textSecondary}; } .v1-plus b, .v1-minus b { font-weight: 650; color: ${workspaceColors.textPrimary}; }
+  .v1-minus b { color: ${workspaceColors.danger}; }
+  .v1-what summary { font-size: 12px; } .v1-what .v1-blocks { margin-top: 6px; }
   .v1-delta-caption { margin-left: auto; font-size: 10.5px; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; color: ${workspaceColors.textMuted}; }
-  /* (Arthur, Nov 2) the plus is ALWAYS green and the minus ALWAYS red, zero included */
-  .v1-plus, .v1-plus.v1-zero { color: var(--da-success, #5fd49a); }
-  .v1-minus, .v1-minus.v1-zero { color: ${workspaceColors.danger}; }
+
   .v1-actions button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 12px; border-radius: 10px; border: 1px solid ${workspaceColors.selectedBorder}; background: ${workspaceColors.selectedFill}; color: ${workspaceColors.textPrimary}; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; transition: none; }
   .v1-actions button svg { width: 14px; height: 14px; flex-shrink: 0; }
+  /* (Dec 13 15:00, Arthur: "How do I know to drop it in? ... it looks horrible") the attached picture: a clean thumbnail card with a round remove button */
+  /* (Dec 13) the Role button's list, in the app's own colours (globals.css): selected = --da-selected-*, hover = --da-hover,
+   links = --da-link. Blue (--da-accent) is only for main actions, and choosing a role is not one. */
+.v1-shot-tray { display: flex; flex: 0 0 100%; width: 100%; gap: 8px; padding: 6px 4px 8px; box-sizing: border-box; }
+  .v1-shot-card { position: relative; width: 76px; height: 76px; border-radius: 12px; border: 1px solid var(--da-line); background: #fff; box-shadow: var(--da-card-shadow); animation: v1ShotIn .18s ease-out; }
+  .v1-shot-card img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: 11px; }
+  .v1-shot-card button { position: absolute; top: -7px; right: -7px; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 1px solid var(--da-selected-border); border-radius: 50%; background: var(--da-selected-bg); color: var(--da-text); cursor: pointer; box-shadow: var(--da-card-shadow); }
+  .v1-shot-card button:hover { background: var(--da-hover); }
+  @keyframes v1ShotIn { from { opacity: 0; transform: scale(.92); } to { opacity: 1; transform: none; } }
+  /* the drop target: the whole AI window glows the moment a picture is dragged anywhere over the app; brighter right over it */
+  .v1-shot-drop { position: absolute; inset: 0; z-index: 50; display: grid; place-items: center; pointer-events: none; border-radius: inherit; animation: daDropFade 140ms ease-out; }
+  .v1-shot-drop .da-drop-frame { inset: 8px; }
+  .v1-shot-note { margin: 0 0 6px; font-size: 12px; color: var(--da-muted, #a3a3ab); }
+  .v1-shot-add { display: inline-grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 10px; background: transparent; color: var(--da-text-2, #d2d2d7); cursor: pointer; }
+  .v1-shot-add:hover:enabled { background: var(--da-hover); color: var(--da-hover-text, #fff); }
+  .v1-shot-add:disabled { opacity: .5; cursor: default; }
   .v1-actions button:hover:enabled { border-color: ${workspaceColors.hover}; background: ${workspaceColors.hover}; color: #fff; }
   .v1-actions button:disabled { cursor: not-allowed; opacity: .5; }
   .v1-actions button:focus-visible { outline: 2px solid var(--da-focus, #4d94ff); outline-offset: 2px; }
@@ -207,6 +233,22 @@ const RedoIcon = () => <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><
 
 const MARK_WORDS: Record<Exclude<V1ResultBlockMark, "made">, string> = { "re-made": "edited", new: "new", unchanged: "unchanged" };
 
+// (Dec 14, Arthur: "Drawing your stick figure. And then it could show what he did. Then animating the frames...") every step word the
+// animation went through stays on the list with a tick; the step it is on now is at the bottom with a small pulsing dot.
+function V1Steps({ word }: { word: string }) {
+  const [done, setDone] = useState<string[]>([]);
+  const last = useRef(word);
+  useEffect(() => {
+    if (last.current !== word) { const was = last.current; setDone((d) => (d.includes(was) || !was ? d : [...d, was])); last.current = word; }
+  }, [word]);
+  return (
+    <ol className="v1-steps" role="status" aria-live="polite" aria-label="What the AI Animator is doing">
+      {done.filter((w) => w !== word).map((w) => <li key={w} className="v1-step-done">{w}</li>)}
+      <li className="v1-step-now"><span className="v1-dot" aria-hidden="true" />{word}</li>
+    </ol>
+  );
+}
+
 // The Animating card: a smooth bar (moves on with each PROGRESS line, never backwards) and the time left, counted down
 // every second between engine updates. Cancel lives here.
 function AnimatingCard({ progress, cancelling, readOnly, onCancel, word }: { progress: V1Progress | null; cancelling: boolean; readOnly: boolean; onCancel?: () => void; word: string }) {
@@ -239,7 +281,7 @@ function AnimatingCard({ progress, cancelling, readOnly, onCancel, word }: { pro
   return (
     <>
       {/* (the action word is the standalone gradient line, never inside the card) */}
-      <div className="v1-activity" aria-label="AI Animator status"><AssistantActivity label={cancelling ? V1_PANEL_WORDS.stopping : word} /></div>
+      <V1Steps word={cancelling ? V1_PANEL_WORDS.stopping : word} />
       <section className="v1-card" aria-label="Animation progress" data-v1-card="">
         <div className="v1-progress">
           <div className="v1-bar" role="progressbar" aria-label="Animation progress" aria-valuemin={0} aria-valuemax={100} aria-valuetext={shownPct === null ? timeWords : `${shownPct}%, ${timeWords}`} {...(shownPct === null ? {} : { "aria-valuenow": shownPct })}>
@@ -262,9 +304,9 @@ function AnimatingCard({ progress, cancelling, readOnly, onCancel, word }: { pro
 function FrameDelta({ delta, words }: { delta: V1FrameDelta; words: string }) {
   return (
     <span className="v1-delta" data-v1-delta="" title={words || undefined} aria-label={`${delta.plus} frames made or changed, ${delta.minus} deleted`}>
-      <span className={`v1-plus${delta.plus === 0 ? " v1-zero" : ""}`}>+{delta.plus}</span>
-      <span className={`v1-minus${delta.minus === 0 ? " v1-zero" : ""}`}>{"\u2212"}{delta.minus}</span>
-      <span className="v1-delta-caption" aria-hidden="true">frames changed</span>
+      {/* (Dec 14, Arthur: "make that card look professional") one plain line: how many frames changed, and removed only when some were */}
+      <span className="v1-plus"><b>{delta.plus}</b> frame{delta.plus === 1 ? "" : "s"} changed</span>
+      {delta.minus > 0 && <span className="v1-minus"><b>{delta.minus}</b> removed</span>}
     </span>
   );
 }
@@ -280,7 +322,9 @@ function ResultLine({ line, isLatest, state, readOnly, onUndo, onRedo }: { line:
         {line.lengthS > 0 && <span>{seconds(line.lengthS)}</span>}
         {onCanvas && <span className="v1-on">on the canvas</span>}
       </div>
+      {/* (Dec 14, Arthur: "why is there a big block of text anyway? Who the heck is going to read it?") folded away, one click opens it */}
       {line.blocks.length > 0 && (
+        <details className="v1-work v1-what"><summary>What happens<span className="v1-work-arrow" aria-hidden="true">{"\u203A"}</span></summary>
         <ol className="v1-blocks" aria-label="Parts in order">
           {line.blocks.map((block) => (
             <li className="v1-block" key={block.n} data-v1-block={block.id} data-v1-mark={block.mark}>
@@ -291,6 +335,7 @@ function ResultLine({ line, isLatest, state, readOnly, onUndo, onRedo }: { line:
             </li>
           ))}
         </ol>
+        </details>
       )}
       {line.labels.length > 0 && <ul className="v1-labels" aria-label="Notes">{line.labels.map((label, index) => <li key={index}>{label}</li>)}</ul>}
       {isLatest ? (
@@ -472,12 +517,12 @@ function GateCard({ credits, lines, exact, notDrawn, colour, picture, freeChange
       {stepOne ? <>
         <div className="v1-actions" role="group" aria-label="Approve this plan">
           <button type="button" data-v1-show-picture="" title="Draw the first picture of this plan" disabled={readOnly || busy || drawing} onClick={onPicture} className="v1-primary">{stepOne.button}</button>
-          <button type="button" title="Type what should be different" disabled={readOnly || busy} onClick={onChange}><PencilIcon size={14} />Change it</button>
+          <button type="button" data-v1-change-plan="" title="Type what should be different" disabled={readOnly || busy} onClick={onChange}><PencilIcon size={14} />Change it</button>
         </div>
         <p className="v1-gate-note" data-v1-picture-offer="">{stepOne.note}</p>
       </> : <div className="v1-actions" role="group" aria-label="Animate this plan">
         <button type="button" title="Make this animation" disabled={readOnly || busy} onClick={onAnimate} className="v1-primary"><PlayIcon />{handFix?.remake ? "Remake" : "Animate"} · {creditsText(price)}</button>
-        <button type="button" title="Type what should be different" disabled={readOnly || busy} onClick={onChange}><PencilIcon size={14} />{picture ? "Change the plan" : "Change it"}</button>
+        <button type="button" data-v1-change-plan="" title="Type what should be different" disabled={readOnly || busy} onClick={onChange}><PencilIcon size={14} />{picture ? "Change the plan" : "Change it"}</button>
       </div>}
       {changeLine && <p className="v1-gate-note" data-v1-change-cost="">{changeLine}</p>}
       {edit && <p className="v1-gate-note" data-v1-free-fix="">{FREE_FIX_LINE}</p>}
@@ -534,8 +579,9 @@ export function V1AnimatorThread({ state, readOnly, onRevealed, onUndo, onRedo, 
   const animating = state.busy === "running" || state.busy === "cancelling" || state.busy === "finishing";
   return (
     <>
-      {state.lines.map((line) => {
-        if (line.kind === "user") return <Fragment key={line.id}><div className="ai-animator-message v1-user" data-ai-user-message={line.id}>{line.text}</div><CopyButton text={line.text} end /></Fragment>;
+      {state.lines.map((line, at) => {
+        // (Dec 14, Arthur: "I don't know when there's a new message. Maybe a divider line") a line across before each new message of his
+        if (line.kind === "user") return <Fragment key={line.id}>{at > 0 && <hr className="v1-turn-line" aria-hidden="true" />}<div className="ai-animator-message v1-user" data-ai-user-message={line.id}>{line.text}</div><CopyButton text={line.text} end /></Fragment>;
         if (line.kind === "ai" && line.tone === "error") return <Fragment key={line.id}><div className="ai-animator-message v1-error" role="alert">{line.text}</div><CopyButton text={line.text} /></Fragment>;
         if (line.kind === "ai") {
           const id = v1ReplyId(line.id);

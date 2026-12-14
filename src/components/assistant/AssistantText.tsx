@@ -19,6 +19,10 @@ export function AssistantText({ text, animate = false, title = false }: { text: 
   const leading = Math.max(0, count - (title ? 9 : 22));
   return <span data-assistant-reveal={complete ? "complete" : "revealing"}><span className={styles.srOnly}>{text}</span><span aria-hidden="true">{complete ? text : <>{text.slice(0, leading)}<span className={styles.leadingText}>{text.slice(leading, count)}</span></>}</span></span>;
 }
+/** (Dec 12) the same shining words inside a line of something else (the top bar, Multi-Frame) */
+export function ActivityWords({ label }: { label: string }) {
+  return <span className={styles.activityLabel} data-text={label}>{label}</span>;
+}
 export function AssistantActivity({ label }: { label: string }) {
   return <div className={styles.activity} role="status" aria-live="polite"><span className={styles.activityLabel} data-text={label} data-sweep-pattern="paired-continuous-long-pause">{label}</span></div>;
 }

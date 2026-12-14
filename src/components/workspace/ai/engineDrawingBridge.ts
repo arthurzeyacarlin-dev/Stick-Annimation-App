@@ -80,6 +80,9 @@ export type EngineDrawingBridge = {
   // (V1 AI Animator, Nov 2 night) the user's layers ACROSS the timeline: up to max frames where they change (v1SheetFrames), each frame's
   // pictures on every user layer. null = fewer than 2 changing frames / busy. Reads only.
   userSheet?: (skip: { layerIds: string[]; layerNames: string[] }, max: number) => { frames: { index: number; bitmaps: ImageData[] }[]; canvas: { width: number; height: number }; map: PageToCanvasMap } | null;
+  // (Dec 13, Arthur's loop: AI animates, he animates, AI goes on) the LAST frame of the timeline that shows any drawing (every layer but the
+  // background, the AI's too), with each layer's picture on it. null = nothing drawn / busy. Reads only.
+  lastFrame?: () => { index: number; bitmaps: ImageData[]; canvas: { width: number; height: number }; map: PageToCanvasMap } | null;
 };
 
 // How much of the page a picture may cover (a stray dot far off the page must not make the picture huge).

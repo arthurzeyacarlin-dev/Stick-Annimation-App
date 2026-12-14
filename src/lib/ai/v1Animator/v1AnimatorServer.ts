@@ -9,13 +9,15 @@ import { projectTerminalEvent } from "@/src/lib/usage-journal/usageJournalEvents
 import { withAccountUsageOwner } from "@/src/lib/account-usage/accountUsageStore";
 import { createV1Animator, type ChildLike, type V1Animator, type V1Books, type V1LunaCall } from "./v1AnimatorCore";
 import { v1EngineConfig, type V1EngineConfig } from "./v1EngineCli";
-import { readEngineWords, readLunaBook, readSonnetBrain, readSonnetEffort, withSteps } from "./v1LunaBook";
+import { readEngineWords, readLunaBook, readSonnetBrain, readSonnetChatBrain, readSonnetEffort, withSteps } from "./v1LunaBook";
 import { createV1LunaDirectorAsk } from "@/src/lib/openai/generateV1LunaDirector";
 import { nodeDirectorTool, planWithLuna, readDirectorBook, v1Director, type DirectorQuestion } from "./v1LunaDirector";
 import type { V1DirectorStep } from "./v1AnimatorCore";
 import { join, basename, dirname } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { accountAiCreditGate } from "@/src/lib/account/aiCredits";
+import { readAiNotes, writeAiNotes } from "@/src/lib/account/aiNotes";
+import { ROLES_FULL } from "@/src/lib/account/aiRoles";
 import type { UsageEventRecorder } from "@/src/lib/usage-journal/usageJournalEvents";
 import { createV1UsageMeter } from "./v1UsageMeter";
 import { ownerAlert } from "@/src/lib/account/ownerAlerts";
@@ -59,6 +61,9 @@ const luna: V1LunaCall = (input) => withAccountUsageOwner(input.ownerId, async (
     recentConversation: input.recentConversation, current: input.current, checkerSaid: input.checkerSaid, lastAnswer: input.lastAnswer, playback: input.playback ?? null,
     canvas: input.canvas ?? null, // (Nov 2 final round) the user's drawing: Sonnet only
     sheet: input.sheet ?? null, // (Nov 2 night) the timeline contact sheet: Sonnet only
+    shot: input.shot ?? null, // (Dec 13) his dropped-in screenshot: the one-page brain only
+    timeline: input.timeline ?? null, card: input.card ?? null, // (Dec 13) he animated after the AI's part: where + his last frame (the one-page brain only)
+    notes: readAiNotes(input.ownerId, input.projectId), // (Dec 13) what he asked the AI to remember: every project + this project's role
     animation: input.animation ?? null, // (Nov 13) the current animation as it was drawn: Sonnet only
     last: input.last ?? null, // (Nov 15 night, MEMORY) the animation's very last picture: Sonnet only
     lastMirrored: input.lastMirrored === true,
@@ -75,7 +80,7 @@ const luna: V1LunaCall = (input) => withAccountUsageOwner(input.ownerId, async (
     // (usage) each AI call is its own usage record: the one re-ask gets fresh ids, and the first ask is closed as failed
     let ids = { jobId: request.jobId, turnId: request.turnId };
     const live = v1LiveReporter();   // (Nov 17, Part 2) the panel watching this turn sees his words as he writes them (null = nobody watches: as before)
-    const askSonnet = () => { live?.({ say: "" }); return generateSonnet({ ...request, ...ids }, { ...books(config), brain: readSonnetBrain(config.lunaBook, config.root), effort: readSonnetEffort(config.lunaBook) }, { signal: abort.signal, live }); };
+    const askSonnet = () => { live?.({ say: "" }); return generateSonnet({ ...request, ...ids }, { ...books(config), brain: readSonnetChatBrain(config.lunaBook, config.root), effort: readSonnetEffort(config.lunaBook) }, { signal: abort.signal, live }); };
     let out = config.brain === "sonnet" ? await askSonnet() : await askLuna();
     // (Nov 5, Arthur: "never an error unless the Wi-Fi is off") up to TWO more asks for a wrong-shape answer
     for (let again = 0; again < 2 && config.brain === "sonnet" && !out.ok && out.failure === "bad_answer" && !abort.signal.aborted; again += 1) {
@@ -91,7 +96,7 @@ const luna: V1LunaCall = (input) => withAccountUsageOwner(input.ownerId, async (
         console.warn(`[v1 brain] motion edit without steps, asking once more`);
         ids = { jobId: randomUUID(), turnId: randomUUID() };
         live?.({ say: "" });
-        return generateSonnet({ ...request, ...ids, checkerSaid: [said], lastAnswer }, { ...books(config), brain: readSonnetBrain(config.lunaBook, config.root), effort: readSonnetEffort(config.lunaBook) }, { signal: abort.signal, live });
+        return generateSonnet({ ...request, ...ids, checkerSaid: [said], lastAnswer }, { ...books(config), brain: readSonnetChatBrain(config.lunaBook, config.root), effort: readSonnetEffort(config.lunaBook) }, { signal: abort.signal, live });
       }) as typeof out;
       // (Nov 14, Arthur: "I don't want any guards ... checkers are dumb") the word-by-word check of Sonnet's answer and its hidden second ask are gone:
       // one ask per message. (The ask above stays: an edit of his moves that comes back without any steps cannot be made at all.)
@@ -101,7 +106,13 @@ const luna: V1LunaCall = (input) => withAccountUsageOwner(input.ownerId, async (
     if (!out.ok) console.warn(`[v1 brain] ${out.failure}: ${out.detail}`); // (Nov 2: a failed answer is never silent in the server log)
     // (Nov 13, live: "no stick figure" was on the card but never reached the engine) what a new animation's answer says about him is in the log
     else if (out.turn.intent === "create") console.info(`[v1 brain] new animation: noFigure=${out.turn.noFigure === true}, ${out.turn.kimodoSteps?.length ?? 0} step(s)`);
+    // (Dec 13) on a test copy only, never on the live server: the whole plan in the log, so a planner can be compared without buying animations
+    if (out.ok && process.env.NODE_ENV === "development" && !process.env.DIAMOND_PUBLIC_ORIGIN) console.info(`[v1 plan] ${config.brain} ${readSonnetChatBrain(config.lunaBook, config.root).model} ${JSON.stringify({ said: out.turn.say, scene: out.turn.scene, steps: out.turn.kimodoSteps?.map((x) => `${x.seconds}s ${x.text}`) })}`);
     // (dad, Nov 26) costUsd = what the user may be charged (warm: never the cold rulebook load); realCostUsd = what we paid (limits)
+    const remember = out.ok && "remember" in out && typeof out.remember === "string" ? out.remember : null;
+    // (Dec 13) he asked it to remember something: saved on his account. (Arthur: "what if I made 1 trillion roles?") not saved = he is told why
+    const unsaved = remember !== null && !writeAiNotes(input.ownerId, remember, input.projectId);
+    if (out.ok && unsaved) out.turn = { ...out.turn, say: `${out.turn.say}\n\n(I couldn't save that. ${ROLES_FULL})` };
     return out.ok ? { ok: true, turn: out.turn, costUsd: out.usage?.warmCostUsd ?? out.usage?.estimatedCostUsd ?? null, realCostUsd: out.usage?.estimatedCostUsd ?? null } : { ok: false, failure: out.failure, detail: out.detail };
   } finally {
     clearTimeout(timer);
@@ -199,7 +210,7 @@ function startSonnetKeepWarm() {
     const config = v1EngineConfig();
     if (!config || config.brain !== "sonnet") return;
     busy = true;
-    void sonnetKeepWarm({ ...books(config), brain: readSonnetBrain(config.lunaBook, config.root), effort: readSonnetEffort(config.lunaBook) })
+    void sonnetKeepWarm({ ...books(config), brain: readSonnetChatBrain(config.lunaBook, config.root), effort: readSonnetEffort(config.lunaBook) })
       .catch(() => "failed").finally(() => { busy = false; });
   }, 5 * 60 * 1000);
   holder.diamondSonnetKeepWarm.unref?.();

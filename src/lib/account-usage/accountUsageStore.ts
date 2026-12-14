@@ -9,6 +9,8 @@ import type { UsageJournalEventInput } from "../usage-journal/usageJournalContra
 // AsyncLocalStorage also carries it into the detached job started by submit().
 const ownerContext = new AsyncLocalStorage<string>();
 export const withAccountUsageOwner = <T>(ownerId: string, action: () => T): T => ownerContext.run(ownerId, action);
+/** (Dec 13) who is asking, for the Help assistant's saved notes (null outside an account request) */
+export const currentAccountUsageOwner = (): string | null => ownerContext.getStore() ?? null;
 
 export type AccountUsageEvent = Pick<UsageJournalEventInput,
   "surface" | "operationKind" | "stage" | "acceptedAt" | "dispatchedAt" | "finishedAt" |

@@ -1,5 +1,7 @@
 "use client";
 
+import { useAiNotes } from "@/src/components/account/useAiNotes";
+import { AI_ROLES_MAX, cleanAiNotes, HELP_ROLE_KEY, newRoleId, ROLES_FULL, type AiNotesRecord } from "@/src/lib/account/aiRoles";
 import { useEffect, useState } from "react";
 import { useAccountSession } from "@/src/components/account/AccountSessionProvider";
 import { NEW_PROJECT_FPS_CHOICES, saveAppSettings, useAppSettings, type AppSettingsV1, type NotificationVolume } from "@/src/lib/account/appSettings";
@@ -8,6 +10,7 @@ import { loadTeach, setTeachLevel, showFirstCardsAgain, subscribeTeach, teachLev
 import { useRouter } from "next/navigation";
 import { BackButton } from "@/src/components/ui/BackButton";
 import styles from "./SettingsScreen.module.css";
+import { deleteAccountData, readAccountJson, writeAccountJson } from "@/src/lib/account/accountDataClient";
 
 // SPEC-0020 Phase 3: settings for Diamond Animator itself (Profile and the plan have their own pages).
 // Every control saves to the account right away and changes the app (Arthur: no layout-only settings).
@@ -95,14 +98,60 @@ export function SettingsScreen() {
           </div>
           {/* (Dec 4, 20:16, Arthur: "it needs to be freaking guided") the guided tutorial, again, for anyone */}
           <div className={`${styles.row} ${styles.choiceRow}`}>
-            <span className={styles.text}><strong>Start the tutorial</strong><small>Make an animation step by step with the app showing you each button (about 10 minutes).</small></span>
+            <span className={styles.text}><strong>Show the guide again</strong><small>Your first animation, step by step: it points at each button (about 5 minutes).</small></span>
             <TutorialRestartButton />
           </div>
         </section>
 
+        <AiNotesSection />
+
         {status && <p role={status.kind === "error" ? "alert" : "status"} className={status.kind === "error" ? styles.error : styles.ok}>{status.text}</p>}
       </div>
     </main>
+  );
+}
+
+// (Dec 13, Arthur: "I can set your role to anything" + 15:00 "as many roles as I want", "two completely separate projects with two
+// completely separate roles") what the AI remembers: one part for every project, and his roles. Each project picks its own role
+// (the Role button next to Effort in the AI Animator chat). The AI saves them when he tells it; here he reads, changes or deletes them.
+function AiNotesSection() {
+  const { notes, ready, change } = useAiNotes();
+  const [draft, setDraft] = useState<AiNotesRecord | null>(null), [note, setNote] = useState<string | null>(null);
+  const shown = draft ?? notes;
+  const dirty = draft !== null && JSON.stringify(cleanAiNotes(draft)) !== JSON.stringify(notes);
+  const edit = (fn: (n: AiNotesRecord) => AiNotesRecord) => { setDraft(fn(shown)); setNote(null); };
+  const save = async () => { const d = draft; if (!d) return; const ok = await change(() => d); setNote(ok ? "Saved." : `Couldn't save it. ${ROLES_FULL}`); if (ok) setDraft(null); };
+  const used = (id: string) => Object.entries(notes.use ?? {}).filter(([p, r]) => r === id && p !== HELP_ROLE_KEY).length;
+  const inHelp = (id: string) => notes.use?.[HELP_ROLE_KEY] === id;
+  const box = { width: "100%", resize: "vertical" as const, padding: 10, borderRadius: 10, border: "1px solid var(--da-border, #2c2c32)", background: "var(--da-card-fill, #16161a)", color: "inherit", font: "inherit", fontSize: 14, boxSizing: "border-box" as const };
+  return (
+    <section className={styles.section} aria-labelledby="settings-ai-notes" id="settings-ai-notes">
+      <h2 id="settings-ai-notes-title" className={styles.sectionTitle}>What the AI remembers about you</h2>
+      <div className={styles.row} style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
+        <span className={styles.text}><small>A role is who you want the AI to be for you, like &quot;you&apos;re my story creator&quot; or &quot;be my YouTube Shorts expert&quot;. Have up to 50: each project, and Help, picks its own with the Role button next to Effort. Roles are free. Tell the AI in any chat, or write it here. Both AIs (the AI Animator and Help) use it.</small></span>
+        <label className={styles.text} style={{ display: "grid", gap: 6 }}><b style={{ fontSize: 13 }}>For every project</b>
+          <textarea aria-label="What the AI remembers in every project" value={shown.text} disabled={!ready} onChange={(e) => edit((n) => ({ ...n, text: e.target.value }))} rows={3} maxLength={4000}
+            placeholder="Nothing yet. For example: My name is Sam. Keep answers short." style={box} /></label>
+        {(shown.roles ?? []).map((r) => (
+          <div key={r.id} style={{ display: "grid", gap: 6, padding: 12, borderRadius: 12, border: "1px solid var(--da-border, #2c2c32)" }}>
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input aria-label="Role name" value={r.name} maxLength={80} onChange={(e) => edit((n) => ({ ...n, roles: n.roles!.map((x) => x.id === r.id ? { ...x, name: e.target.value } : x) }))}
+                style={{ ...box, flex: 1, height: 34, padding: "0 10px", fontWeight: 600 }} />
+              <small className={styles.text} style={{ whiteSpace: "nowrap" }}>{`${used(r.id) === 1 ? "1 project" : `${used(r.id)} projects`}${inHelp(r.id) ? " + Help" : ""}`}</small>
+              <button type="button" className="da-plain-button" onClick={() => edit((n) => ({ ...n, roles: n.roles!.filter((x) => x.id !== r.id) }))}>Delete</button>
+            </div>
+            <textarea aria-label={`What the AI remembers as ${r.name}`} value={r.text} rows={3} maxLength={4000} onChange={(e) => edit((n) => ({ ...n, roles: n.roles!.map((x) => x.id === r.id ? { ...x, text: e.target.value } : x) }))}
+              placeholder="Who the AI is in this role, your channel, your characters' look..." style={box} />
+          </div>
+        ))}
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <button type="button" className="da-plain-button" disabled={!ready} onClick={() => (shown.roles?.length ?? 0) >= AI_ROLES_MAX ? setNote(`You have ${AI_ROLES_MAX} roles, the most there can be. ${ROLES_FULL}`) : edit((n) => ({ ...n, roles: [...(n.roles ?? []), { id: newRoleId(), name: `Role ${(n.roles?.length ?? 0) + 1}`, text: "" }] }))}>+ Add a role</button>
+          <button type="button" className="da-plain-button" disabled={!ready || !dirty} onClick={() => void save()}>Save</button>
+          {dirty && <button type="button" className="da-plain-button" onClick={() => { setDraft(null); setNote(null); }}>Cancel</button>}
+          {note && <small role="status">{note}</small>}
+        </div>
+      </div>
+    </section>
   );
 }
 

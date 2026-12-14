@@ -13,8 +13,10 @@ import { twinRun, twinsOf } from "./twinTrack.ts";
 import { cleanOf } from "./bodyGuide.ts";
 import { goneStill } from "./goneStill.ts";
 import { cameraOf, moves, slideMask, stillHalf, stillSeen } from "./cameraShift.ts";
-import { inside, partOf, rideMark, samPrepare, samReady, samRun, type SamRun } from "./samTrack.ts";
+import { paintDecides } from "./paintDecides.ts";
+import { climbSure, inside, partOf, rideMark, samPrepare, samReady, samRun, type SamRun } from "./samTrack.ts";
 import { finishAll } from "./finishThing.ts";
+import { figureCands } from "./changeMap.ts";
 import { partInThing } from "./partInThing.ts";
 import { halfThick, throughLines, trimThin } from "./throughLines.ts";
 import { headThing } from "./headPart.ts";
@@ -466,8 +468,17 @@ export function trackOn(sharp: SharpLike, file: (i: number) => string, count: nu
       // stroke goes to the card as he drew it; Meta's surest answer to it is followed; no gate, no old follower behind his back.
       if (process.env.MF_PATH === "one") {
         const stroke = strokeOf(seed, hw, hh), lvl = (seed as { level?: number }).level; if (!stroke || !(await samReady())) { console.log("[multi-frame] one path: the card is not there"); return null; }
-        const run = samRun(file, count, seed.own, stroke, hw, hh, { whole: false, ...(lvl !== undefined ? { level: lvl } : {}) });
-        const one = await firstThis(() => thingTracked(run, { count, seed, own, stroke, read, readSeen, readRaw: async (i) => { const r = await (sharp as unknown as (f: string) => { ensureAlpha(): { raw(): { toBuffer(o: { resolveWithObject: true }): Promise<{ data: Buffer; info: { width: number; height: number } }> } } })(file(i)).ensureAlpha().raw().toBuffer({ resolveWithObject: true }); return { width: r.info.width, height: r.info.height, data: r.data }; }, hw, hh, forget: () => forgetTrack(key) })).catch((e) => { console.error("[multi-frame] one path:", e); return undefined; });
+        // (Dec 10 19:05, cost) his figure's candidates on his picture go with the thing: the same card follows his body when the thing is done
+        const body = process.env.MF_CARD_BODY !== "0" && process.env.MF_MAP_BODY !== "0" ? await (async () => { try { const r = await (sharp as unknown as (f: string) => { ensureAlpha(): { raw(): { toBuffer(o: { resolveWithObject: true }): Promise<{ data: Buffer; info: { width: number; height: number } }> } } })(file(seed.own)).ensureAlpha().raw().toBuffer({ resolveWithObject: true }); const c = figureCands({ width: r.info.width, height: r.info.height, data: r.data }); return c.length ? c : undefined; } catch { return undefined; } })() : undefined;
+        const behind = seed.gone ? { behind: true } : {}, ask = (level?: number) => samRun(file, count, seed.own, stroke, hw, hh, { whole: false, pair: true, ...behind, ...climbSure(), ...(level !== undefined ? { level } : {}), ...(body ? { body } : {}) }); let run = ask(lvl), took = lvl;
+        // (Dec 12, his walking figure: he painted the body line and everything turned pink) his paint decides which of Meta's answers is his
+        // thing (paintDecides.ts). Told from the card's first line, before the following: the first ask stops and the right answer is followed
+        // (one change on the meter, as for any newer mark). MF_PAINT_DECIDES=0: as before.
+        if (lvl === undefined && !seed.gone && seed.part === undefined && process.env.MF_PAINT_DECIDES !== "0") { await run.wait(seed.own, seed.own); const l = run.thing && !run.fallback ? paintDecides(run.levels, run.level, stroke, own) : null;
+          if (l !== null) { console.log(`[multi-frame] his paint decides: he painted little of Meta's surest answer (level ${(run.level ?? 0) + 1}, ${run.thing?.count} px) and nearly all of level ${l + 1} (${run.levels?.[l].mask.count} px): that is his thing`); run = ask(l); took = l; } }
+        // (Dec 7) his pick is followed as it is; where Meta cannot hold it steady, the thing it is part of (Meta's own climb, as before) - not when he chose a level himself
+        const again = took === undefined && climbSure().sure !== undefined ? () => samRun(file, count, seed.own, stroke, hw, hh, { whole: false, pair: true, ...behind }) : undefined;
+        const one = await firstThis(() => thingTracked(run, { again, count, seed: took === lvl ? seed : { ...seed, level: took }, own, stroke, read, readSeen, readRaw: async (i) => { const r = await (sharp as unknown as (f: string) => { ensureAlpha(): { raw(): { toBuffer(o: { resolveWithObject: true }): Promise<{ data: Buffer; info: { width: number; height: number } }> } } })(file(i)).ensureAlpha().raw().toBuffer({ resolveWithObject: true }); return { width: r.info.width, height: r.info.height, data: r.data }; }, hw, hh, forget: () => forgetTrack(key) })).catch((e) => { console.error("[multi-frame] one path:", e); return undefined; });
         if (!one) { forgetTrack(key); if (one === undefined) console.log("[multi-frame] one path: the card did not answer"); return null; }
         return one;
       }
@@ -824,7 +835,7 @@ async function aiAgain(sharp: SharpLike, file: (i: number) => string, count: num
   }
   // (cost) only boxes he dragged / loops he drew, and Meta's last answer is still here: the card gets it along and follows only the new ones
   const fresh = more.filter((f) => drags.some((d) => d.picture === f.picture)), useHave = Boolean(A.raw) && fresh.length > 0 && drags.every((d) => !d.mark && d.picture !== seed.own);
-  const run = samRun(file, count, seed.own, ask, A.hw, A.hh, useHave ? { more: fresh, whole: false, have: { ...A.raw!, fixed: more.filter((f) => !fresh.includes(f)).map((f) => f.picture) } } : { more, whole: false });
+  const run = samRun(file, count, seed.own, ask, A.hw, A.hh, useHave ? { more: fresh, whole: false, ...climbSure(), have: { ...A.raw!, fixed: more.filter((f) => !fresh.includes(f)).map((f) => f.picture) } } : { more, whole: false, ...climbSure() });
   if (!(await run.done)) return false;
   A.raw = run.story ? undefined : { masks: new Map(run.masks), scores: new Map(run.scores), stamp: run.key.slice(-24) + Date.now().toString(36) };
   // (a box he put on it: the card's own answer there IS the real thing under his box - kept as the fact; paint and rub as he gave them)

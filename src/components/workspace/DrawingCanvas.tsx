@@ -1,4 +1,5 @@
 import { OnOffSwitch } from "@/src/components/ui/OnOffSwitch";
+import { DropLook } from "@/src/components/ui/DropLook";
 import { PanelHero, PanelTitle, ToolHeader } from "./PanelHero";
 import { canonicalPaint, compositeRasterPaint, mergePaintPixel, rasterCommandDigest, RASTER_ALGORITHM_VERSION, RASTER_GESTURE_COMMAND, RasterGestureDraft, unionRect, type RasterGestureCommandV2, type RasterPreview, type RasterRect } from "@/src/lib/animation/editorCommands/rasterGesture";
 import type { SceneForPage } from "@/src/lib/animator/stageFit";
@@ -2067,6 +2068,9 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
   const [knifeStraightLine, setKnifeStraightLine] = useState(false);
   const [knifeSmoothing, setKnifeSmoothing] = useState(50);
   const [brushColor, setBrushColor] = useState("#000000");
+  // (Dec 12 night) Multi-Frame's panel shows the same color to tap: it asks for one here, and hears which one it is
+  useEffect(() => { document.body.dataset.brushColor = brushColor; window.dispatchEvent(new Event("diamond:brush-color-is")); }, [brushColor]);
+  useEffect(() => { const on = (event: Event) => { const hex = (event as CustomEvent<unknown>).detail; if (typeof hex === "string" && /^#[0-9a-f]{6}$/i.test(hex)) setBrushColor(hex.toLowerCase()); }; window.addEventListener("diamond:brush-color", on); return () => window.removeEventListener("diamond:brush-color", on); }, []);
   const [brushToolVariant, setBrushToolVariant] = useState<BrushToolVariant>("Brush");
   const [brushToolsMenuOpen, setBrushToolsMenuOpen] = useState(false);
   const [lassoPath, setLassoPath] = useState<LassoPoint[]>([]);
@@ -9815,11 +9819,14 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     let depth = 0;
     const hasFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes("Files");
     const enter = (event: DragEvent) => { if (!hasFiles(event)) return; depth += 1; setFileDragActive(true); };
-    const over = (event: DragEvent) => { if (!hasFiles(event)) return; event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = "copy"; };
+    // (Dec 13, Arthur: drop a screenshot on the AI chat) over the AI chat the chat takes the picture: no Assets overlay, no import
+    const inAi = (event: DragEvent) => Boolean((event.target as Element | null)?.closest?.("[data-ai-drop-zone]"));
+    const over = (event: DragEvent) => { if (!hasFiles(event)) return; event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = "copy"; setFileDragActive(!inAi(event)); };
     const leave = (event: DragEvent) => { if (!hasFiles(event)) return; depth = Math.max(0, depth - 1); if (depth === 0) setFileDragActive(false); };
     const drop = (event: DragEvent) => {
       if (!hasFiles(event)) return;
       depth = 0; setFileDragActive(false);
+      if (inAi(event)) return;
       const handledByAssetsPanel = event.defaultPrevented;
       event.preventDefault();
       fileDropRef.current?.showAssets();
@@ -11872,11 +11879,7 @@ export const DrawingCanvas = forwardRef<DrawingCanvasHandle, DrawingCanvasProps>
     </div>
     {fileDragActive && (
       <div className="da-file-drop-overlay" aria-hidden="true">
-        <div className="da-file-drop-card">
-          <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 15V4m0 0-4 4m4-4 4 4" /><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" /></svg>
-          <strong>Drop images to add them to Assets</strong>
-          <span>PNG, JPEG or WebP · up to 16 MB each</span>
-        </div>
+        <DropLook title="Drop images to add them to Assets" hint="PNG, JPEG or WebP · up to 16 MB each" />
       </div>
     )}
     {symbolDialog && (

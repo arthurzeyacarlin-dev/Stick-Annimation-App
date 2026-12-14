@@ -58,9 +58,9 @@ export const assistantAcceptedEvent = (request: AssistantRequest, at: number): U
 });
 
 export const assistantDispatchedEvent = (request: AssistantRequest, at: number, operationKind: "conversation" | "hosted_search",
-  requestedModel: string): UsageJournalEventInput => ({
+  requestedModel: string, provider = "openai"): UsageJournalEventInput => ({
   ...assistantBase(request, "dispatched", "dispatched", operationKind), reasoning: request.reasoningLevel, dispatchedAt: at,
-  provider: "openai", requestedModel, reconciliationState: "pending", transportAttemptCoverage: "application_attempt_only",
+  provider, requestedModel, reconciliationState: "pending", transportAttemptCoverage: "application_attempt_only",
 });
 
 export const assistantProviderObservedEvent = (request: AssistantRequest, observed: {
@@ -73,9 +73,10 @@ export const assistantProviderObservedEvent = (request: AssistantRequest, observ
   toolCalls: number | null;
   estimatedCostUsd: number | null;
   pricingVersion: string;
+  provider?: string; requestedModel?: string;
 }): UsageJournalEventInput => ({
   ...assistantBase(request, "provider-observed", "provider_observed", observed.operationKind), reasoning: request.reasoningLevel,
-  provider: "openai", requestedModel: ASSISTANT_MODEL, returnedModel: observed.returnedModel,
+  provider: observed.provider ?? "openai", requestedModel: observed.requestedModel ?? ASSISTANT_MODEL, returnedModel: observed.returnedModel,
   providerResponseId: observed.responseId, inputTokens: observed.inputTokens, outputTokens: observed.outputTokens,
   totalTokens: observed.totalTokens, toolCalls: observed.toolCalls, estimatedCostUsd: observed.estimatedCostUsd,
   usageQuality: quality([observed.inputTokens, observed.outputTokens, observed.totalTokens]), pricingVersion: observed.pricingVersion,

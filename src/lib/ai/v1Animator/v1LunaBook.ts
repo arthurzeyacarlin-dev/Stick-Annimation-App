@@ -161,7 +161,7 @@ export function readLunaBook(path: string): LunaBook {
 // The Sonnet settings are read from the SAME book (one place): its model is also the director's model when the brain is sonnet.
 export type V1Brain = "luna" | "sonnet";
 export const v1Brain = (env: Record<string, string | undefined> = process.env): V1Brain => (env.DIAMOND_V1_BRAIN?.trim().toLowerCase() === "sonnet" ? "sonnet" : "luna");
-export type SonnetBrain = {
+export type SonnetBrain = { /** (Dec 13) the one-page brain (v1ShortBrain.ts) is on: book brains.sonnet.chat.short */ short?: boolean;
   model: string; maxTokens: number; ledger: string; ledgerWho: string;
   priceIn: number; priceOut: number; budgetDefaultUsd: number; budgetMarginUsd: number;
 };
@@ -180,6 +180,22 @@ export function readSonnetBrain(lunaBookPath: string, engineRoot: string, env: R
     priceOut: bookNumber(at(s, ["price_usd_per_million", "out"]), "brains.sonnet.price_usd_per_million.out"),
     budgetDefaultUsd: bookNumber(s.budget_default_usd, "brains.sonnet.budget_default_usd"),
     budgetMarginUsd: Number(need(s.budget_margin_usd as number, "brains.sonnet.budget_margin_usd")),
+  };
+}
+
+// (Dec 11, Arthur's split test: Opus plans stories better) the CHAT brain's own model and price (book brains.sonnet.chat; absent =
+// brains.sonnet itself). The director that makes the animation keeps brains.sonnet.model: only the talking and planning change.
+export function readSonnetChatBrain(lunaBookPath: string, engineRoot: string, env: Record<string, string | undefined> = process.env): SonnetBrain {
+  const brain = readSonnetBrain(lunaBookPath, engineRoot, env);
+  const c = at(readJson(lunaBookPath), ["brains", "sonnet", "chat"]);
+  if (c === undefined || c === null) return brain;
+  if (!isRecord(c)) throw new LunaBookError("book key brains.sonnet.chat is not an object");
+  return {
+    ...brain,
+    model: env.DIAMOND_V1_CHAT_MODEL?.trim() || need(c.model as string, "brains.sonnet.chat.model"),
+    priceIn: bookNumber(at(c, ["price_usd_per_million", "in"]), "brains.sonnet.chat.price_usd_per_million.in"),
+    priceOut: bookNumber(at(c, ["price_usd_per_million", "out"]), "brains.sonnet.chat.price_usd_per_million.out"),
+    ...(c.short === true ? { short: true } : {}),
   };
 }
 
@@ -472,6 +488,9 @@ export type V1LunaInput = {
   nextPart?: boolean; // (Nov 20) the app's own "add the next part" turn of a long story: its steps follow the new-animation guide too
   canvas?: V1CanvasPicture | null; // (Nov 2 final round) ONE small picture of what the user drew (already passed acceptV1Canvas); Sonnet only
   sheet?: V1CanvasPicture | null; // (Nov 2 night) the timeline contact sheet (already passed acceptV1Sheet); Sonnet only
+  shot?: V1CanvasPicture | null; // (Dec 13) a screenshot he dropped into the chat: only the one-page brain sees it (generateV1SonnetTurn short path)
+  timeline?: { note: string; picture: V1CanvasPicture } | null; card?: { note: string; picture: V1CanvasPicture } | null; // (Dec 13) he animated after the AI's part: where + his last frame (short path)
+  notes?: string | null; // (Dec 13) what he asked the AI to remember (his role, his channel, his characters' look), saved on his account
   lastMirrored?: boolean; // (Nov 15 night) the animation is shown mirrored: `last` is given as the animator sees it
   last?: V1CanvasPicture | null; // (Nov 15 night, MEMORY) the very LAST picture of the current animation, full size: an added part goes on from exactly this picture; Sonnet only
   animation?: V1CanvasPicture | null; // (Nov 13) the CURRENT animation as it was really drawn: the engine's own sheet, one picture per move in order; Sonnet only
@@ -570,7 +589,7 @@ export function lunaTurnSchema(w: EngineWords, book: Pick<LunaBook, "createMaxBl
   };
   return obj({
     intent: en(Object.keys(INTENTS)),
-    say: { type: "string", minLength: 1, maxLength: 2000 },
+    say: { type: "string", minLength: 1, maxLength: 6000 },   // (Dec 11) a full story pitch fits
     blocks: nul({ type: "array", minItems: 1, maxItems: book.createMaxBlocks, items: obj({ sentence: str, parts: partsSchema(book) }) }),
     colour: nul(str),
     partColours: nul(partColoursSchema()),
@@ -774,7 +793,7 @@ export function normalizeV1LunaTurn(raw: unknown, w: EngineWords, book: LunaBook
 }
 function normalizeTurnBody(raw: unknown, w: EngineWords, book: LunaBook): V1LunaTurn | null {
   if (!isRecord(raw) || !isV1Intent(raw.intent)) return null;
-  const say = text(raw.say, 2000);
+  const say = text(raw.say, 6000);
   if (!say) return null;
   if (raw.intent === "create") {
     if (!Array.isArray(raw.blocks) || !raw.blocks.length || raw.blocks.length > book.createMaxBlocks) return null;

@@ -467,8 +467,128 @@ def step(st, k, rev):
         out = out.clone(); out[0:1] = shown if len(A) == 1 else torch.where((out[A[1:]] > 0).any(0, keepdim=True), torch.clamp(shown, max=-10.0), shown)
     return out, [score(i) for i in range(n)]
 
+# (Dec 7 21:30, Arthur: "it tracks the thing ... the edit afterwards is not good"; OK 21:05 to build the editor) CARRY: where each SPOT of his
+# thing is on every picture, so a part he painted (a stripe, eyes) and a drawing he added ride on the thing - moved, turned, squashed with it.
+# Meta says WHICH pixels are the thing on a picture; the point tracker (Google DeepMind's BootsTAPIR, Apache 2.0 code and weights) says
+# where each spot of it went and whether it is seen there. Asked by the app ONLY for a part or a drawing, after Meta's run is done (a whole
+# recolour or erase never pays for it). Spots are taken where the picture has something to follow: the thing's edge and its lines and
+# details (measured Dec 7: inside a plain flat colour - a solid red bag, a black glove - the tracker slides to the edge; on edges and details
+# 93% of the spots land on Meta's thing - the tank). The app lays Meta's outline over this: nothing outside it ever changes.
+TAP = {}
+def tap_model():
+    if "m" not in TAP:
+        from tapnet.torch import tapir_model
+        m = tapir_model.TAPIR(pyramid_level=1); m.load_state_dict(torch.load(os.environ.get("SAM_TAP_CKPT", "/ckpt/bootstapir_v2.pt"), map_location="cpu")); TAP["m"] = m.eval()
+    return TAP["m"]
+def carry_spots(img, M, most=256):
+    """the spots of his thing worth following on his picture: its edge, and inside it where the picture has a line or a detail -> [(x, y)]"""
+    F = torch.nn.functional; g = img.astype(np.float32).mean(2); G = np.maximum(np.abs(np.diff(g, axis=1, prepend=g[:, :1])), np.abs(np.diff(g, axis=0, prepend=g[:1])))
+    G = F.max_pool2d(torch.from_numpy(G)[None, None], 5, 1, 2)[0, 0].numpy(); Mt = torch.from_numpy(M)[None, None].float()
+    near = F.max_pool2d(Mt, 5, 1, 2)[0, 0].numpy() > 0; edge = M & (F.max_pool2d(1 - Mt, 3, 1, 1)[0, 0].numpy() > 0)
+    ys, xs = np.nonzero(near & (G > 30) | edge)
+    if not len(xs): ys, xs = np.nonzero(M)
+    if len(xs) > most: k = np.linspace(0, len(xs) - 1, most).astype(int); ys, xs = ys[k], xs[k]
+    return np.stack([xs, ys], 1).astype(np.float32) + 0.5
+def carry_here(req, emit):
+    import base64
+    count, own, hw, hh = int(req["count"]), int(req["own"]), int(req["hw"]), int(req["hh"]); jw = min(hw, S.JPG); jh = round(hh * jw / hw)
+    t0 = time.time(); d = req.get("dir") or S.frames_dir(req["layers"], count, jw, jh)
+    M = unbits(req["mask"], hw, hh)
+    if (jw, jh) != (hw, hh): M = np.array(Image.fromarray(M.astype(np.uint8) * 255).resize((jw, jh), Image.NEAREST)) > 127
+    rgb = lambda k: np.array(Image.open(os.path.join(d, f"{k:05d}.jpg")).convert("RGB"))
+    q = carry_spots(rgb(own), M); TW = 512; TH = max(8, int(round(TW * jh / jw / 8)) * 8)
+    v = np.stack([np.array(Image.open(os.path.join(d, f"{k:05d}.jpg")).convert("RGB").resize((TW, TH), Image.BILINEAR)) for k in range(count)]); t1 = time.time()
+    m = tap_model(); dev = next(m.parameters()).device
+    with torch.inference_mode():
+        vid = torch.from_numpy(v).to(dev).float()[None] / 255 * 2 - 1
+        Q = torch.tensor([[own, y * TH / jh, x * TW / jw] for x, y in q], dtype=torch.float32, device=dev)[None]
+        o = m(vid, Q); tr = o["tracks"][0].float().cpu().numpy(); vis = ((1 - torch.sigmoid(o["occlusion"][0].float())) * (1 - torch.sigmoid(o["expected_dist"][0].float()))).cpu().numpy()
+    sx, sy = jw / TW * hw / jw, jh / TH * hh / jh; tr[..., 0] *= sx; tr[..., 1] *= sy; q = q * np.array([hw / jw, hh / jh], np.float32)
+    b64 = lambda a: base64.b64encode(np.ascontiguousarray(a).tobytes()).decode()
+    emit({"carry": {"n": int(len(q)), "of": count, "own": own, "q": b64(np.round(q * 4).astype(np.int16)), "xy": b64(np.round(np.clip(tr, -8000, 8000) * 4).astype(np.int16)), "v": b64(np.round(np.clip(vis, 0, 1) * 255).astype(np.uint8))}})
+    emit({"done": True, "frames_s": round(t1 - t0, 1), "track_s": round(time.time() - t1, 1), "read_s": 0, "reads": 0})
+    print(f"carry: {len(q)} spots over {count} pictures, pictures {t1 - t0:.1f} s, tracker {time.time() - t1:.1f} s", flush=True)
+
+# (Dec 8, Arthur OK 10:24: "Go program it, but get to my goal") THE SURFACE: where EVERY spot of his thing goes on every picture.
+# Meta says where the thing is (frozen, untouched). The point tracker (BootsTAPIR, Apache 2.0) is run on a CUT-OUT THAT FOLLOWS THE THING:
+# each picture is cropped round the thing there (the app sends Meta's box per picture) and scaled to SURF_RES, so the thing stays in the
+# middle, barely moves, and its lines are as thick as the tracker was trained for. Spots are taken INSIDE the thing on a grid plus on its
+# lines and details - on his picture and on up to 3 other pictures where the thing looks most different (so a side he never saw has spots
+# too). Each spot says on every picture where it is and how sure it is seen there (hidden when it turns away or something is in front).
+SURF_RES = int(os.environ.get("SURF_RES", "256"))
+def surface_here(req, emit):
+    import base64
+    count, own, hw, hh = int(req["count"]), int(req["own"]), int(req["hw"]), int(req["hh"]); jw = min(hw, S.JPG); jh = round(hh * jw / hw); f = jw / hw
+    t0 = time.time(); d = req.get("dir") or S.frames_dir(req["layers"], count, jw, jh)
+    boxes = req["boxes"]   # (per picture [x0, y0, w, h] in half pixels, or None where Meta has no thing)
+    known = [k for k in range(count) if boxes[k]]
+    if not known: emit({"error": "no boxes"}); return
+    cx = np.zeros(count); cy = np.zeros(count)
+    for k in range(count):
+        j = min(known, key=lambda q: abs(q - k)); b = boxes[j]; cx[k] = (b[0] + b[2] / 2) * f; cy[k] = (b[1] + b[3] / 2) * f
+    sm = lambda a: np.array([np.median(a[max(0, k - 2): k + 3]) for k in range(count)])
+    cx, cy = sm(cx), sm(cy)
+    side = np.array([max(boxes[k][2], boxes[k][3]) * f for k in known]); Sd = max(48.0, float(np.percentile(side, 90)) * 1.3); R = SURF_RES; z = R / Sd
+    def crop(k, img, mode=Image.BILINEAR, fill=(255, 255, 255)):
+        x0, y0 = int(round(cx[k] - Sd / 2)), int(round(cy[k] - Sd / 2)); Si = int(round(Sd))
+        c = Image.new(img.mode, (Si, Si), fill); c.paste(img.crop((max(0, x0), max(0, y0), min(img.width, x0 + Si), min(img.height, y0 + Si))), (max(0, -x0), max(0, -y0)))
+        return c.resize((R, R), mode), x0, y0
+    v = np.zeros((count, R, R, 3), np.uint8); org = np.zeros((count, 2))
+    for k in range(count):
+        im, x0, y0 = crop(k, Image.open(os.path.join(d, f"{k:05d}.jpg")).convert("RGB")); v[k] = np.array(im); org[k] = (x0, y0)
+    # the spots: on each seed picture, a grid inside the thing (spacing so about `n` fall in it) + its lines and details
+    Q = []
+    for si, sd in enumerate(req["seeds"]):
+        k = int(sd["k"]); M = unbits(sd["mask"], hw, hh)
+        Mi = Image.fromarray(M.astype(np.uint8) * 255).resize((jw, jh), Image.NEAREST); Mc = np.array(crop(k, Mi, Image.NEAREST, 0)[0]) > 127
+        if Mc.sum() < 4: continue
+        want = int(sd.get("n", 600 if k == own else 150)); g = max(2.0, float(np.sqrt(Mc.sum() / max(1, want))))
+        ys, xs = np.nonzero(Mc[int(g / 2)::int(round(g)), int(g / 2)::int(round(g))]); ys = ys * int(round(g)) + int(g / 2); xs = xs * int(round(g)) + int(g / 2)
+        pts = list(zip(xs.tolist(), ys.tolist()))
+        if k == own: pts += [(float(x), float(y)) for x, y in carry_spots(v[k], Mc, most=int(sd.get("detail", 300)))]
+        Q += [(k, float(x) + 0.5 if isinstance(x, int) else float(x), float(y) + 0.5 if isinstance(y, int) else float(y)) for x, y in pts]
+    t1 = time.time(); m = tap_model(); dev = next(m.parameters()).device
+    with torch.inference_mode():
+        vid = torch.from_numpy(v).to(dev).float()[None] / 255 * 2 - 1
+        Qt = torch.tensor([[k, y, x] for k, x, y in Q], dtype=torch.float32, device=dev)[None]
+        o = m(vid, Qt, query_chunk_size=int(os.environ.get("SURF_CHUNK", "256"))); tr = np.array(o["tracks"][0].float().cpu().numpy(), np.float64); vis = ((1 - torch.sigmoid(o["occlusion"][0].float())) * (1 - torch.sigmoid(o["expected_dist"][0].float()))).cpu().numpy()
+        del vid, o
+    if torch.cuda.is_available(): torch.cuda.empty_cache()
+    # back to half pixels of each picture: x = (crop origin of that picture + x / z) / f
+    tr[..., 0] = (org[None, :, 0] + tr[..., 0] / z) / f; tr[..., 1] = (org[None, :, 1] + tr[..., 1] / z) / f
+    qk = np.array([k for k, _, _ in Q], np.int16); qxy = np.array([[(org[k, 0] + x / z) / f, (org[k, 1] + y / z) / f] for k, x, y in Q], np.float32)
+    b64 = lambda a: base64.b64encode(np.ascontiguousarray(a).tobytes()).decode()
+    emit({"surface": {"n": int(len(Q)), "of": count, "own": own, "qk": b64(qk), "q": b64(np.round(qxy * 4).astype(np.int16)), "xy": b64(np.round(np.clip(tr, -8000, 8000) * 4).astype(np.int16)), "v": b64(np.round(np.clip(vis, 0, 1) * 255).astype(np.uint8)), "res": R, "scale": round(z * f, 3)}})
+    emit({"done": True, "frames_s": round(t1 - t0, 1), "track_s": round(time.time() - t1, 1), "read_s": 0, "reads": 0})
+    print(f"surface: {len(Q)} spots ({sum(1 for k, _, _ in Q if k == own)} on his picture) over {count} pictures, cut-out {R} px (x{z * f:.2f}), pictures {t1 - t0:.1f} s, tracker {time.time() - t1:.1f} s", flush=True)
+
+# (Dec 8) WHAT WAS BEHIND, WHERE NO PICTURE EVER SHOWED IT: LaMa (big-lama, Apache 2.0) fills the hole ONCE on the app's background plate;
+# the app uses that same fill on every picture, so nothing flickers. Loaded only the first time it is asked (most edits never need it).
+LAMA = {}
+def fill_here(req, emit):
+    import base64, io
+    t0 = time.time()
+    if "m" not in LAMA:
+        LAMA["m"] = torch.jit.load(os.environ.get("LAMA_CKPT", "/ckpt/big-lama.pt"), map_location="cuda" if torch.cuda.is_available() else "cpu").eval()
+    t1 = time.time(); dev = "cuda" if torch.cuda.is_available() else "cpu"
+    img = np.array(Image.open(io.BytesIO(base64.b64decode(req["png"]))).convert("RGB")); H, W = img.shape[:2]
+    hole = np.unpackbits(np.frombuffer(base64.b64decode(req["hole"]), np.uint8))[: W * H].reshape(H, W).astype(np.float32)
+    ph, pw = (8 - H % 8) % 8, (8 - W % 8) % 8
+    im = np.pad(img, ((0, ph), (0, pw), (0, 0)), mode="symmetric"); hm = np.pad(hole, ((0, ph), (0, pw)), mode="symmetric")
+    with torch.inference_mode():
+        a = torch.from_numpy(im).to(dev).float().permute(2, 0, 1)[None] / 255; b = torch.from_numpy(hm).to(dev)[None, None]
+        out = LAMA["m"](a, b)[0].permute(1, 2, 0).float().cpu().numpy()[:H, :W]
+    out = np.clip(out * 255, 0, 255).astype(np.uint8); out[hole < 0.5] = img[hole < 0.5]
+    buf = io.BytesIO(); Image.fromarray(out).save(buf, "PNG")
+    emit({"fill": base64.b64encode(buf.getvalue()).decode(), "w": W, "h": H})
+    emit({"done": True, "frames_s": 0, "track_s": round(time.time() - t1, 1), "load_s": round(t1 - t0, 1), "read_s": 0, "reads": 0})
+    print(f"fill: {int(hole.sum())} px of a {W}x{H} picture in {time.time() - t1:.1f} s (model ready in {t1 - t0:.1f} s)", flush=True)
+
 def track_here(req, emit, stop=None):
     """(stop: on the card, "has the Mac said stop?", asked once per 16 pictures)"""
+    if req.get("carry"): return carry_here(req, emit)
+    if req.get("surface"): return surface_here(req, emit)
+    if req.get("fill"): return fill_here(req, emit)   # (Dec 7: never touches Meta's run, its state or which job is newest)
     layers, count, own, hw, hh = req["layers"], int(req["count"]), int(req["own"]), int(req["hw"]), int(req["hh"])
     clip, job = req.get("clip") or layers, req.get("job") or os.urandom(6).hex()
     S.NEWEST[clip] = job; live = lambda: S.NEWEST.get(clip) == job
@@ -577,7 +697,7 @@ def track_here(req, emit, stop=None):
                 on = (lg[:, 0] > 0).cpu().numpy(); gB = Z.get("rest")
                 if gB and gB[1] < len(on):   # (the second pair: "mine" = his pick of it; the thing and its rivals as ever)
                     rv = list(range(1, gB[0]))
-                    Z["res"][k] = (on[0], round(sc[0], 2), np.any(on[rv], 0) if rv else None, small_of(low), on[gB[0]] if sc[gB[0]] > 0 else None)
+                    Z["res"][k] = (on[0], round(sc[0], 2), np.any(on[rv], 0) if rv else None, small_of(low), on[gB[0]] if sc[gB[0]] > 0 else None, round(float(sc[gB[0]]), 2))   # (Meta's own score for his part, sent as mine_score)
                 else: Z["res"][k] = (on[0], round(sc[0], 2), np.any(on[1:], 0) if len(on) > 1 else None, small_of(low))
                 Z["snapped"].pop(k, None)
                 # (THE EDGE, measured Dec 6 against the exam's key on 4 cases, 56 pictures - scratchpad/one/edge-test.log: cutting Meta's
@@ -596,7 +716,7 @@ def track_here(req, emit, stop=None):
                 return Z["snapped"][k]
             def line(k):
                 r = Z["res"][k]; sc, o = r[1], r[2]; m = shown(k)
-                mn = ({"mine": pack(r[4]) if r[4] is not None else None, "mine_score": 0.0} if len(r) > 4 else {})
+                mn = ({"mine": pack(r[4]) if r[4] is not None else None, "mine_score": r[5] if len(r) > 5 else 0.0} if len(r) > 4 else {})
                 return {"k": k, "mask": pack(m) if sc > 0 else None, "mask_score": sc, **({"other": pack(o), "other_score": 0.0} if o is not None else {}), **mn}
             def walk(todo, agree=None, until=0):
                 """follows the pictures in `todo`; agree(k, masks) -> True = stop this direction here (what was there before stands)"""

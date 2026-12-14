@@ -1,4 +1,5 @@
 import "server-only";
+import { liveClaudeCapUsd } from "@/src/lib/anthropic/generateV1SonnetTurn";
 import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { getOpenAiClient } from "@/src/lib/openai/client";
 import { AI_TEXT_MODEL } from "@/src/lib/openai/generateAiText";
@@ -148,7 +149,7 @@ const askSonnet = async (q: Question, input: string): Promise<Asked> => {
 // Sonnet also counts against dad's shared Claude test budget (harness-phase4/review/claude-spend.json, CLAUDE_TEST_BUDGET_USD).
 const sharedSpendPath = (root: string) => join(root, "harness-phase4", "review", "claude-spend.json");
 const sharedBudgetLeft = (root: string) => {
-  try { const shared = readJson(sharedSpendPath(root)) as { total?: number }; return Number(process.env.CLAUDE_TEST_BUDGET_USD ?? 25) - Number(shared.total ?? 0); } catch { return -1; }
+  try { const shared = readJson(sharedSpendPath(root)) as { total?: number }; return liveClaudeCapUsd(Number(process.env.CLAUDE_TEST_BUDGET_USD ?? 25)) - Number(shared.total ?? 0); } catch { return -1; }
 };
 const logSharedSpend = (root: string, entry: Record<string, unknown>, usd: number) => {
   try {
@@ -171,7 +172,7 @@ const checkedDirector = (who: LiveWho, shownAs: string): EngineDirector => async
   for (let attempt = 1; attempt <= LIVE_MAX_TRIES; attempt++) {
     const ledger = readLedger(root, who);
     if (spentToday(ledger) >= ledger.cap_usd) return { message: `${shownAs}'s spending cap for today ($${ledger.cap_usd.toFixed(2)}) is used up, so I didn't ask. Nothing changed.` };
-    if (who === "sonnet" && sharedBudgetLeft(root) < 0.1) return { message: `${shownAs}'s test budget is used up, so I didn't ask. Nothing changed.` };
+    if (who === "sonnet" && sharedBudgetLeft(root) < 0.1) return { message: `${shownAs} can't answer right now, so I didn't ask. Nothing changed. Please try again in a little while.` };
     const input = errors.length ? `${q.user}\n\nYour last plan broke these rules:\n- ${errors.join("\n- ")}\nWrite the plan again.` : q.user;
     const asked = await ASK[who](q, input);
     if ("failure" in asked) return { message: asked.failure === "not-connected" ? `${shownAs} is not connected yet. Nothing was asked.` : `I couldn't reach ${shownAs} right now. Nothing changed.` };

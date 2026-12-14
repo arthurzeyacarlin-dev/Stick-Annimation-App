@@ -1,0 +1,15 @@
+import { test } from "node:test"; import assert from "node:assert/strict"; import { alongLine, paintDecides } from "./paintDecides.ts"; import type { HalfMask } from "./pieceTrack.ts";
+const box = (x0: number, y0: number, w: number, h: number): HalfMask => ({ x0, y0, w, h, m: new Uint8Array(w * h).fill(1), count: w * h });
+const own = { w: 100, h: 100, rgb: new Uint8Array(30000) }; const L = (mask: HalfMask, sure: number) => ({ mask, sure });
+test("he painted the body line, Meta is surest of the whole figure: the body line", () => { assert.equal(paintDecides([L(box(10, 10, 5, 40), 0.81), L(box(10, 10, 40, 60), 0.85)], 1, box(10, 12, 5, 36), own), 0); });
+test("a dab on a big thing paints no answer full: Meta's surest stands", () => { assert.equal(paintDecides([L(box(10, 10, 20, 20), 0.6), L(box(10, 10, 60, 60), 0.98)], 1, box(12, 12, 8, 8), own), null); });
+test("a good part of the surest is painted (a scribble over a wheel): it stands", () => { assert.equal(paintDecides([L(box(10, 10, 20, 20), 0.6), L(box(10, 10, 30, 30), 0.99)], 1, box(10, 10, 20, 18), own), null); });
+test("the smaller answer is not a thing to Meta: the surest stands", () => { assert.equal(paintDecides([L(box(10, 10, 5, 40), 0.3), L(box(10, 10, 40, 60), 0.85)], 1, box(10, 12, 5, 36), own), null); });
+test("the smaller answer leaves out much of his paint: the surest stands", () => { assert.equal(paintDecides([L(box(10, 10, 5, 20), 0.8), L(box(10, 10, 40, 60), 0.85)], 1, box(10, 10, 5, 40), own), null); });
+test("one answer, or none: nothing", () => { assert.equal(paintDecides([L(box(0, 0, 9, 9), 0.9)], 0, box(0, 0, 5, 5), own), null); assert.equal(paintDecides(undefined, undefined, box(0, 0, 5, 5), own), null); });
+const join = (...b: HalfMask[]): HalfMask => { const m = new Uint8Array(10000); let n = 0; for (const q of b) for (let y = 0; y < q.h; y += 1) for (let x = 0; x < q.w; x += 1) { const i = (q.y0 + y) * 100 + q.x0 + x; if (!m[i]) { m[i] = 1; n += 1; } } return { x0: 0, y0: 0, w: 100, h: 100, m, count: n }; };
+const figure = join(box(35, 2, 24, 24), box(45, 26, 4, 34), box(30, 60, 4, 38), box(60, 60, 4, 38), box(30, 58, 34, 4));
+test("along the body line of a figure: that line", () => { assert.equal(alongLine(figure, box(46, 27, 2, 30), own), true); });
+test("a stroke across its head: the whole thing", () => { assert.equal(alongLine(figure, box(37, 12, 20, 3), own), false); });
+test("a dab on the line: too short to say", () => { assert.equal(alongLine(figure, box(45, 30, 4, 6), own), false); });
+test("a stroke along a whole thin thing: it is the thing", () => { assert.equal(alongLine(box(10, 10, 4, 60), box(11, 12, 1, 40), own), false); });

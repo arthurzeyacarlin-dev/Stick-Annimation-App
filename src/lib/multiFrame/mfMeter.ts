@@ -82,6 +82,22 @@ export function makeMfMeter(deps: MfDeps) {
     return count;
   }
 
+  /** (Dec 11 16:18, measured: 4 strokes on a head = 2 runs; the first was stopped by his newer stroke before the card ever ran, and still
+   *  counted 22.8 "card" seconds and 1 change) A RUN HIS NEWER MARK REPLACED counts no change - it is the same change. Its real card seconds
+   *  (0 when the card was never called) go into the month's money all the same. The change it held is let go. */
+  function replaced(ticket: MfTicket, cardSeconds: number, now = Date.now()): void {
+    const held = (running.get(ticket.ownerId) ?? 1) - 1; if (held > 0) running.set(ticket.ownerId, held); else running.delete(ticket.ownerId);
+    if (cardSeconds > 0) db.prepare("INSERT INTO mf_use_v1 (owner_id, tool, job, at, seconds, changes, trial) VALUES (?, ?, ?, ?, ?, ?, ?)").run(ticket.ownerId, ticket.tool, ticket.job, now, mfCardSeconds(cardSeconds), 0, ticket.trial ? 1 : 0);
+    tell(now);
+  }
+
+  /** (Dec 7, the editor) the point tracker's seconds for a part or a drawing (samSurface): the SAME change, so no change is counted - its card
+   *  seconds go into the month's money (the budget switch) all the same */
+  function extra(ticket: MfTicket, wallSeconds: number, now = Date.now()): void {
+    db.prepare("INSERT INTO mf_use_v1 (owner_id, tool, job, at, seconds, changes, trial) VALUES (?, ?, ?, ?, ?, ?, ?)").run(ticket.ownerId, ticket.tool, ticket.job, now, mfCardSeconds(wallSeconds), 0, ticket.trial ? 1 : 0);
+    tell(now);
+  }
+
   /** the owner is told once a month at each line of the budget */
   function tell(now: number) {
     try {
@@ -95,7 +111,7 @@ export function makeMfMeter(deps: MfDeps) {
 
   /** the words of a refusal for this account since `since` (a card run was not allowed to start), else null */
   const refusedSince = (ownerId: string, since: number) => { const r = refused.get(ownerId); return r && r.at >= since ? r.message : null; };
-  return { check, start, end, refusedSince, spent };
+  return { check, start, end, extra, replaced, refusedSince, spent };
 }
 export type MfMeter = ReturnType<typeof makeMfMeter>;
 
@@ -105,6 +121,7 @@ const holder = ((globalThis as { diamondMfMeter?: Holder }).diamondMfMeter ??= {
 const claims = (holder.claims ??= new Map());
 
 function meter(): Promise<MfMeter> {
+  { const h = holder as Holder & { pool?: unknown }; if (h.pool !== MF_POOL) { h.pool = MF_POOL; h.meter = undefined; } }   // (TEST ONLY Dec 11 17:38: the new limit counts at once; remove after the Chrome test)
   return (holder.meter ??= (async () => {
     const [{ default: Database }, fs, path, credits, alerts] = await Promise.all([import("better-sqlite3"), import("node:fs"), import("node:path"), import("../account/aiCredits.ts"), import("../account/ownerAlerts.ts")]);
     const root = path.resolve(process.cwd(), ".local/spec0015-phase3"), file = path.join(root, "mf-meter.sqlite");
@@ -141,5 +158,24 @@ export async function mfCardStart(clip: string, job: string): Promise<MfTicket |
 export async function mfCardEnd(ticket: MfTicket | "free" | null, wallSeconds: number): Promise<void> {
   if (!ticket || ticket === "free") return;
   try { const n = (await meter()).end(ticket, wallSeconds); console.log(`[multi-frame] changes meter: ${n} change${n === 1 ? "" : "s"} (${mfCardSeconds(wallSeconds).toFixed(1)} card s) for ${ticket.tool}`); }
+  catch (error) { console.error("[multi-frame] the changes meter could not write:", error); }
+}
+
+/** (Dec 7, the editor) samSurface: may the point tracker run for this clip (the money budget is not used up)? -> a ticket that counts NO change */
+export async function mfCarryStart(clip: string, job: string): Promise<MfTicket | "free" | null> {
+  const who = ownerOf(clip); if (!who) return "free";
+  try { const m = await meter(), st = m.check(who.ownerId); if (!st.ok && st.code !== "used_up") return null; return { ownerId: who.ownerId, tool: who.tool, job, trial: mfPlanOf((await import("../account/aiCredits.ts")).getAccountPlanStatus(who.ownerId, Date.now())).trial }; }
+  catch (error) { console.error("[multi-frame] the changes meter could not be read:", error); return null; }
+}
+/** samTrack.ts: the run was replaced by his newer mark - no change counted, its real card seconds go into the month's money */
+export async function mfCardReplaced(ticket: MfTicket | "free" | null, cardSeconds: number): Promise<void> {
+  if (!ticket || ticket === "free") return;
+  try { (await meter()).replaced(ticket, cardSeconds); console.log(`[multi-frame] changes meter: a run his newer mark replaced - ${cardSeconds > 0 ? `${mfCardSeconds(cardSeconds).toFixed(1)} card s` : "the card was never called"}, no change counted`); }
+  catch (error) { console.error("[multi-frame] the changes meter could not write:", error); }
+}
+/** samSurface, when the card answered: its seconds go into the month's money, no change is counted */
+export async function mfCarryEnd(ticket: MfTicket | "free" | null, wallSeconds: number): Promise<void> {
+  if (!ticket || ticket === "free") return;
+  try { (await meter()).extra(ticket, wallSeconds); console.log(`[multi-frame] changes meter: the point tracker ${mfCardSeconds(wallSeconds).toFixed(1)} card s (same change, not counted again)`); }
   catch (error) { console.error("[multi-frame] the changes meter could not write:", error); }
 }

@@ -17,10 +17,10 @@ function world(accounts: Record<string, AccountPlanRecord>, budgetUsd = 25) {
   return { meter, run, alerts };
 }
 
-test("how many changes a run counts: 1 change = up to 30 card seconds, the card's 4 s after included", () => {
+test("how many changes a run counts: 1 change = up to 41 card seconds, the card's 15 s awake after included", () => {
   assert.equal(mfChangesFor(0), 1); assert.equal(mfChangesFor(18), 1, "the real run of Dec 6: 18.0 s"); assert.equal(mfChangesFor(26), 1); assert.equal(mfChangesFor(26.1), 2);
-  assert.equal(mfChangesFor(56), 2); assert.equal(mfChangesFor(57), 3); assert.equal(mfChangesFor(150), 6);
-  assert.ok(MF_CHANGE_SECONDS * MF_CARD_CENTS_PER_SECOND <= 0.7, "a change never costs more than 0.70 cent");
+  assert.equal(mfChangesFor(56), 2); assert.equal(mfChangesFor(67), 2); assert.equal(mfChangesFor(67.1), 3); assert.equal(mfChangesFor(150), 5);
+  assert.ok(MF_CHANGE_SECONDS * MF_CARD_CENTS_PER_SECOND < 1, "a change never costs a penny or more (Arthur: always under a penny)");
 });
 
 test("a free trial: 29 changes, the 30th, then refused until tomorrow", () => {

@@ -33,6 +33,7 @@ import {
 } from "./stripeBillingRules";
 import { ownerAlert } from "./ownerAlerts";
 
+import { sendReceipt, type ReceiptPayment } from "./paymentReceipt";
 export { BillingError } from "./stripeBillingRules";
 
 const STRIPE_API = "https://api.stripe.com/v1";
@@ -426,7 +427,7 @@ async function syncNow(ownerId: string, report: SyncReport, force: boolean, came
     if (session.payment_status !== "paid") continue;
     const credits = packCreditsOf(session);
     if (credits <= 0) continue;
-    recordPayment({
+    savePayment({
       stripeId: session.id, ownerId, kind: "pack", amountCents: session.amount_total ?? 0, credits, plan: null, periodFrom: null, periodUntil: null,
       paidAt: (session.created ?? Math.floor(Date.now() / 1000)) * 1000, chargeId: null, paymentIntentId: idOf(session.payment_intent ?? null), subscriptionId: null,
     });
@@ -515,7 +516,7 @@ async function recordPlanPayments(ownerId: string, sub: StripeSubscription, repo
   for (const invoice of invoices.data ?? []) {
     if (invoice.amount_paid <= 0) continue;
     const period = invoice.lines?.data?.[0]?.period;
-    const added = recordPayment({
+    const added = savePayment({
       stripeId: invoice.id, ownerId, kind: "plan", amountCents: invoice.amount_paid, credits: ACCOUNT_PLANS[plan].credits, plan,
       periodFrom: period?.start ? period.start * 1000 : null, periodUntil: period?.end ? period.end * 1000 : null,
       paidAt: invoice.created * 1000, chargeId: idOf(invoice.charge), paymentIntentId: idOf(invoice.payment_intent), subscriptionId: sub.id,
@@ -947,11 +948,18 @@ function oneAtATime<T>(ownerId: string, work: () => Promise<T>): Promise<T> {
   return mine;
 }
 
+/** (Dec 12) saves a payment once, as before; the first time it is saved, the person gets one receipt by email (paymentReceipt.ts) */
+function savePayment(payment: Parameters<typeof recordPayment>[0]): boolean {
+  const added = recordPayment(payment);
+  if (added) void sendReceipt(payment as ReceiptPayment);
+  return added;
+}
+
 /** A pack paid in the app: recorded and added exactly once (the payment's own id is the claim). */
 function applyPackIntent(ownerId: string, intent: StripePaymentIntent): boolean {
   const credits = packCreditsOfIntent(intent);
   if (credits <= 0) return false;
-  recordPayment({
+  savePayment({
     stripeId: intent.id, ownerId, kind: "pack", amountCents: intent.amount_received ?? intent.amount, credits, plan: null, periodFrom: null, periodUntil: null,
     paidAt: (intent.created ?? Math.floor(Date.now() / 1000)) * 1000, chargeId: intent.latest_charge ? idOf(intent.latest_charge) : null,
     paymentIntentId: intent.id, subscriptionId: null,

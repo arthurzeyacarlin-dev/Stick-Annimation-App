@@ -518,9 +518,11 @@ button.da-switch > span { transition: none !important; }
 /* Drag image files over the editor (Arthur 2026-10-26): a dashed frame and a drop card appear (no dimming, so the tab stays bright), and the
    Assets tab (computer tabs and phone tab bar) turns blue and pulses. The overlay never blocks the drop. */
 .da-file-drop-overlay { position: fixed; inset: 0; z-index: 1100; pointer-events: none; display: grid; place-items: center; background: transparent; animation: daDropFade 140ms ease-out; }
-.da-file-drop-overlay::before { content: ""; position: absolute; inset: 14px; border: 2px dashed var(--da-hover); border-radius: 12px; }
+/* (Dec 13, Arthur: "when I drop assets, it's a different color than dropping a screenshot... We got to be consistent with colors") ONE
+   drop look for every drop in the app: this glowing dashed frame in the app blue and the card below. The AI chat's picture drop uses the same. */
+.da-drop-frame { position: absolute; pointer-events: none; inset: 14px; border: 2px dashed var(--da-accent); border-radius: 12px; box-shadow: 0 0 0 4px rgba(0, 102, 255, .12), 0 0 32px rgba(0, 102, 255, .32), inset 0 0 32px rgba(0, 102, 255, .12); }
 .da-file-drop-card { position: relative; display: grid; justify-items: center; gap: 8px; padding: 26px 34px; border: 1px solid var(--da-selected-border, #55555e); border-radius: 12px; background: var(--da-card-fill); box-shadow: var(--da-card-shadow); color: var(--da-text, #f5f5f6); text-align: center; }
-.da-file-drop-card svg { color: var(--da-hover-text); }
+.da-file-drop-card svg { color: var(--da-accent); }
 .da-file-drop-card strong { font-size: 15px; font-weight: 600; }
 .da-file-drop-card span { color: var(--da-muted, #a3a3ab); font-size: 12.5px; }
 @keyframes daDropFade { from { opacity: 0; } to { opacity: 1; } }
@@ -553,7 +555,7 @@ button[data-hover="danger"], button[style*="color: var(--da-danger"]:not([data-h
 .da-loading-logo { line-height: 0; }
 .da-loading-name { font-family: var(--font-geist-sans), system-ui, sans-serif; font-size: 18px; font-weight: 600; letter-spacing: -.015em; }
 .da-loading-track { position: relative; width: 148px; height: 2px; overflow: hidden; background: #2c2c32; }
-.da-loading-track span { position: absolute; top: 0; bottom: 0; width: 36%; background: #ffffff; animation: daLoadSweep 1s linear infinite; }
+.da-loading-track span { position: absolute; top: 0; bottom: 0; width: 36%; background: var(--da-accent, #0066ff); animation: daLoadSweep 1.8s ease-in-out infinite; }   /* (Dec 12) the app's one loading bar: blue, slow (ui/WorkBar.tsx) */
 @keyframes daLoadSweep { from { left: -36%; } to { left: 100%; } }
 @media (prefers-reduced-motion: reduce) { .da-loading-track span { animation: none; left: 32%; } }
 
@@ -1030,3 +1032,36 @@ button[data-hover="danger"], button[style*="color: var(--da-danger"]:not([data-h
 .timeline-bottom-scrollbar-slider::-webkit-slider-runnable-track { height: 4px !important; border-radius: 999px !important; background: var(--da-line) !important; }
 .timeline-bottom-scrollbar-slider::-webkit-slider-thumb { -webkit-appearance: none; width: 72px !important; height: 4px !important; margin-top: 0 !important; border: 0 !important; border-radius: 999px !important; background: var(--da-selected-border) !important; box-shadow: none !important; }
 .timeline-bottom-scrollbar-slider:hover::-webkit-slider-thumb { background: var(--da-muted) !important; }
+
+/* (Dec 13, Arthur: "the button for the effort and the button for the role look exactly the same ... make them look different and special")
+   ROLE: who the AI is for you. A round chip with a person mark and the role's name - never the outlined Effort box. The app's own colours
+   only (ARTHUR_RULES 2o). Shared by the AI chat and Help me, so its menu looks the same in both. */
+.v1-role-chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; max-width: 190px; padding: 0 11px 0 4px; border: 0; border-radius: 999px; background: var(--da-selected-bg); color: var(--da-muted); font: inherit; font-size: 12.5px; cursor: pointer; transition: background 120ms ease, color 120ms ease; }
+.v1-role-chip[data-set] { color: var(--da-text); }
+.v1-role-chip:hover:enabled, .v1-role-chip[aria-expanded="true"] { background: var(--da-hover); color: var(--da-text); box-shadow: var(--da-glow-hover); }
+.v1-role-chip:disabled { opacity: .45; cursor: not-allowed; }
+.v1-role-chip:focus-visible { outline: 2px solid var(--da-focus); outline-offset: 2px; }
+.v1-role-chip .v1-role-mark { display: grid; place-items: center; width: 19px; height: 19px; flex: none; border-radius: 999px; background: var(--da-selected-border); color: var(--da-text); }
+.v1-role-chip .v1-role-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-device="phone"] .v1-role-chip, :root[data-device="tablet"] .v1-role-chip { height: 40px; font-size: 14px; padding: 0 14px 0 6px; }
+.v1-role-list { display: flex; flex-direction: column; gap: 2px; margin: 10px 0 8px; max-height: 220px; overflow-y: auto; }
+.v1-role-list button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 8px 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--da-text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.v1-role-list button:hover:enabled { background: var(--da-hover); }
+.v1-role-list button[data-on] { background: var(--da-selected-bg); border-color: var(--da-selected-border); }
+.v1-role-list button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v1-role-list button b { color: var(--da-text); font-weight: 600; }
+/* (Dec 13, Arthur: "I might want to delete some") each role row: pick it, or delete it (first press asks "Delete?") */
+.v1-role-row { display: flex; align-items: center; gap: 2px; }
+.v1-role-row > button:first-child { flex: 1; min-width: 0; }
+.v1-role-list .v1-role-delete { flex: none; width: auto; min-width: 30px; justify-content: center; padding: 8px; color: var(--da-text-3); font-size: 15px; line-height: 1; }
+.v1-role-list .v1-role-delete:hover:enabled { color: var(--da-danger); }
+.v1-role-list .v1-role-delete[data-sure] { color: var(--da-danger); border-color: var(--da-danger-border); font-size: 12px; font-weight: 600; }
+.v1-role-new { display: flex; gap: 6px; }
+.v1-role-new input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--da-line); background: transparent; color: var(--da-text); font: inherit; font-size: 13px; }
+.v1-role-new input:focus { outline: none; border-color: var(--da-selected-border); }
+.v1-role-new button { height: 32px; padding: 0 12px; border: 1px solid var(--da-selected-border); border-radius: 8px; background: var(--da-selected-bg); color: var(--da-text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.v1-role-new button:hover:enabled { background: var(--da-hover); }
+.v1-role-new button:disabled { opacity: .45; cursor: default; }
+.v1-role-note { display: block; margin-top: 8px; font-size: 12px; color: var(--da-muted); }
+.v1-role-link { display: block; margin-top: 10px; font-size: 12px; color: var(--da-link); text-decoration: none; }
+.v1-role-link:hover { color: var(--da-text); text-decoration: underline; }

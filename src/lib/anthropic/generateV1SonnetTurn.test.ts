@@ -46,8 +46,9 @@ test("Sonnet turn: ONE tool call (auto + 'call the tool') with the book's schema
   assert.equal(body.model, "claude-sonnet-5-5", "the model comes from the book");
   assert.deepEqual(body.tool_choice, { type: "auto" }, "Sonnet 5.5 refuses a forced tool_choice (400): asked once, the supported way");
   assert.equal(sent.length, 1, "ONE request");
-  assert.equal(body.tools.length, 2);   // (Nov 14) his answer tool + the provider's own web search
-  assert.deepEqual(body.tools[1], { type: "web_search_20250305", name: "web_search", max_uses: 2 });
+  assert.equal(body.tools.length, 3);   // (Nov 14) his answer tool + the provider's own web search; (Dec 11) + reading a page
+  assert.deepEqual(body.tools[1], { type: "web_search_20260209", name: "web_search", max_uses: 5 });
+  assert.deepEqual(body.tools[2], { type: "web_fetch_20260209", name: "web_fetch", max_uses: 3, max_content_tokens: 8000 });
   assert.match(JSON.stringify(body.tools[0].input_schema), /"rewrite"/);
   assert.ok(body.system[0].text.startsWith(`${lunaInstructions(books.book, books.words)}\n\nINTERNET SEARCH: `) && body.system[0].text.endsWith(`\n\nAnswer ONLY by calling the ${V1_SONNET_TOOL} tool exactly once.`), "the same instructions as Luna + when to search + 'call the tool'");
   assert.equal(body.headers["x-api-key"], "test-not-a-key");
@@ -68,7 +69,9 @@ test("budget used up -> NO call, plain words; no key -> no call", async () => {
   assert.equal(out.ok, false);
   assert.equal(sent.length, 0, "never calls when the budget is used up");
   if (!out.ok) assert.equal(out.failure, "budget");
-  assert.match(askFailedWords(books.book, "budget"), /budget is used up/);
+  // (Dec 7, Arthur: "Never in a trillion years I want to see that ... What test budget?") our own testing money cap is never named to a user
+  assert.doesNotMatch(askFailedWords(books.book, "budget"), /budget|test/i);
+  assert.match(askFailedWords(books.book, "budget"), /nothing changed/i);
   const noKey = await createV1SonnetTurnGenerator({ fetch: fakeFetch(FIXTURE.thanks, sent), ledger: memLedger({ total: 0 }).io, env: {} })(request, books);
   assert.ok(!noKey.ok && sent.length === 0);
 });
@@ -163,7 +166,10 @@ test("effort: AUTO is picked by the server with the book's rule; a model that re
   const rule = readSonnetEffort(join(root, "ltx-effects", "v1k", "luna-book.json"));
   assert.equal(resolveV1Effort("auto", "make him run, jump over a wall, then flip and finally bow", rule), "high", "several actions");
   assert.equal(resolveV1Effort("auto", "a short story about a stick figure in the park", rule), "high", "a story");
-  assert.equal(resolveV1Effort("auto", "what can you make?", rule), "low", "a question");
+  assert.equal(resolveV1Effort("auto", "what can you make?", rule), "medium", "(Dec 11) a question thinks: it may need knowledge or a search");
+  assert.equal(resolveV1Effort("auto", "plan me a funny YouTube short", rule), "high", "(Dec 11) planning thinks hard");
+  assert.equal(resolveV1Effort("auto", "your role is a meme expert", rule), "high", "(Dec 11) a role thinks hard");
+  assert.equal(resolveV1Effort("auto", "thanks", rule), "low", "(Dec 11) thanks stays quick");
   assert.equal(resolveV1Effort("auto", "undo", rule), "low", "a $0 op");
   assert.equal(resolveV1Effort("auto", "make him blue", rule), "low", "a colour op");
   assert.equal(resolveV1Effort("auto", "a stick figure does a backflip", rule), "medium", "one action = normal animating");

@@ -14,7 +14,7 @@ export const OPEN_BETA_CODE: string | null = null;
 /** Two-part impact bullets: the feature, then what it means for you. */
 export const VALUE_BULLETS: { lead: string; text: string }[] = [
   { lead: "Type it, watch it move.", text: "Your idea becomes a real animation in minutes. No drawing skills needed." },
-  { lead: "Change one part, keep the rest.", text: "Fix exactly what you want without starting over, and only the change uses credits." },
+  { lead: "Change it on every frame at once.", text: "Recolor or erase a thing once with Multi-Frame and it changes in the whole animation. Free: no credits." }, // (Dec 13 audit: the old "only the change uses credits" was no longer true)
   { lead: "Make it as long as your story.", text: "Add the next part and it carries on smoothly from where the last one ended." },
   { lead: "Draw on top for free.", text: "Hats, signs, faces: drawing by hand never uses credits." },
   { lead: "Share it the same day.", text: "Export an MP4 video for YouTube, TikTok or your friends." },

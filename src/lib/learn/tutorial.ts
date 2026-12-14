@@ -1,37 +1,51 @@
-// (Dec 4, 20:16, Arthur: "Whenever they make a new account, a tutorial always pops up... it needs to be freaking guided... the teaching
-// is a priority before they move on") THE GUIDED TUTORIAL. Plain logic only (no window, no React): tested on its own,
-//   node --test src/lib/learn/tutorial.test.ts
-// Design: docs/FABLE_REVIEW_GUIDED_SETUP_DEC4.md. It walks the real workflow once, on the real buttons: each step ends the moment he
-// presses the real button (never a "Next" for something he can do). Nothing is ever click-blocked. Leaving takes two clicks; a left
-// tutorial waits on Home as "Continue tutorial". It only LISTENS to the notes the screens already send and POINTS; it never acts for him.
+// (Dec 4, Arthur: "Whenever they make a new account, a tutorial always pops up... it needs to be freaking guided")
+// (Dec 12 night, Arthur: "as guided as possible... not annoying, not irritating... help the user once and never again. You can open it in
+// settings to replay the guide, but otherwise you never see it again... get it down to its simplest form") THE GUIDE: four things to press.
+//   1 type it · 2 say yes to the plan · 3 press Play · 4 change one thing on every frame (Multi-Frame)
+// (Dec 13, Arthur: "If by the end of the tutorial they don't know how the workflow is, you failed"; "The guide has to not force them to make
+// an animation too") first one card with the WHOLE WORKFLOW (HOW below). Trying it out is his choice: "Got it" ends the guide right there.
+// Plain logic only (no window, no React), tested on its own: node --test src/lib/learn/tutorial.test.ts
+// Each step ends the moment he presses the REAL button. Nothing is ever blocked. Closed (one click) or finished = never again by itself,
+// on any device; only Settings starts it again. It LISTENS to the notes the screens already send and POINTS; it never acts for him.
 import type { Note, Place } from "./brain.ts";
 
-export type TutorialState = "new" | "active" | "left" | "done";
-// (Dec 4, 20:39, Arthur: "shows them the main interface, shows them the editor, edit your video with Multi-Frame or the AI animator, make it
-// longer. Export comes when the video is fully done") the order of the steps
-export type StepId = "home" | "ask" | "plan" | "making" | "editor" | "watch" | "edit-pick" | "mf-on" | "mf-change" | "mf-go" | "ai-edit" | "ai-edit-wait" | "longer" | "longer-wait" | "export-open" | "export-go" | "end";
+export type TutorialState = "new" | "active" | "done";
+export type StepId = "how" | "ask" | "plan" | "making" | "watch" | "mf-on" | "mf-change" | "mf-go" | "end";
 export type TutorialRecord = { state: TutorialState; step: StepId; startedAt: number };
-/** what the screen needs to know to draw the coach card: the words, the real button to ring (a CSS selector, tried in order), the buttons */
-/** where: the screen the step happens on. Somewhere else = the card shrinks to one line with a way back (Tutorial.tsx); it never nags */
-export type Coach = { id: StepId; n: number; of: number; title: string; text: string; lit: string[]; dim: boolean; where: "home" | "editor" | "export" | "any";
-  buttons: { label: string; do: "next" | "skip" | "idea" | "done" | "mf" | "ai" | "back"; main?: boolean }[] };
+/** what the screen needs to draw the card: the words, the real button to ring (CSS selectors, tried in order), the buttons.
+ *  where: the screen the step happens on (elsewhere the card steps aside, Tutorial.tsx) */
+export type Coach = { id: StepId; n: number; of: number; title: string; text: string; lit: string[]; dim: boolean; where: "home" | "editor";
+  buttons: { label: string; do: "skip" | "idea" | "done"; main?: boolean }[] };
+export type CoachView = { place: Place; phone: boolean; aiOpen: boolean; planCard: boolean; hasAnimation: boolean;
+  /** Multi-Frame is finding or changing the frames after he pressed the blue button */ mfBusy?: boolean; playing?: boolean };
 
-export const STEPS = 7;
-export const ORDER: StepId[] = ["home", "ask", "plan", "making", "editor", "watch", "edit-pick", "mf-on", "mf-change", "mf-go", "ai-edit", "ai-edit-wait", "longer", "longer-wait", "export-open", "export-go", "end"];
-// 1 the main interface · 2 make it with the AI (ask, plan, making) · 3 the editor (tour, watch) · 4 edit it (Multi-Frame or the AI) · 5 make it longer · 6 export · 7 done
-const NUMBER: Record<StepId, number> = { home: 1, ask: 2, plan: 2, making: 2, editor: 3, watch: 3, "edit-pick": 4, "mf-on": 4, "mf-change": 4, "mf-go": 4, "ai-edit": 4, "ai-edit-wait": 4, longer: 5, "longer-wait": 5, "export-open": 6, "export-go": 6, end: 7 };
+/** the workflow in four lines: what this app is best at. Never a must. */
+export const HOW: { title: string; text: string }[] = [
+  { title: "Get an animation", text: "Tell the AI what happens, or draw it yourself." },
+  { title: "Change it", text: "Ask the AI. Or use Multi-Frame: change one frame with any drawing tool, and every frame gets it. Free." },
+  { title: "Make it longer", text: "Say what happens next, until it's your whole story." },
+  { title: "Share it, if you want", text: "Export it as a video, for YouTube or your family. Or just keep it here." },
+];
+export const STEPS = 4;
+export const ORDER: StepId[] = ["how", "ask", "plan", "making", "watch", "mf-on", "mf-change", "mf-go", "end"];
+const NUMBER: Record<StepId, number> = { how: 1, ask: 1, plan: 2, making: 2, watch: 3, "mf-on": 4, "mf-change": 4, "mf-go": 4, end: 4 };
+/** the steps of the longer guide before Dec 12 (a saved record may still name one) */
+const OLD: Record<string, StepId> = { home: "ask", editor: "watch", "edit-pick": "mf-on", "ai-edit": "mf-on", "ai-edit-wait": "mf-on", longer: "end", "longer-wait": "end", "export-open": "end", "export-go": "end" };
+
 /** a NEW account: no teach record and no projects (the same rule as brain.ts startRecord) */
 export function startTutorial(input: { hadRecord: boolean; projects: number; now: number }): TutorialRecord {
-  return { state: !input.hadRecord && input.projects === 0 ? "new" : "done", step: "home", startedAt: input.now };
+  return { state: !input.hadRecord && input.projects === 0 ? "new" : "done", step: "how", startedAt: input.now };
 }
 export function readTutorial(value: unknown): TutorialRecord | null {
   if (!value || typeof value !== "object") return null;
-  const v = value as Partial<TutorialRecord>;
-  if (!["new", "active", "left", "done"].includes(String(v.state)) || !ORDER.includes(v.step as StepId)) return null;
-  return { state: v.state as TutorialState, step: v.step as StepId, startedAt: Number(v.startedAt) || 0 };
+  const v = value as { state?: unknown; step?: unknown; startedAt?: unknown }, step = OLD[String(v.step)] ?? (v.step as StepId);
+  // ("left" = he left the longer guide: that is closed now, for good)
+  const state = v.state === "left" ? "done" : v.state;
+  if (!["new", "active", "done"].includes(String(state)) || !ORDER.includes(step)) return null;
+  return { state: state as TutorialState, step, startedAt: Number(v.startedAt) || 0 };
 }
 
-/** the tutorial's own memory for this visit (the record is what is saved on the account) */
+/** the guide's own memory for this visit (the record is what is saved on the account) */
 export class Tutorial {
   record: TutorialRecord;
   /** called when the record changed: saved on the account at once (teach.ts) */
@@ -41,106 +55,78 @@ export class Tutorial {
   get active() { return this.record.state === "active"; }
   /** the welcome card is up: a new account that has not chosen yet */
   get welcome() { return this.record.state === "new"; }
-  /** Home's "Continue tutorial · step N of 7" button */
-  get canContinue() { return this.record.state === "left"; }
   get number() { return NUMBER[this.record.step]; }
   private set(next: Partial<TutorialRecord>) { this.record = { ...this.record, ...next }; this.onRecord(this.record); }
   private go(step: StepId) { this.failed = false; if (step !== "mf-change") this.cant = 0; this.set({ step }); }
 
   start() { this.set({ state: "active" }); }
-  /** "I'll look around first" on the welcome, or Leave → Leave */
-  leave() { if (this.record.state !== "done") this.set({ state: "left" }); }
-  /** Home's Continue button. steps 4 to 7 need his animation: hasAnimation false = back to step 1 */
-  continue(hasAnimation: boolean) { this.set({ state: "active", ...(!hasAnimation && NUMBER[this.record.step] >= 3 ? { step: "ask" as StepId } : {}) }); }
-  /** the X on Home's Continue button, or Done on the end card: never by itself again (Settings → Help restarts it) */
-  close() { this.set({ state: "done" }); }
-  /** (development only: a test account becomes a brand-new one again, to click the welcome through) */
-  reset(now: number) { this.failed = false; this.cant = 0; this.set({ state: "new", step: "home", startedAt: now }); }
-  restart(now: number) { this.failed = false; this.cant = 0; this.set({ state: "active", step: "home", startedAt: now }); }
-  /** a button on the coach card */
-  press(what: "next" | "skip" | "done" | "mf" | "ai" | "back") {
+  /** "No thanks", the X, or Done: never by itself again */
+  close() { if (this.record.state !== "done") this.set({ state: "done" }); }
+  /** (development only: a test account becomes a brand-new one again) */
+  reset(now: number) { this.failed = false; this.cant = 0; this.set({ state: "new", step: "how", startedAt: now }); }
+  /** Settings: the guide again, from the start */
+  restart(now: number) { this.failed = false; this.cant = 0; this.set({ state: "active", step: "how", startedAt: now }); }
+  /** a button on the card */
+  press(what: "skip" | "done" | "try") {
     if (!this.active) return;
-    const s = this.record.step;
-    if (what === "done" && s === "end") { this.close(); return; }
-    if (what === "back" && s === "ask") { this.go("home"); return; }   // (Dec 5, Arthur: the jump into "animate your own" felt like being stuck)
-    if (what === "next") { if (s === "home") this.go("ask"); else if (s === "editor") this.go("watch"); else if (s === "ai-edit-wait") this.go("longer"); else if (s === "longer-wait") this.go("export-open"); return; }
-    if (s === "edit-pick" && (what === "mf" || what === "ai")) { this.go(what === "mf" ? "mf-on" : "ai-edit"); return; }
-    if (what === "skip") { if (NUMBER[s] === 4) this.go("longer"); else if (NUMBER[s] === 5) this.go("export-open"); }
+    if (what === "try") { if (this.record.step === "how") this.go("ask"); return; }
+    if (what === "done") { this.close(); return; }
+    if (NUMBER[this.record.step] === 4 && this.record.step !== "end") this.go("end");
   }
 
   /** what happened (the same notes the struggle detector hears) */
   note(n: Note | { kind: "exported" }): void {
     if (!this.active) return;
-    const s = this.record.step;
     if (n.kind === "ai-failed") { this.failed = true; return; }
     if (n.kind === "ai-sent" || n.kind === "animate") this.failed = false;
-    switch (s) {
-      case "ask": if ((n.kind === "animate" && n.from === "home") || n.kind === "ai-sent") this.go("plan"); return;
-      case "plan": if (n.kind === "animate" && n.from === "plan") this.go("making"); return;
-      case "making": if (n.kind === "landed") this.go("editor"); return;
-      case "watch": if (n.kind === "watched") this.go("edit-pick"); return;
-      case "edit-pick": if (n.kind === "mf-on") this.go("mf-change"); else if (n.kind === "ai-sent") this.go("ai-edit-wait"); return;
+    switch (this.record.step) {
+      case "how": case "ask": if ((n.kind === "animate" && n.from === "home") || n.kind === "ai-sent") this.go("plan"); return;
+      case "plan": if (n.kind === "animate" && n.from === "plan") this.go("making"); else if (n.kind === "landed") this.go("watch"); return;
+      case "making": if (n.kind === "landed") this.go("watch"); return;
+      case "watch": if (n.kind === "watched") this.go("mf-on"); else if (n.kind === "mf-on") this.go("mf-change"); return;
       case "mf-on": if (n.kind === "mf-on") this.go("mf-change"); return;
-      case "mf-change": if (n.kind === "mf-change-waiting") this.go("mf-go"); else if (n.kind === "mf-cant") this.cant += 1; return;
-      case "ai-edit": if (n.kind === "ai-sent") this.go("ai-edit-wait"); return;
-      case "ai-edit-wait": if (n.kind === "landed") this.go("longer"); return;
-      case "mf-go": if (n.kind === "mf-done") this.go("longer"); else if (n.kind === "mf-cant") { this.cant += 1; this.set({ step: "mf-change" }); } return;
-      case "longer": if (n.kind === "ai-sent") this.go("longer-wait"); return;
-      case "longer-wait": if (n.kind === "landed") this.go("export-open"); return;
-      case "export-open": if (n.kind === "place" && n.place === "export") this.go("export-go"); return;
-      case "export-go": if (n.kind === "exported") this.go("end"); else if (n.kind === "place" && n.place !== "export") this.go("export-open"); return;
+      case "mf-change": if (n.kind === "mf-change-waiting") this.go("mf-go"); else if (n.kind === "mf-done") this.go("end"); else if (n.kind === "mf-cant") this.cant += 1; return;
+      case "mf-go": if (n.kind === "mf-done") this.go("end"); else if (n.kind === "mf-cant") { this.cant += 1; this.set({ step: "mf-change" }); } return;
+      // (he went on by himself: the last card goes away by itself too)
+      case "end": if (n.kind === "ai-sent" || n.kind === "exported" || (n.kind === "place" && n.place !== "editor")) this.close(); return;
       default: return;
     }
   }
 
-  /** the coach card for the step he is on (null = nothing to show: not active, or the welcome/end cards, which the screen draws itself) */
-  coach(v: { place: Place; phone: boolean; aiOpen: boolean; planCard: boolean; hasAnimation: boolean }): Coach | null {
-    if (!this.active || this.record.step === "end") return null;
-    const s = this.record.step, n = NUMBER[s], where: Coach["where"] = s === "home" ? "home" : s === "ask" ? (v.place === "editor" && v.aiOpen ? "editor" : "home") : s === "plan" || s === "making" ? "editor" : s === "export-go" ? "export" : "editor";
-    const c = (title: string, text: string, lit: string[], buttons: Coach["buttons"] = [], dim = false): Coach => ({ id: s, n, of: STEPS, title, text, lit, dim, where, buttons });
-    const skip = { label: "Skip this step", do: "skip" as const };
-    const twoCant = this.cant >= 2;
+  /** the card for the step he is on (null = nothing to show) */
+  coach(v: CoachView): Coach | null {
+    if (!this.active) return null;
+    const s = this.record.step;
+    const c = (title: string, text: string, lit: string[], buttons: Coach["buttons"] = [], more: Partial<Coach> = {}): Coach => ({ id: s, n: NUMBER[s], of: STEPS, title, text, lit, dim: false, where: "editor", buttons, ...more });
+    const skip = { label: "Skip", do: "skip" as const }, failed = () => c("That didn't work", "No credits were used. Press Try again, or say it a bit differently.", ['form[aria-label="AI Animator message composer"]']);
     switch (s) {
-      case "home":
-        return c("This is Home", "Start a new animation in the box at the top. Your saved animations are below it, and your credits are at the top right. Next: you make your first real animation, just by saying what should happen.", ['[data-tour="animate-home"]'], [{ label: "Next", do: "next", main: true }]);
       case "ask":
-        if (v.place === "editor" && v.aiOpen) return c("Your first animation: what should happen?", "Type it, like 'a stick figure does a backflip', then send it. Nothing is made yet: first you see a plan and its price, and you can change it.", ['form[aria-label="AI Animator message composer"]', ".ai-top-field"], [{ label: "Back", do: "back" }]);
-        return c("Your first animation: what should happen?", "Type it in the box, like 'a stick figure does a backflip', and press Animate. Nothing is made yet: first you see a plan and its price, and you can change it. This animation is yours to keep.", ['[data-tour="animate-home"]'], [{ label: "Give me an idea", do: "idea" }, { label: "Back", do: "back" }]);
+        if (v.place === "editor") return c("What should happen?", "Type it in the box and press Enter.", ['form[aria-label="AI Animator message composer"]', ".ai-top-field", '[data-pe-tab="ai"]']);
+        return c("What should happen?", "Type it in the box, then press Animate.", ['[data-tour="animate-home"]'], [{ label: "Give me an idea", do: "idea" }], { where: "home" });
       case "plan":
-        if (this.failed) return c("That didn't work, and no credits were used", "Press Try again, or say it a bit differently.", ['form[aria-label="AI Animator message composer"]']);
-        if (!v.aiOpen && !v.planCard) return c("Your plan is in the AI box", "Press the AI box at the top to open it and see your plan.", [".ai-top-field", '[data-pe-tab="ai"]']);
-        if (!v.planCard) return c("Waiting for your plan…", "It comes in a moment. If the AI asks a question, pick an answer and press Continue. Nothing coming? Type what you want in the box below and send it again.", ["[data-v1-question]", "[data-v1-gate]", 'form[aria-label="AI Animator message composer"]']);
-        return c("This is the plan and its price", "Nothing is made and no credits are used until you say yes. Not right? Press Change it and say what should be different. Right? Press the blue button.", ["[data-v1-show-picture]", "[data-v1-gate] button.v1-primary", "[data-v1-gate]"], [], true);
+        if (this.failed) return failed();
+        if (!v.aiOpen && !v.planCard) return c("Your plan is in here", "Press it to open it.", [".ai-top-field", '[data-pe-tab="ai"]']);
+        if (!v.planCard) return c("The AI is making your plan", "If it asks you something, pick an answer.", ["[data-v1-question]"]);
+        return c("This is your plan", "Like it? Press the blue button. Want something different? Press Change it. Nothing is made before you say yes.", ["[data-v1-show-picture]", "[data-v1-gate] button.v1-primary", "[data-v1-change-plan]", "[data-v1-gate]"], [], { dim: true });
       case "making":
-        if (this.failed) return c("That didn't work, and no credits were used", "Press Try again, or say it a bit differently.", ['form[aria-label="AI Animator message composer"]']);
-        return c("Your animation is being made", "This takes a minute or two. The whole way, so you know what comes next: Animate → Watch → Change it → Make it longer → Export.", []);
-      case "editor":
-        return c("This is the editor", "Your animation is on the canvas. Each frame is one picture in the timeline at the bottom, your tools are on the left, and the AI box is at the top.", ['[data-tour="timeline"]', '[data-tour="canvas"]'], [{ label: "Next", do: "next", main: true }]);
-      case "edit-pick":
-        return c("Now edit your video", "Two ways: Multi-Frame (free) - change one thing on ONE frame and it does it on every frame. Or ask the AI - say what to change; you see the price first.", ['[data-tour="fix-frames"]', ".ai-top-field"], [{ label: "Multi-Frame", do: "mf", main: true }, { label: "Ask the AI", do: "ai" }, skip]);
-      case "ai-edit":
-        return c("Ask the AI to change it", "Type what to change, like 'make him jump higher', and send it. You see the plan and its price before anything is made.", v.aiOpen ? ['form[aria-label="AI Animator message composer"]'] : [".ai-top-field", '[data-pe-tab="ai"]'], [skip]);
-      case "ai-edit-wait":
-        // (Dec 4, 21:41: "make him wave faster" was done at once, for free - no plan, no Animate, nothing "landed": the step needs its own way on)
-        if (!v.aiOpen && !v.planCard) return c("The AI's answer is in the AI box", "Press the AI box at the top to see it. A plan with a price? Press Animate. Already changed? Press It's done.", [".ai-top-field", '[data-pe-tab="ai"]'], [{ label: "It's done", do: "next", main: true }, skip]);
-        return c("The AI is on it", "A plan with a price? Press Animate, and your changed animation lands on the canvas. Already changed? Press It's done.", ["[data-v1-gate] button.v1-primary", "[data-v1-gate]"], [{ label: "It's done", do: "next", main: true }, skip]);
+        if (this.failed) return failed();
+        return c("Your animation is being made", "It takes a minute or two. You don't have to press anything.", []);
       case "watch":
-        return c("It's yours. Watch it.", "These are real frames on your canvas. Press Play (or Space).", [".ai-landed-primary", '[data-tour="play"]']);
+        if (v.playing) return c("You made this!", "Watch it. Pause it when you're done.", []);
+        return c("It's ready!", "Press Play.", [".ai-landed-primary", '[data-tour="play"]']);
       case "mf-on":
-        return c("Turn on Multi-Frame", "Press the Multi-Frame button. Then change one thing on ONE frame, and it does the same change on every frame.", ['[data-tour="fix-frames"]', ...(v.phone ? [".pe-draw-tab"] : [])], [skip]);
+        // (Dec 13, Arthur: "I only want it to show it when I'm done watching... It should never, ever feel forced") only once he paused it
+        if (v.playing) return c("You made this!", "Watch it. Pause it when you're done.", []);
+        return c("Want to change something?", "Use Multi-Frame with any drawing tool, or ask the AI.", ['[data-tour="fix-frames"]', ...(v.phone ? [".pe-draw-tab"] : [])], [{ ...skip, label: "Skip" }]);
       case "mf-change":
-        if (twoCant) return c("Multi-Frame needs ONE change", "Press Undo and change just one thing. Or skip this step: you can try it any time later.", ['[data-tour="undo"]'], [{ ...skip, main: true }]);
-        return c("Change ONE thing on this frame", "For example: pick Fill, pick a colour, click the thing. Or rub something out.", ['[data-workspace-tool="fill"]', '[data-tour="canvas"]'], [skip]);
+        if (this.cant >= 2) return c("Just one thing", "Press Undo, then change only the thing you want changed.", ['[data-tour="undo"]'], [{ ...skip, main: true }]);
+        if (v.phone) return c("Change one thing", "Use any drawing tool on this frame. For example, paint over a whole head.", ['[data-workspace-tool="brush"]:not([data-selected])'], [skip]);
+        return c("Change one thing", "Use any drawing tool on this frame. Pick any color in Properties, then paint over a whole head.", ["[data-workspace-right-panel-content=\"properties\"]", ".fxp-pick"], [skip]);
       case "mf-go":
-        return c("Now put it on every frame", "Check the blue box is on your thing, then press the blue button.", ["[data-v1-fix-range-go]"], [skip]);
-      case "longer":
-        return c("Make it longer", "Now press here and say what happens next, like 'Then he bows'. You see the price before anything is made.", ['[data-tour="longer"]', ".ai-top-field", '[data-pe-tab="ai"]'], [skip]);
-      case "longer-wait":
-        return c("Making the next part…", "Check the plan and its price, then press Animate: it is added to the end of your animation. Already done? Press It's done.", ["[data-v1-gate] button.v1-primary"], [{ label: "It's done", do: "next", main: true }]);
-      case "export-open":
-        return c("Your video is done: export it", "Exporting is free. Press Export.", ['[data-tour="editor-export"]']);
-      case "export-go":
-        return c("Pick Video, then press Export", "The file goes to your Downloads.", ['[data-tour="export-go"]']);
+        if (v.mfBusy) return c("It does every frame for you", "You don't have to press anything.", [], [skip]);
+        return c("Press the blue button", "The same change goes on every frame.", ["[data-v1-fix-range-go]", "[data-v1-fix-all]"], [skip]);
+      case "end":
+        return c("That's it. You can do everything now!", "Make it, change it, make it longer, export it. The Workflow button shows this again.", [], [{ label: "Done", do: "done", main: true }]);
       default: return null;
     }
   }

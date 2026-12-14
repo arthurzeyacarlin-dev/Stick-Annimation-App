@@ -4,8 +4,8 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renam
 import { join } from "node:path";
 import { AI_ACTION_CREDITS, FREE_PLAN_CHANGES, gatePictureEstimate } from "../../account/plans.ts";
 import { changedStepRange, handFixPlace, type V1HandFix } from "./v1HandFix.ts";
-import { findProgress, followFixOps, headPlaces, makeFixVersion, projectCopy, readV1FixOps, readPicturesAhead } from "./v1FixVersion.ts";
-import { priceOf, storyLeftAfter, type V1Price } from "./v1Price.ts";
+import { aheadCopyFor, findProgress, followFixOps, headPlaces, makeFixVersion, projectCopy, readV1FixOps, readPicturesAhead } from "./v1FixVersion.ts";
+import { priceOf, type V1Price } from "./v1Price.ts";
 import { mfCheck, mfClaim, mfRefusedSince } from "../../multiFrame/mfMeter.ts";
 import { MF_SCOPES } from "../../multiFrame/mfPool.ts";
 import { samHas } from "../../multiFrame/samTrack.ts";
@@ -16,6 +16,7 @@ import type {
 import { engineArgs, engineEnv, lineSplitter, parseEngineLine, resolveEnginePath, type V1EngineConfig } from "./v1EngineCli.ts";
 import { acceptV1Canvas, acceptV1Sheet, askFailedWords, serverWord, v1CanvasLimits, type EngineWords, type LunaBook, type V1Effort, type V1ViewerSay } from "./v1LunaBook.ts";
 import { actionCount, actionPieces, askedForMore, retryWords, sizeVerdict, splitBySize } from "./v1EditSize.ts";
+import { SMALL_TALK_USD } from "./v1UsageMeter.ts";
 
 // THE V1 ANIMATOR'S JOB RUNNER (helper B2; SAME ENGINE rework helper T1, board/v1-single/CONTRACT_SAME_ENGINE.md). Pure of Next.js:
 // everything outside (the engine process, Luna, the books) comes in as deps, so node --test drives it with fakes at $0.
@@ -53,6 +54,8 @@ export type V1LunaCallInput = {
   backupMoves?: Record<string, number[]> | null; // (Nov 8 eve) each current part's moves (from 1) the backup animator (H3) drew
   canvas?: V1CanvasPicture | null; // (Nov 2 final round) the user's drawing, already checked against the book (acceptV1Canvas)
   sheet?: V1CanvasPicture | null; // (Nov 2 night) the contact sheet of the user's layers across the timeline (acceptV1Sheet)
+  shot?: V1CanvasPicture | null; // (Dec 13) a screenshot he dropped into the chat (acceptV1Canvas); the chat brain only, never the editing rulebook
+  timeline?: { note: string; picture: V1CanvasPicture } | null; card?: { note: string; picture: V1CanvasPicture } | null; // (Dec 13) he animated frames himself after the AI's part: where, and his last frame (the chat brain only)
   animation?: V1CanvasPicture | null; // (Nov 13) the current animation as it was really drawn (the engine's own sheet of its current version)
   last?: V1CanvasPicture | null; // (Nov 15 night, MEMORY) the very last picture of its current version
   lastMirrored?: boolean; // the animation is shown mirrored: that picture is given as the animator sees it
@@ -100,11 +103,13 @@ export type V1UsageHooks = {
   engineRun?(run: V1EngineRunEnd): void;
   pictureCharge?(ownerId: string, runId: string, credits: number): void; // (Nov 22) a paid gate picture that was not animated
   pictureWaiting?(ownerId: string, pictureId: string, credits: number): void;
-  planningSettled?(ownerId: string, projectId: string): void; // (dad, Nov 26) Animate: the project's free planning is covered by the card's price // (dad, Nov 26, money only) a paid gate picture waiting at its card; 0 = no longer waiting; "free" = replaced by a change: never charged, counted toward the limits
+  planningSettled?(ownerId: string, projectId: string, turnId?: string | null): void; // (dad, Nov 26) Animate: the project's free planning is covered by the card's price // (dad, Nov 26, money only) a paid gate picture waiting at its card; 0 = no longer waiting; "free" = replaced by a change: never charged, counted toward the limits
 };
 
-export type V1TurnRequest = { ownerId: string; projectId: string; animationId: string | null; message: string; recentConversation: Conversation; canvas?: unknown; projectFps?: number; page?: [number, number];
+export type V1TurnRequest = { ownerId: string; projectId: string; animationId: string | null; message: string; recentConversation: Conversation; canvas?: unknown; start?: unknown; continueAt?: unknown; projectFps?: number; page?: [number, number];
   sheet?: unknown; // (Nov 2 night) the contact sheet of the user's layers across the timeline (checked by acceptV1Sheet)
+  shot?: unknown; // (Dec 13) a screenshot he dropped into the chat (checked by acceptV1Canvas: the same limits)
+  review?: boolean; // (Dec 13) the app asks the AI to watch the video it just made: free, not his words, never a plan
   ground?: boolean; // (Nov 2 final round) the panel found the user's ground line under where he will stand (v1PageFit.ts, $0 in the browser)
   queued?: boolean; // (Nov 20) the app's own "add the next part" turn of a long story: never saved as his chat line
   effort?: V1Effort | null }; // (Nov 2 final round) the chat's Effort button, as sent (the Sonnet brain resolves auto by the book's rule)
@@ -124,6 +129,7 @@ type Animation = {
   fps: number | null; layerId: string | null; layerCount: number | null;
   speed?: number | null; // (Nov 2) op speed: how fast it plays (null = 1, as made)
   fit?: V1Fit | null; // (Nov 2) FIXED GROUND LINE: the first done version's page fit (V1AnimationSnapshot.fit)
+  startFrame?: number | null; // (Dec 13) going on from HIS frames: its first frame on the timeline (V1AnimationSnapshot.startFrame)
 };
 // (Nov 2) the inkBox a version is fitted to the page with: the animation's FIRST fit (mirrored with the take when this version is the
 // other way round), so every version keeps his feet on the same line and spot. No fit yet = the version's own box.
@@ -182,7 +188,7 @@ const VIEWER_DIR = /^v\d+-viewer\d+$/; // (Nov 3 key 2) the only folder names a 
 export const V1_MAX_MESSAGE = 12000;   // (Nov 14, any length: a long story told in one message)
 export function normalizeV1Conversation(value: unknown): Conversation | null {
   if (value === undefined || value === null) return [];
-  if (!Array.isArray(value) || value.length > 12) return null;
+  if (!Array.isArray(value) || value.length > 40) return null;   // (Dec 11) 30 recent lines + his earlier words (v1ChatMemory)
   const out: Conversation = [];
   let characters = 0;
   for (const item of value) {
@@ -272,6 +278,18 @@ function readChecks(raw: unknown[]): V1ActionCheck[] {
 // `parts`) becomes one block per action, in order. Meaning is the AI's (no word lists here); no parts = the sentence as it is.
 export const splitSentences = (b: { sentence: string; parts?: string[] }): string[] => (b.parts && b.parts.length >= 2 ? b.parts.map((p) => p.trim()).filter(Boolean) : [b.sentence.trim()]);
 
+// (Dec 13) his drawing for the animator's first picture: a PNG (the page as he drew it, white behind), whole and of a sane size; else null
+export function ownStart(raw: unknown): Buffer | null {
+  if (!raw || typeof raw !== "object") return null;
+  const { mediaType, data, width, height } = raw as Record<string, unknown>;
+  if (mediaType !== "image/png" || typeof data !== "string" || data.length < 100 || data.length > 3_900_000 || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return null;
+  const w = Number(width), h = Number(height);
+  if (!Number.isSafeInteger(w) || !Number.isSafeInteger(h) || w < 64 || h < 64 || w > 1920 || h > 1920) return null;
+  const png = Buffer.from(data, "base64");
+  return png.length > 8 && png.readUInt32BE(0) === 0x89504e47 && png.readUInt32BE(16) === w && png.readUInt32BE(20) === h ? png : null;
+}
+// (Dec 13) the frame right after his last drawn frame (0-based), when he animated after the AI's part; else null
+export const hisNext = (raw: unknown): number | null => { const n = Number(raw); return Number.isSafeInteger(n) && n > 0 && n < 100_000 ? n : null; };
 export function stepBlocks(steps: V1KimodoStep[], _book?: LunaBook): V1Block[] {
   // (Nov 13, Arthur: ONE operation, any length, never a cut) an animation is ONE part however long it is: the engine carries on clip after
   // clip from its own last pictures inside the part (kimodo/wan.py chain / edit). Parts were the Kimodo-era takes; two parts would each
@@ -736,6 +754,22 @@ export function honestLength(turn: V1LunaTurn, book: LunaBook): string {
   const seconds = Math.round(asked !== null && asked <= ls.blockSeconds + ls.toleranceSeconds ? asked : (turn.storyPlan?.parts[0]?.seconds ?? ls.blockSeconds));
   return withLine(say, serverWord(book, "length_said", { seconds }));
 }
+// (Dec 12, Arthur: "I only wanted to animate 1 block of the story, not 2 or 3 parts. It has to say that I can't do that. I can only
+// animate like this long for a block, like 15 seconds") the honest note on a plan longer than one block: the story's length, too long to
+// animate in one go, about guide_block_s seconds a block, Animate makes ONLY block 1 (and charges only it), "next part" makes the next one
+// (book long_scenes next_part: append the plan's next part in its words, going on from the last picture).
+// Each step reads as the AI's own short brief of it (the card's lines), else its text.
+export function storyBlockNote(blocks: V1KimodoStep[][], book: LunaBook, briefOf: (step: V1KimodoStep) => string = () => ""): string {
+  const sentenceOf = (steps: V1KimodoStep[]) => steps.map((s) => (briefOf(s).trim() || String(s.text ?? "").trim()).replace(/[.!\s]+$/, "")).filter(Boolean)
+    .map((t, i) => i ? t.charAt(0).toLowerCase() + t.slice(1) : t).join(", then ");
+  const secs = blocks.map((b) => Math.max(1, Math.round(b.reduce((t, s) => t + (Number(s.seconds) || 0), 0))));
+  const total = secs.reduce((t, s) => t + s, 0), block = book.longScenes.guideBlockSeconds;
+  const later = blocks.slice(1).map((b, i) => `- **Block ${i + 2}** (${secs[i + 1]} s): ${sentenceOf(b)}.`).join("\n");
+  return `**Heads-up:** your whole story is about ${total} seconds - that's too long for me to animate in one go. I can animate one block of about ${block} seconds at a time.\n\n`
+    + `So Animate makes **block 1** now (${secs[0]} s): ${sentenceOf(blocks[0])}. The price on the card is for this block only.\n\n`
+    + `When it's on the canvas, say **"next part"** and I'll animate the next block, going on from its last picture:\n${later}`;
+}
+
 // (Nov 2 app round) the edit's ONE length line: a rewritten part keeps its length as made (the report), a part that grows past the guard says
 // its extra actions go in a new part, an appended part is about one block. No rewrite / append = the say as it is.
 export function editLength(say: string, ops: V1EditOp[], base: V1Plan, partSeconds: Record<string, number>, message: string, book: LunaBook): string {
@@ -757,7 +791,7 @@ export function editLength(say: string, ops: V1EditOp[], base: V1Plan, partSecon
 const REMAKE_ALL_MAX_S = 15, REMAKE_ALL_MAX_STEPS = 10;
 const REMAKE_ALL_LINE = "The whole animation is animated again from the same first picture, so it flows as one.";
 // (Nov 22, Arthur: "you can change the animation, but not how it looks") said when a look change of an animated thing is asked for
-const LOOKS_STAY = "How things look stays the same once they're animated: their colours, sizes and shapes can't be changed. I can change what they do, the timing, or add more to the story. For a different look, start a new animation.";
+const LOOKS_STAY = "I can't redraw how something looks once it's animated, but you can, free: turn on Multi-Frame (the top tool on the left), change the thing on one frame with any tool (the Eraser to remove it, Color it to recolour it, the Brush to draw it new), then press the blue button and every frame gets it. I can still change what they do, the timing, or add more to the story.";
 export function createV1Animator(deps: V1CoreDeps) {
   const now = deps.now ?? (() => new Date().toISOString());
   const newId = deps.newId ?? (() => randomUUID());
@@ -807,6 +841,7 @@ export function createV1Animator(deps: V1CoreDeps) {
     ...(anim.speed ? { speed: anim.speed } : {}),
     ...(anim.layerCount ? { layerCount: anim.layerCount } : {}),
     ...(anim.fit ? { fit: anim.fit } : {}),
+    ...(anim.startFrame ? { startFrame: anim.startFrame } : {}),
     ...(storyBusy.get(anim.animationId) ? { storyPartsLeft: storyBusy.get(anim.animationId) } : {}),
     ...(storyHeld.get(anim.animationId)?.parts.length ? { storyPartsHeld: storyHeld.get(anim.animationId)!.parts.length } : {}),
   });
@@ -849,6 +884,7 @@ export function createV1Animator(deps: V1CoreDeps) {
           layerCount: Number(raw.layerCount) > 0 ? Number(raw.layerCount) : null,
           speed: Number(raw.speed) > 0 ? Number(raw.speed) : null,
           fit: readFit(raw.fit),
+          startFrame: Number.isSafeInteger(Number(raw.startFrame)) && Number(raw.startFrame) > 0 ? Number(raw.startFrame) : null,
         });
         // (Nov 20) a story whose next part was still to come when the app stopped: THE STORY GOES ON BY ITSELF from the saved parts (he approved
         // and paid the whole story on its first card) - never a silent half story. Only when they cannot be read: said plainly, with the way on.
@@ -1603,6 +1639,11 @@ export function createV1Animator(deps: V1CoreDeps) {
       saveLine(request.ownerId, request.projectId, anim.animationId, { role: "assistant", text: say });
       return { ok: true, turn: { intent: "conversation", say } as V1LunaTurn, animation: snapshot(anim), started: false };
     }
+    // (Dec 13, Arthur's loop test: "the first picture has made-up words" - the AI could not see the card's picture) the plan card's first
+    // picture, when one is showing, is shown to the AI with this message: what the user sees, the AI sees
+    const cardPic = (() => { const was = gated.get(`${request.ownerId}|${request.projectId}`), s = was ? gatePics.get(was)?.state : null;
+      const m = s?.done && typeof s.picture === "string" ? /^data:(image\/png);base64,([A-Za-z0-9+/=]+)$/.exec(s.picture) : null;
+      return m ? { note: `THE PLAN CARD'S FIRST PICTURE: the picture above is the first picture the user sees on your plan card right now - the animation starts from it if they press Animate. When they talk about "the first picture" or something in it, this is the one.${s!.credits > 0 ? ` Making this picture cost ${s!.credits} credits; if the plan is changed instead of animated, those credits stay spent - never say it was free.` : ""}`, picture: { mediaType: m[1], data: m[2], width: 0, height: 0 } as V1CanvasPicture } : null; })();
     { const was = gated.get(`${request.ownerId}|${request.projectId}`); if (was) rejectGatePicture(was); }   // (Nov 22) a paid gate picture he did not animate is charged once
     gated.delete(`${request.ownerId}|${request.projectId}`);   // (Nov 11) a new message replaces a plan still waiting at its card
     // (Nov 20, live test: the version on the canvas had no folder any more - cleared to free space - and "only step 1" re-made ALL 303 pictures)
@@ -1632,6 +1673,11 @@ export function createV1Animator(deps: V1CoreDeps) {
     // (Nov 2 final round) the user's drawing: used only when the book has the canvas section and the picture keeps to its limits
     const canvas = acceptV1Canvas(book, request.canvas);
     const sheet = acceptV1Sheet(book, request.sheet); // (Nov 2 night) the timeline contact sheet (book canvas.sheet; same guard)
+    const shot = acceptV1Canvas(book, request.shot); // (Dec 13) his screenshot: the same limits as his drawing
+    // (Dec 13, Arthur's loop) he animated frames himself after your part: say where, and show his last frame
+    const hisAt = hisNext(request.continueAt), hisPng = hisAt ? ownStart(request.start) : null;
+    const aiEnd = anim?.layerCount ? (anim.startFrame ?? 0) + anim.layerCount : null;
+    const timeline = hisAt && hisPng ? { note: `THE TIMELINE NOW: ${aiEnd ? `your animation fills frames ${(anim?.startFrame ?? 0) + 1}-${aiEnd}; after it ` : ""}the user animated frames themselves, up to frame ${hisAt}. The picture above is their LAST frame (frame ${hisAt}), exactly as it is on the timeline. If they want the story to go on from what they animated, use the animate tool: that makes a NEW part that starts from their last frame, pixel for pixel (their characters exactly as they are there), and puts it right after frame ${hisAt} on its own layer - nothing of theirs moves. change_animation would change YOUR earlier part and go on from YOUR last picture, not theirs.`, picture: { mediaType: "image/png" as const, data: hisPng.toString("base64"), width: hisPng.readUInt32BE(16), height: hisPng.readUInt32BE(20) } } : null;
     // (Nov 13) the AI sees the animation it edits: the engine's own sheet of the current version (one picture per move), when there is one
     // (Nov 19, Arthur: "make the purple thing blue ... it struggled" - that sheet is ONE picture for a whole animation made by the one animator,
     // and the potion was not in it) when the version has them: one picture per STEP + the colours measured in its pictures
@@ -1667,7 +1713,7 @@ export function createV1Animator(deps: V1CoreDeps) {
     try {
       asked = await deps.luna({
         ownerId: request.ownerId, projectId: request.projectId, message: request.message, recentConversation: request.recentConversation,
-        current: anim?.versions.some((v) => v.status === "done") ? base?.plan ?? null : null /* (Nov 18) a try that made nothing is no animation: the next turn is still a NEW animation */, checkerSaid: null, lastAnswer: null, ...(request.queued ? { nextPart: true } : {}), ...(partSeconds ? { partSeconds } : {}), ...(backupMoves ? { backupMoves } : {}), ...(canvas ? { canvas } : {}), ...(sheet ? { sheet } : {}), ...(animation ? { animation } : {}), ...(last ? { last, ...(mirrored ? { lastMirrored: true } : {}) } : {}),
+        current: anim?.versions.some((v) => v.status === "done") ? base?.plan ?? null : null /* (Nov 18) a try that made nothing is no animation: the next turn is still a NEW animation */, checkerSaid: null, lastAnswer: null, ...(request.queued ? { nextPart: true } : {}), ...(partSeconds ? { partSeconds } : {}), ...(backupMoves ? { backupMoves } : {}), ...(canvas ? { canvas } : {}), ...(sheet ? { sheet } : {}), ...(shot ? { shot } : {}), ...(timeline ? { timeline } : {}), ...(cardPic ? { card: cardPic } : {}), ...(animation ? { animation } : {}), ...(last ? { last, ...(mirrored ? { lastMirrored: true } : {}) } : {}),
         ...(request.effort ? { effort: request.effort } : {}),
         playback: anim && engineFps > 0 ? { fps: anim.fps ?? request.projectFps ?? engineFps, engineFps, speed: anim.speed ?? 1 } : null,   // (Nov 11) the FPS the canvas really plays
       });
@@ -1677,17 +1723,21 @@ export function createV1Animator(deps: V1CoreDeps) {
       saveLine(request.ownerId, request.projectId, request.animationId, { role: "user", text: request.message }); saveLine(request.ownerId, request.projectId, request.animationId, { role: "assistant", text: error });
       return { ok: false, status: 502, error };
     }
+    const turnId = newId();
+    // (Dec 13) the plan was made but the account cannot pay for it: he sees no card, so this answer holds none of his credits
+    const refusedPlan = (error: string): V1TurnOutcome => { try { deps.usage?.planningSettled?.(request.ownerId, request.projectId, turnId); } catch { /* best effort */ } return { ok: false, status: 402, error }; };
     if (!request.queued) {
       const planKey = `${request.ownerId}|${request.projectId}`, n = (planTurns.get(planKey) ?? 0) + 1;
-      planTurns.set(planKey, n);
-      try { deps.usage?.turnAnswered?.({ ownerId: request.ownerId, projectId: request.projectId, turnId: newId(), costUsd: asked.costUsd ?? null, realCostUsd: asked.realCostUsd ?? asked.costUsd ?? null, free: n <= 1 + FREE_PLAN_CHANGES }); } catch { /* metering never breaks a reply */ }
+      if (!request.review) planTurns.set(planKey, n);   // (Dec 13) his own video review is not one of his plan changes
+      try { deps.usage?.turnAnswered?.({ ownerId: request.ownerId, projectId: request.projectId, turnId, costUsd: request.review && asked.costUsd ? Math.min(asked.costUsd, SMALL_TALK_USD) : asked.costUsd ?? null, realCostUsd: asked.realCostUsd ?? asked.costUsd ?? null, free: n <= 1 + FREE_PLAN_CHANGES }); } catch { /* metering never breaks a reply */ }
     }
     let said = asked.turn;
+    if (request.review && said.intent !== "conversation") said = { intent: "conversation", say: said.say } as V1LunaTurn;   // (Dec 13) a review only talks
     // every turn is kept on disk (the user's words + what was said back), so a reload / restart shows the same chat
     // (kind "plan" = a story plan was proposed: a later long create is the agreed plan's part 1)
     const keep = (out: V1TurnOutcome, kind?: "plan"): V1TurnOutcome => {
       const id = out.ok ? out.animation?.animationId ?? request.animationId : request.animationId;
-      if (!request.queued) saveLine(request.ownerId, request.projectId, id, { role: "user", text: request.message });   // (Nov 20) the app's own next-part words are not his
+      if (!request.queued && !request.review) saveLine(request.ownerId, request.projectId, id, { role: "user", text: request.message });   // (Dec 13) the app's review words are not his // (Nov 20) the app's own next-part words are not his
       if (out.ok) saveLine(request.ownerId, request.projectId, id, { role: "assistant", text: out.turn.say, ...(kind ? { kind } : {}) });
       return out;
     };
@@ -1715,7 +1765,7 @@ export function createV1Animator(deps: V1CoreDeps) {
     const madePlan = said.intent === "create" ? planFromCreate(said, book, books.words, [request.message, ...(request.recentConversation ?? []).filter((l) => l.role === "user").map((l) => l.content)].join("\n")) : null;
     // (Nov 14, "trees getting cut off") a new animation is made in the page's own shape (between a tall phone page and a very wide one), so the animator's frame lies on the page edge to edge
     const shape = request.page ? Math.min(2.4, Math.max(0.5, request.page[0] / request.page[1])) : null;
-    const firstPlan = madePlan && shape ? { ...madePlan, page: Math.round(shape * 1000) / 1000 } : madePlan;
+    let firstPlan = madePlan && shape ? { ...madePlan, page: Math.round(shape * 1000) / 1000 } : madePlan;
     if (firstPlan) {
       // (Nov 20, money) ONE price for the whole animation, every part of a long story included: 4 × (seconds + 3-second scene) + the chat
       // turn (v1Price.ts). The first part is charged its own share; the later parts share what is left, never more.
@@ -1723,18 +1773,33 @@ export function createV1Animator(deps: V1CoreDeps) {
       // (Nov 22, Arthur: "the credits always gotta pay for Sonnet and fal, but not ridiculous amounts" - measured: his turn was paid twice,
       // once when answered and once inside the card) the card is the animator's price only; his answer was already paid, at its real cost
       // (dad, Nov 26) ...and its PLANNING is in that one price (chat: the flat planning amount, plans.ts PLANNING_CREDITS), charged with part 1
-      const wholePrice = priceOf({ newSeconds: stepSeconds(allSteps ?? said.kimodoSteps) || planSeconds(firstPlan), chat: true });
-      const firstPrice = partsOf.length > 1 ? priceOf({ newSeconds: stepSeconds(partsOf[0]), chat: true }) : wholePrice;
-      const runShort = creditsShortFor(request.ownerId, wholePrice.credits);
-      if (runShort) return { ok: false, status: 402, error: runShort };
+      // (Dec 12, Arthur: "I only wanted to animate 1 block of the story, not 2 or 3 parts") a story longer than one block: Animate makes and
+      // charges ONLY block 1 - never part after part by itself; the plan's note says so, and "next part" appends the next block
+      const blockOnly = partsOf.length > 1;
+      const wholePrice = priceOf({ newSeconds: stepSeconds(blockOnly ? partsOf[0] : allSteps ?? said.kimodoSteps) || planSeconds(firstPlan), chat: true });
+      const firstPrice = wholePrice;
+      const runShort = creditsShortFor(request.ownerId, wholePrice.credits, null, request.projectId);   // (Dec 11) its own planning is in this price, as at Animate (line "runShort ... projectId"): never refused here and passed there
+      if (runShort) return refusedPlan(runShort);
       const animationId = newId();
       const created: Animation = {
         animationId, projectId: request.projectId, ownerId: request.ownerId, dir: join(projectDir(config, request.projectId), safeSegment(animationId)),
         versions: [], current: 0, fps: null, layerId: null, layerCount: null,
       };
-      const createCtx = { ...ctx, message: said.heard || ctx.message, basePlan: null, prevDir: null, askedS: Math.max(askedSecondsOf(said, book), planSeconds(firstPlan)), ...(partsOf.length > 1 ? { parts: partsOf.slice(1), storyLeft: storyLeftAfter(wholePrice, firstPrice) } : {}), price: firstPrice };   // (Nov 11) H3 reads what he MEANS   // (Nov 13) the time limit follows the animation's own length: a long make is never stopped
+      // (Dec 13, Arthur: "he's not able to use my stick figure ... it has to be pixel by pixel, the stick figure I made") the project has no AI
+      // animation yet and he drew on the page: his drawing, exactly as drawn, is the animator's first picture (one file beside this animation)
+      const own = ownStart(request.start);
+      if (own && firstPlan) { try { mkdirSync(created.dir, { recursive: true }); const f = join(created.dir, "start.png"); writeFileSync(f, own); firstPlan = { ...firstPlan, startPng: f }; } catch { /* no file = made as before */ } }
+      // (Dec 13, Arthur's loop: "I drew new frames after it ... he moved my frames at the end of his animation") he animated frames himself
+      // after the AI's part: this new part starts from HIS last frame (the picture above) and is put on its own layer right after his frames -
+      // nothing of his and nothing the AI made before moves
+      if (own && firstPlan?.startPng && hisNext(request.continueAt)) created.startFrame = hisNext(request.continueAt);
+      const createCtx = { ...ctx, message: said.heard || ctx.message, basePlan: null, prevDir: null, askedS: Math.max(askedSecondsOf(said, book), planSeconds(firstPlan)), price: firstPrice };   // (Nov 11) H3 reads what he MEANS   // (Nov 13) the time limit follows the animation's own length: a long make is never stopped
       if (deps.gate) {   // (Nov 11) the gate: planned, not made or charged until the user presses Animate (confirm)
-        return keep(hold(`${request.ownerId}|${request.projectId}`, { anim: created, isNew: true, kind: "create", plan: firstPlan, edits: null, ctx: createCtx, still: said.still === true, price: wholePrice, ...(said.newThings ? { newThings: said.newThings } : {}) }, { ...said, say: gateSay }, [...gateLines(allSteps ?? said.kimodoSteps, true), ...(request.projectFps ? [`${request.projectFps} fps`] : [])]));   // (Nov 11 night: the frame rate is the project's, never asked, always shown)
+        // (Dec 12) a story longer than one block says so honestly on its plan, in the server's own words, every time
+        const briefs = new Map((allSteps ?? []).map((st, i) => [String(st.text ?? "").trim(), String(said.stepBriefs?.[i] ?? "").trim()] as const));
+        const partsNote = blockOnly ? storyBlockNote(partsOf, book, (st) => briefs.get(String(st.text ?? "").trim()) ?? "") : "";
+        const planSay = partsNote ? `${stripLengths(gateSay, book)}\n\n${partsNote}`.trim() : gateSay;
+        return keep(hold(`${request.ownerId}|${request.projectId}`, { anim: created, isNew: true, kind: "create", plan: firstPlan, edits: null, ctx: createCtx, still: said.still === true, price: wholePrice, ...(said.newThings ? { newThings: said.newThings } : {}) }, { ...said, say: planSay }, [...gateLines(blockOnly ? partsOf[0] : allSteps ?? said.kimodoSteps, true), ...(request.projectFps ? [`${request.projectFps} fps`] : [])]));   // (Nov 11 night: the frame rate is the project's, never asked, always shown)
       }
       animations.set(animationId, created);
       startJob(created, "create", firstPlan, null, createCtx, said.still === true);
@@ -1834,8 +1899,8 @@ export function createV1Animator(deps: V1CoreDeps) {
         animationSeconds: planSeconds(base.plan), removeOnly: !madeAgain.length && (said.removeSteps?.length ?? 0) > 0, chat: true,   // (dad, Nov 26) the edit's planning is in its price (its answers are not charged one by one)
         ending: (added > 0 && !request.queued) || remakeAll,   // (Nov 22) its last clip ends the animation: the settle second fal is paid for
       });
-      const payShort = creditsShortFor(request.ownerId, editPrice.credits);   // (Nov 11) never a card the account cannot pay for
-      if (payShort) return { ok: false, status: 402, error: payShort };
+      const payShort = creditsShortFor(request.ownerId, editPrice.credits, null, request.projectId);   // (Dec 13) its own planning is in this price, as at Animate and for a new animation   // (Nov 11) never a card the account cannot pay for
+      if (payShort) return refusedPlan(payShort);
       if (deps.gate) {   // (Nov 11) an edit waits at the gate too; the card lists only the steps that will really be made again
         return keep(hold(`${request.ownerId}|${request.projectId}`, { anim, isNew: false, kind: "edit", handFix: editHandFix, plan: camPlan, edits: engineOps, ctx: { ...ctx, basePlan: camPlan, prevDir: jobPrev, steps: editSteps, askedS: editS, ...(remakeAll ? { remakeAll: true } : {}) }, still: editStill, price: editPrice, ...(said.newThings ? { newThings: said.newThings } : {}) }, said, [...gateLines(editSteps), ...(remakeAll ? [REMAKE_ALL_LINE] : truth), ...(newLook ? [serverWord(book, "new_take_look")] : [])]));
       }
@@ -1947,12 +2012,14 @@ export function createV1Animator(deps: V1CoreDeps) {
     const read = readV1FixOps(fixes, total, report.stage);
     if (typeof read === "string") return { ok: false, status: 400, error: read };
     let ops = read, lost = 0, unsure = 0, missed = 0;
+    const fixT0 = Date.now(); let fixT1 = fixT0;
     const sourceDirs: Record<number, string> = {};
     if (follow && ops.length === 1) {
       if (ops[0].recolor?.track) { const no = await mfGate(); if (no) return no; }   // (only a change that is FOLLOWED by the AI tracker can reach the card)
       try {
         const found = await followFixOps(versionDir(anim, base.n), ops[0], follow.from, follow.to, base.fixOf && anim.versions[base.fixOf - 1]?.status === "done" ? versionDir(anim, base.fixOf) : undefined, follow.dry ? follow.start : undefined);
         { const no = await mfRefused(); if (no) return no; }
+        fixT1 = Date.now();
         ops = found.ops; lost = found.lostAt.length; unsure = found.unsureAt?.length ?? 0;   // (Dec 6: frames where it is not sure - said as "not sure", never as "not found")
         // (Nov 28 18:40, his way made stronger: "dry" = only WHERE it is on each picture is told - [picture, dx, dy] - and nothing is
         // changed: the blue box is put there for him on every frame, and he drags it wherever the app got it wrong)
@@ -1984,6 +2051,7 @@ export function createV1Animator(deps: V1CoreDeps) {
       if (/ENOSPC|no space left/i.test(String((error as { code?: unknown })?.code ?? "") + " " + String(error))) return { ok: false, status: 507, error: "The disk ran out of space while saving this change, so nothing was changed. Free up some space and press the button again." };
       return { ok: false, status: 500, error: "The fix could not be saved, so nothing changed. Please try again." };
     }
+    if (follow) console.log(`[multi-frame] the button: ${((Date.now() - fixT0) / 1000).toFixed(1)} s in all (finding the frames ${((fixT1 - fixT0) / 1000).toFixed(1)} s, making the change ${((Date.now() - fixT1) / 1000).toFixed(1)} s)`);
     // (from here on nothing waits: the version is added in one step, or not at all)
     if (anim.versions.length !== versions || anim.current !== base.n || busyWith(anim) || storyBusy.has(anim.animationId) || (!amend && existsSync(finalDir))) { rmSync(newDir, { recursive: true, force: true }); return changed; }
     if (amend) {
@@ -2048,11 +2116,48 @@ export function createV1Animator(deps: V1CoreDeps) {
     return { ok: true, animation: snapshot(anim) };
   }
 
+  // (Dec 10 23:20, Arthur: edits under 10 s) THE PAGE MAKES THE NEW PICTURES AHEAD: the newest copy the helpers made ahead for the version
+  // on the canvas (his change, or his drawing), in pieces, while he still looks. Nothing when there is none, it is not finished, or the
+  // version has a ground layer (then the page loads as before).
+  async function aheadResult(ownerId: string, projectId: string, animationId: string, from = 0, /** (Dec 11 16:55) '1' for each picture the page already made from the same inputs: the others made so far are sent, any order */ have?: string): Promise<{ copy: string; total: number; from: number; pictures: string[]; stage: [number, number]; version: number; final?: boolean; keys?: (string | null)[]; idx?: number[]; pk?: (string | null)[] } | null> {
+    if (have !== undefined) {
+      const anim = own(ownerId, projectId, animationId); if (!anim || anim.current < 1) return null;
+      const version = anim.versions[anim.current - 1]; if (!version || version.status !== "done" || !version.report) return null;
+      const vdir = versionDir(anim, version.n); if (existsSync(join(vdir, "ground"))) return null;
+      const copy = aheadCopyFor(vdir, undefined, true); if (!copy) return null;
+      const keys = copy.keys(), pictures: string[] = [], idx: number[] = [], pk: (string | null)[] = []; let room = Number(process.env.MF_AHEAD_PIECE_MB ?? 8) * 1024 * 1024;
+      for (let i = 0; i < copy.n; i += 1) { if (keys[i] === null || have[i] === "1") continue; const b = await copy.picture(i), k = copy.keys()[i]; if (!b || k !== keys[i]) continue;
+        if (idx.length && (room -= b.length) < 0) break; pictures.push(`data:image/png;base64,${b.toString("base64")}`); idx.push(i); pk.push(k); }
+      return { copy: copy.id, total: copy.n, from: 0, pictures, stage: version.report.stage as [number, number], version: version.n, final: copy.final, keys, idx, pk };
+    }
+    const anim = own(ownerId, projectId, animationId); if (!anim || anim.current < 1) return null;
+    const version = anim.versions[anim.current - 1]; if (!version || version.status !== "done" || !version.report) return null;
+    const vdir = versionDir(anim, version.n); if (existsSync(join(vdir, "ground"))) return null;
+    const copy = aheadCopyFor(vdir, undefined, true); if (!copy || from < 0 || from >= copy.n) return null;
+    // (Dec 11 16:33: pieces of 16 MB came every ~21 pictures - the page waited for the last ones and then made 21 at once. 8 MB pieces, the next one asked for while this one is made.)
+    const pictures: string[] = []; let room = Number(process.env.MF_AHEAD_PIECE_MB ?? 8) * 1024 * 1024;
+    for (let i = from; i < copy.n; i += 1) { const b = await copy.picture(i); if (!b) { if (i === from) return null; break; }   /* (Dec 11: the pictures made so far - the page asks again for the rest) */ if (i > from && (room -= b.length) < 0) break; pictures.push(`data:image/png;base64,${b.toString("base64")}`); }
+    return { copy: copy.id, total: copy.n, from, pictures, stage: version.report.stage as [number, number], version: version.n };
+  }
+  // ... and after the button: is EVERY picture of the version now on the server byte for byte that copy? (then the page places what it made)
+  async function sameAsAhead(ownerId: string, projectId: string, animationId: string, copyId: string): Promise<boolean> {
+    const anim = own(ownerId, projectId, animationId), config = deps.config(); if (!anim || !config || anim.current < 1) return false;
+    const version = anim.versions[anim.current - 1]; if (!version || version.status !== "done" || !version.report) return false;
+    const copy = aheadCopyFor(null, copyId); if (!copy) return false;
+    try {
+      if (existsSync(join(versionDir(anim, version.n), "ground"))) return false;
+      const dir = resolveEnginePath(config, versionDir(anim, version.n), version.report.layersDir), all = readdirSync(dir).filter((f) => f.toLowerCase().endsWith(".png")).sort();
+      if (all.length !== copy.n) return false;
+      for (let i = 0; i < all.length; i += 1) { const b = await copy.picture(i); if (!b || !b.equals(readFileSync(join(dir, all[i])))) return false; }
+      return true;
+    } catch { return false; }
+  }
+
   // The current version's pictures in the SAME shape the wired path gives the canvas importer (EngineBlockResult.figureLayers:
   // one editable picture layer for the one figure; frames are empty placeholders, one per picture, exactly as runStoryPath).
   // (Nov 15, Arthur's 35-second story: "made, but I couldn't load it" - 844 pictures were more than ONE answer can hold) the pictures
   // travel in PIECES: from picture `from` on, as many as fit one piece (always at least one); `total` says how many there are
-  function currentResult(ownerId: string, projectId: string, animationId: string, from = 0): { version: number; result: EngineBlockResult; total: number } | { version: number; error: string } | null {
+  function currentResult(ownerId: string, projectId: string, animationId: string, from = 0, /** (Dec 10 23:20) the page made these pictures ahead: only how they lie, every picture a stand-in */ stub = false): { version: number; result: EngineBlockResult; total: number } | { version: number; error: string } | null {
     const anim = own(ownerId, projectId, animationId);
     const config = deps.config();
     if (!anim || !config || anim.current < 1) return null;
@@ -2064,13 +2169,14 @@ export function createV1Animator(deps: V1CoreDeps) {
       const all = readdirSync(dir).filter((f) => f.toLowerCase().endsWith(".png")).sort();
       if (!all.length) throw new Error("no pictures");
       let to = from, room = V1_PIECE_BYTES;
+      if (stub) to = all.length; else
       while (to < all.length && (to === from || (room -= statSync(join(dir, all[to])).size) >= 0)) to += 1;
       const pictures = all.slice(from, to);
       const id = deps.books(config).book.figureDefaultId, name = nameOf(id), fps = report.fps;
       // the engine's ground cue (D/ground/<NNNN>.png, when it drew one) rides along as a SECOND layer, after the figure's
       const groundDir = join(versionDir(anim, version.n), "ground");
       const ground = existsSync(groundDir) ? readdirSync(groundDir).filter((f) => f.toLowerCase().endsWith(".png")).sort() : [];
-      const layers: { id: string; name: string; pictures: (string | null)[] }[] = [{ id, name, pictures: pictures.map((f) => dataUrl(join(dir, f))) }];
+      const layers: { id: string; name: string; pictures: (string | null)[] }[] = [{ id, name, pictures: pictures.map((f) => (stub ? "ahead" : dataUrl(join(dir, f)))) }];
       if (ground.length) layers.push({ id: "ground", name: nameOf("ground"), pictures: pictures.map((_, k) => (ground[from + k] ? dataUrl(join(groundDir, ground[from + k])) : null)) });
       return {
         version: version.n, total: all.length,
@@ -2117,6 +2223,8 @@ export function createV1Animator(deps: V1CoreDeps) {
     continueStory,
     dropStory,
     currentResult,
+    aheadResult,
+    sameAsAhead,
     busy: () => runningJobs.size > 0,
     // (Nov 26, SPEC-0027, dad: tell the owner when anyone waits more than ~3 min) READ ONLY: how many wait in line and the longest wait.
     // A waiting job's startedAtMs is when it joined the line (beginJob sets it again when it really starts).

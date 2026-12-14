@@ -20,7 +20,27 @@ export const V1_POLL_MS = 1500;
 const MAX_POLL_MISSES = 80; // ~2 min without an answer -> say so honestly
 const MAX_STORY_MISSES = 80; // (Nov 20, Fable) a story in parts: ~2 min - a restarting server takes longer than 9 s, and it goes on with the story itself
 const STORY_WAIT = -1; // (Nov 20) what the panel "watches" between two parts of a story: the next version the server adds
-const RECENT_LINES = 12;
+// (Dec 11, Arthur: "I set a role to him ... he has no clue") the chat memory Sonnet gets with each turn: the last lines in full
+// (up to RECENT_LINES and RECENT_CHARS) and, before them, everything HE said earlier in this project (his roles and standing
+// instructions stay known), cut from the oldest end to EARLIER_CHARS. The server's limits (40 items, 72,000 characters) are never passed.
+const RECENT_LINES = 30;
+const RECENT_CHARS = 50_000;
+const EARLIER_CHARS = 16_000;
+export const V1_EARLIER_HEAD = "(Earlier in this project the user said, oldest first:)";
+export type V1MemoryLine = { role: "user" | "assistant"; content: string };
+export function v1ChatMemory(all: V1MemoryLine[]): V1MemoryLine[] {
+  const recent: V1MemoryLine[] = [];
+  let chars = 0, cut = all.length;
+  for (let i = all.length - 1; i >= 0 && recent.length < RECENT_LINES; i -= 1) {
+    const text = all[i].content.slice(0, 20_000);
+    if (chars + text.length > RECENT_CHARS) break;
+    recent.unshift({ role: all[i].role, content: text }); chars += text.length; cut = i;
+  }
+  const said: string[] = [];
+  let room = EARLIER_CHARS;
+  for (let i = cut - 1; i >= 0 && room > 0; i -= 1) if (all[i].role === "user") { const t = all[i].content.slice(0, room); said.unshift(`- ${t}`); room -= t.length + 3; }
+  return said.length ? [{ role: "user", content: `${V1_EARLIER_HEAD}\n${said.join("\n")}` }, ...recent] : recent;
+}
 
 // The panel's OWN activity words (everything in between is the engine's stage words from the book).
 export const V1_PANEL_WORDS = {
@@ -49,7 +69,7 @@ export function v1Paragraphs(text: string): string[] {
 // (Nov 10, Arthur: "reply professionally, like a real app") the reply as blocks: "## x" = a headline, "- x" = a bullet, other lines =
 // paragraphs; **x** = bold. Plain text pieces only: nothing the AI writes ever becomes HTML.
 /** (Dec 6, the one path) Meta's answers to his stroke on his picture, small to big, in the previews' form; which one he has and which Meta follows */
-export type V1FixPick = { level: number; follows: number; levels: { x: number; y: number; w: number; h: number; bits: string; count: number; sure: number }[]; part: { x: number; y: number; w: number; h: number; bits: string } | null; twins: number; fallback: boolean; choice: { part: boolean; behind: boolean }; /** his loop / box on a picture did NOT reach Meta (nothing was learned) */ noAnswer?: boolean };
+export type V1FixPick = { level: number; follows: number; levels: { x: number; y: number; w: number; h: number; bits: string; count: number; sure: number }[]; part: { x: number; y: number; w: number; h: number; bits: string } | null; twins: number; fallback: boolean; choice: { part: boolean; behind: boolean }; /** (Dec 7) a part of the thing can be chosen (he painted only some of it): the two buttons show */ canPart?: boolean; /** his loop / box on a picture did NOT reach Meta (nothing was learned) */ noAnswer?: boolean };
 export type V1ReplySeg = { text: string; bold: boolean };
 export type V1ReplyBlock = { kind: "h" | "li" | "p"; segs: V1ReplySeg[] };
 export function v1ReplyBlocks(text: string): V1ReplyBlock[] {
@@ -127,12 +147,14 @@ export type V1PanelState = {
 // fps = the playback pictures per second asked with the fps op (absent = the engine's own); layer = where it was put before
 // (kept by the server, so a reload still replaces THAT layer). Answers false, true, or where it went ({ layerId, count }).
 // replace = (Nov 2, one figure rule) the PREVIOUS animation's layer: a new animation takes its place (app Undo brings the old one back).
-export type V1PlaceTarget = { animationId: string; version: number; fps?: number | null; speed?: number | null; layer?: { layerId: string; count: number } | null; replace?: { layerId: string; count: number } | null;
+export type V1PlaceTarget = { animationId: string; version: number; at?: number; fps?: number | null; speed?: number | null; layer?: { layerId: string; count: number } | null; replace?: { layerId: string; count: number } | null;
   ground?: V1GroundFit | null };
 export type V1Placed = boolean | { layerId: string; count: number };
 export type V1Placer = ((target: V1PlaceTarget, pictures: V1VersionPictures) => Promise<V1Placed> | V1Placed) & {
   /** (Dec 3, memory) a BIG clip: these pictures are made for the canvas while the rest comes in; short names come back in place of their text */
-  ahead?: (urls: readonly (string | null)[], stage: [number, number], first: boolean) => Promise<(string | null)[]> };
+  ahead?: (urls: readonly (string | null)[], stage: [number, number], first: boolean) => Promise<(string | null)[]>;
+  /** (Dec 10 23:20) are these pictures made ahead still here (none was let go since)? */
+  holds?: (names: readonly string[]) => boolean };
 // (Nov 2 final round, owner) EFFORT: the SAME Effort picker as the Help assistant (Auto / Low / Medium / High). The chosen level goes
 // with each turn ("effort" in the turn body; the server turns it into Sonnet's thinking budget from the book) and is remembered per
 // project in this browser (localStorage, every read / write wrapped: a blocked storage just means Auto).
@@ -152,6 +174,7 @@ export type V1ControllerDeps = {
   copiedFrom?: string | null; // (Nov 11, Arthur: "the chat is not saved") the project this one is a copy of: the server brings its AI chat along once
   page?: () => [number, number] | null; // (Nov 14) the page's own shape [width, height]: a new animation is made in it
   keptPictureText?: number; // (characters; tests) how much picture text the panel keeps - V1_KEPT_PICTURE_TEXT when not given
+  selfReview?: boolean; // (Dec 13) the AI watches each new video it made and says what's good or wrong (the app's panel: on)
   canvasFps?: () => number | null; // (Nov 11) the FPS the canvas really plays at, so the AI never says 24 when it shows 12
   fetch: (input: string, init?: RequestInit) => Promise<Response>;
   place: V1Placer;
@@ -173,6 +196,8 @@ export type V1ControllerDeps = {
   // (Nov 2 final round) THE AI SEES THE CANVAS: ONE small picture of what the USER drew (the AI's own layer left out), at the book's limits;
   // null = nothing of theirs on the canvas (then nothing is sent). Asked only when a chat message is sent.
   picture?: (limits: V1CanvasLimits, aiLayerId: string | null) => V1CanvasPicture | null | Promise<V1CanvasPicture | null>;
+  /** (Dec 13, Arthur's loop) the timeline's last drawn frame (every layer) as one picture + its index (0-based); null = nothing drawn */
+  lastFrame?: (limits: V1CanvasLimits) => { index: number; picture: V1CanvasPicture } | null;
   // (Nov 2 night) THE TIMELINE: ONE contact sheet of up to limits.sheetFrames frames of the user's layers where they change (null = none)
   sheet?: (limits: V1CanvasLimits, aiLayerId: string | null) => V1CanvasPicture | null | Promise<V1CanvasPicture | null>;
   // (Nov 2 final round) THE USER'S GROUND LINE ($0, browser): every long near-horizontal line they drew (page pixels), by the book's ruler
@@ -392,6 +417,9 @@ export function framesDelta(report: unknown, edited: boolean): V1FrameDelta | nu
   const total = madeTotal(report);
   return total > 0 ? { plus: total, minus: 0 } : null;
 }
+/** (Dec 13) the app's own words that ask the AI to watch the video it just made (never shown, never saved as his words) */
+export const V1_REVIEW_MESSAGE = "[The app, not the user] The animation you just made is on the canvas now: its pictures are attached. Watch it like a director and tell the user honestly, in two to four short lines, what works and anything that looks wrong (say which step or picture). If something is wrong, offer one fix they can ask for. Do not make a new animation or a plan.";
+
 export function resultLineFor(version: V1Version, earlier: readonly V1Version[] = []): Omit<Extract<V1ChatLine, { kind: "result" }>, "id"> {
   const report: unknown = version.report;
   const edited = isEdited(version);
@@ -581,6 +609,31 @@ export class V1AnimatorController {
     } catch { return null; }
   }
 
+  // (Dec 13, Arthur: "he's not able to use my stick figure ... it has to be pixel by pixel, the stick figure I made") while the project has
+  // no AI animation made yet, his drawing on the page (his layers, this frame) also goes as ONE sharp PNG: when the AI makes the new
+  // animation, this picture is the animator's first picture, his pixels unchanged. Once an animation is made, edits and next parts go on
+  // from its own pictures and nothing more is sent. (null = nothing of his drawn, or it could not be made: the animation is made as before)
+  private async startPicture(): Promise<V1CanvasPicture | null> {
+    if (!this.deps.picture || this.state.snapshot?.versions.some((v) => v.status === "done")) return null;
+    try {
+      const pic = await this.deps.picture({ maxPx: 1280, mediaType: "image/png", quality: 1, maxBytes: 2_800_000 }, this.layer?.layerId ?? null);
+      return pic && pic.data && pic.mediaType === "image/png" ? pic : null;
+    } catch { return null; }
+  }
+
+  // (Dec 13, Arthur: "I drew new frames after it ... he moved my frames at the end of his animation") when an AI part is on the canvas and
+  // the timeline's last drawn frame is AFTER it, he animated on by himself: that last frame (every layer, sharp) goes with the turn, and
+  // its frame number, so the AI's next part starts from it and is put right after it. index = the frame number (1-based) = where it starts (0-based).
+  private hisFrames(): { index: number; picture: V1CanvasPicture } | null {
+    const layer = this.layer;
+    if (!this.deps.lastFrame || !layer || !this.state.snapshot?.versions.some((v) => v.status === "done")) return null;
+    try {
+      const got = this.deps.lastFrame({ maxPx: 1280, mediaType: "image/png", quality: 1, maxBytes: 2_800_000 });
+      const aiEnd = (this.state.snapshot.startFrame ?? 0) + layer.count;   // (frames 0..aiEnd-1 hold the AI's part)
+      return got && got.index >= aiEnd && got.picture.mediaType === "image/png" ? { index: got.index + 1, picture: got.picture } : null;
+    } catch { return null; }
+  }
+
   // (Nov 2 night) the timeline contact sheet for this turn (null = off, fewer than 2 changing frames, or it could not be made)
   private async sheetPicture(): Promise<V1CanvasPicture | null> {
     const limits = this.canvasLimits;
@@ -638,23 +691,41 @@ export class V1AnimatorController {
     return { key, firstWordsAt: () => firstAt, searched: () => searched, stop: () => { stopped = true; if (timer) clearTimeout(timer); } };
   }
 
-  async send(message: string, effort?: V1ChatEffort) {
+  // (Dec 13, Arthur: "my YouTube expert PM can review its own video he made") after a new video is on the canvas the AI looks at its
+  // pictures and says in a few lines what is good and what is wrong. Free for the user; never a plan, never re-made by itself.
+  private async review() {
+    if (this.disposed || this.state.busy || !this.state.animationId) return;
+    this.set({ activity: "Watching it" });
+    try {
+      const { ok, body } = await this.call("POST", { action: "turn", review: true, projectId: this.deps.projectId, animationId: this.state.animationId, message: V1_REVIEW_MESSAGE, recentConversation: [] });
+      const reply = ok ? readV1Turn(body) : null;
+      if (reply?.say.trim() && !this.disposed) this.push({ kind: "ai", text: reply.say }, true);
+    } catch { /* a review that could not be made says nothing */ }
+    finally { if (this.state.activity === "Watching it") this.set({ activity: null }); }
+  }
+
+  /** (Dec 13) the book's picture limits, for a screenshot he drops in (null = pictures are off) */
+  get pictureLimits() { return this.canvasLimits; }
+
+  async send(message: string, effort?: V1ChatEffort, shot?: V1CanvasPicture | null) {
     const text = message.trim();
     if (!text || this.state.busy || this.disposed) return;
-    const recentConversation = this.state.lines
+    const recentConversation = v1ChatMemory(this.state.lines
       .filter((line): line is Extract<V1ChatLine, { kind: "user" | "ai" }> => line.kind === "user" || (line.kind === "ai" && line.tone !== "error"))
-      .slice(-RECENT_LINES).map((line) => ({ role: line.kind === "user" ? "user" : "assistant", content: line.text }));
+      .map((line) => ({ role: line.kind === "user" ? "user" as const : "assistant" as const, content: line.text })));
     this.set({ lines: this.state.lines.map((l) => l.kind === "gate" && l.state === "waiting" ? { ...l, state: "replaced" as const } : l.kind === "question" && !l.answered ? { ...l, answered: true } : l) });   // (Nov 11) a new message replaces a waiting plan
-    this.push({ kind: "user", text });
+    this.push({ kind: "user", text: shot ? `${text}\n(screenshot attached)` : text });
     const sentAt = this.clock();
     this.set({ busy: "thinking", activity: V1_PANEL_WORDS.thinking, thinking: { since: sentAt, words: [], say: "" } });
     const watch = this.watchTurn();   // (Nov 17, Part 2) his words as he writes them (null = not watched)
     let reply: ReturnType<typeof readV1Turn> = null;
     try {
       const canvas = await this.canvasPicture();
+      const his = this.hisFrames();   // (Dec 13, Arthur's loop) he animated frames himself after the AI's part
+      const start = his ? his.picture : canvas ? await this.startPicture() : null;   // (Dec 13) his drawing, sharp, for a NEW animation's first picture
       const sheet = await this.sheetPicture();
       const ground = this.findGround();
-      const { ok, status, body } = await this.call("POST", { action: "turn", projectId: this.deps.projectId, ...(this.state.animationId ? { animationId: this.state.animationId } : {}), message: text, recentConversation, ...(canvas ? { canvas } : {}), ...(sheet ? { sheet } : {}), ...(ground ? { ground: true } : {}), ...(effort ? { effort } : {}), ...(watch ? { liveKey: watch.key } : {}), ...(this.deps.canvasFps?.() ? { projectFps: this.deps.canvasFps() } : {}), ...(this.deps.page?.() ? { page: this.deps.page() } : {}) });
+      const { ok, status, body } = await this.call("POST", { action: "turn", projectId: this.deps.projectId, ...(this.state.animationId ? { animationId: this.state.animationId } : {}), message: text, recentConversation, ...(canvas ? { canvas } : {}), ...(start ? { start } : {}), ...(his ? { continueAt: his.index } : {}), ...(shot ? { shot } : {}), ...(sheet ? { sheet } : {}), ...(ground ? { ground: true } : {}), ...(effort ? { effort } : {}), ...(watch ? { liveKey: watch.key } : {}), ...(this.deps.canvasFps?.() ? { projectFps: this.deps.canvasFps() } : {}), ...(this.deps.page?.() ? { page: this.deps.page() } : {}) });
       reply = ok ? readV1Turn(body) : null;
       if (status === 402) { try { this.deps.onCreditsRefused?.(); } catch { /* the card still shows on the next balance read */ } }
       if (!reply) { this.idle(); this.push({ kind: "ai", tone: "error", text: errorWords(body, "I couldn't answer just now. Nothing changed. Please try again in a moment.") }); return; }
@@ -690,7 +761,7 @@ export class V1AnimatorController {
   private adopt(snapshot: V1AnimationSnapshot) {
     if (this.state.animationId && snapshot.animationId !== this.state.animationId) {
       // (Nov 2, one figure rule) a NEW animation takes the place of the one before on the canvas (its layer), never a 2nd figure
-      if (this.layer) this.replaceLayer = this.layer;
+      if (this.layer && !(Number(snapshot.startFrame) > 0)) this.replaceLayer = this.layer;   // (Dec 13: a part going on from HIS frames sits beside it, never in its place)
       this.settled.clear(); this.pictures.clear(); this.layer = null; this.placedFps = null; this.placedSpeed = null; this.set({ placedVersion: null });
     }
     this.set({ snapshot, animationId: snapshot.animationId });
@@ -750,6 +821,7 @@ export class V1AnimatorController {
       this.set({ busy: "finishing", activity: null, stage: V1_PANEL_WORDS.placing, progress: { pct: 100, etaS: 0, at: this.now() } });
       await this.putOnCanvas(n, "made");
       await this.followNextPart();
+      if (this.deps.selfReview && !this.state.busy && !(Number(this.state.snapshot?.storyPartsLeft) > 0)) void this.review();   // (Dec 13) he watches what he made
       return;
     }
     this.idle();
@@ -819,10 +891,24 @@ export class V1AnimatorController {
     // in one go froze the page 5 to 30 s and needed 4 to 9 GB for a coloured clip. big = its text is more than is kept: let go at once.
     const ahead = this.aheadOk ? this.deps.place.ahead : undefined, kept = ready ? null : this.pictures.get(n) ?? null;
     let pictures = ready ?? kept, made = Boolean(ready), big = false;
-    if (kept && ahead) { const names = await ahead(kept.pictures, kept.stage, true).catch(() => null); if (names) { pictures = { ...kept, pictures: names }; made = true; } }
+    // (Dec 10 23:20, Arthur: edits under 10 s) the page made this change's pictures AHEAD, while he looked, and the server says every picture
+    // it wrote is that very copy: those are placed - nothing travels, nothing is made again. (Any other placement lets them go.)
+    const pre = this.premade; this.premade = null; this.premaking = null;
+    const fl = isObject(answer) && isObject(answer.result) && isObject(answer.result.figureLayers) ? answer.result.figureLayers : null, l0 = fl && Array.isArray(fl.layers) && isObject(fl.layers[0]) ? fl.layers[0] : null;
+    if (pre && !ready && ahead && fl && l0 && isObject(answer) && answer.sameAsAhead === pre.copy && Array.isArray(l0.pictures) && l0.pictures.length === pre.names.length && this.deps.place.holds?.(pre.names)) {
+      const got = readV1Pictures({ ...answer, result: { ...answer.result as object, figureLayers: { ...fl, layers: [{ ...l0, pictures: pre.names }] } } }, n);
+      if (got) { pictures = got; made = true; big = true; console.debug(`[v1] placed the ${pre.names.length} pictures made ahead on the page (copy ${pre.copy})`); }
+    }
+    if (!(pictures && big) && kept && ahead) { const names = await ahead(kept.pictures, kept.stage, true).catch(() => null); if (names) { pictures = { ...kept, pictures: names }; made = true; } }
     const textOf = (urls: readonly (string | null)[]) => urls.reduce((sum, url) => sum + (url ? url.length : 0), 0), room = this.deps.keptPictureText ?? V1_KEPT_PICTURE_TEXT;
     let said: unknown = null;
     const have: (string | null)[] = [], texts: (string | null)[] = [];   // (the pictures that came so far, as they are placed / as text)
+    // (Dec 10 19:55, Arthur's carrot clip: Done came 14 s after the server - 2 s of it the pieces were asked for only after the one
+    // before was made) the NEXT piece is asked for while this one is made: the same pieces, in the same order
+    let nextBody: Promise<unknown> | null = null;
+    const tP0 = performance.now(), tP = { asked: 0, made: 0 };   // (Dec 10 22:58: where the wait after the server is spent - one line in the console)
+    const ask = (from: number): Promise<unknown> => this.call("GET", undefined, { projectId: this.deps.projectId, animationId, ...(from ? { from: String(from) } : {}) })
+      .then((got) => (got.ok ? got.body : { resultError: isObject(got.body) ? got.body.resultError : null }), () => ({}));
     for (let body = answer; !pictures; ) {
       const piece = readV1Pictures(body, n);
       if (isObject(body) && body.resultError) said = body.resultError;
@@ -830,14 +916,12 @@ export class V1AnimatorController {
         const total = isObject(body) ? Number(body.resultTotal) || 0 : 0;
         if (!have.length) { made = Boolean(ahead); big = (textOf(piece.pictures) / Math.max(1, piece.pictures.length)) * Math.max(total, piece.pictures.length) > room; }
         if (!big) texts.push(...piece.pictures);
-        have.push(...(ahead ? await ahead(piece.pictures, piece.stage, !have.length).catch(() => piece.pictures) : piece.pictures));
+        const upTo = have.length + piece.pictures.length; nextBody = process.env.NEXT_PUBLIC_V1_PIECE_EARLY !== "0" && total > upTo ? ask(upTo) : null;
+        { const t1 = performance.now(); have.push(...(ahead ? await ahead(piece.pictures, piece.stage, !have.length).catch(() => piece.pictures) : piece.pictures)); tP.made += performance.now() - t1; }
         if (big && ahead) body = { resultTotal: total };   // (its text is let go)
       } else if (body !== answer) break;   // the server had no (next) piece: nothing is placed
       if (piece && !(isObject(body) && Number(body.resultTotal) > have.length)) { pictures = { ...piece, pictures: have }; break; }
-      try {
-        const got = await this.call("GET", undefined, { projectId: this.deps.projectId, animationId, ...(have.length ? { from: String(have.length) } : {}) });
-        body = got.ok ? got.body : { resultError: isObject(got.body) ? got.body.resultError : null };
-      } catch { body = {}; }
+      { const t1 = performance.now(); body = await (nextBody ?? ask(have.length)); nextBody = null; tP.asked += performance.now() - t1; }
     }
     if (pictures && !ready && !(big && made)) {
       // (Nov 15, Arthur: "if you edit it a million times ... laggy?") every version's pictures were kept here as text for an instant
@@ -857,8 +941,9 @@ export class V1AnimatorController {
     let ok = false;
     const fps = this.state.snapshot?.fps ?? null, speed = this.state.snapshot?.speed ?? null;
     try {
-      const placed = await this.deps.place({ animationId, version: n, fps, speed, layer: this.layer, ...(!this.layer && this.replaceLayer ? { replace: this.replaceLayer } : {}), ...(this.ground ? { ground: this.ground } : {}) }, pictures);
+      const placed = await this.deps.place({ animationId, version: n, ...(Number(this.state.snapshot?.startFrame) > 0 ? { at: Number(this.state.snapshot!.startFrame) } : {}), fps, speed, layer: this.layer, ...(!this.layer && this.replaceLayer ? { replace: this.replaceLayer } : {}), ...(this.ground ? { ground: this.ground } : {}) }, pictures);
       ok = Boolean(placed);
+      console.debug(`[v1] put on the canvas: ${((performance.now() - tP0) / 1000).toFixed(1)} s (waiting for pieces ${(tP.asked / 1000).toFixed(1)} s, making them ${(tP.made / 1000).toFixed(1)} s, placing the rest)`);
       if (ok) { this.placedFps = fps; this.placedSpeed = speed; this.replaceLayer = null; this.placedHere = { n, at: this.clock() }; }
       if (placed && typeof placed === "object" && (placed.layerId !== this.layer?.layerId || placed.count !== this.layer?.count)) {
         this.layer = placed;
@@ -988,11 +1073,82 @@ export class V1AnimatorController {
   lastFixUnsure = 0;
   /** ... and on how many a covered-up thing was not found (his own patch was put there instead) */
   lastFixMissed = 0;
+  /** (Dec 10 23:20, Arthur: edits under 10 s - after the server's 2 s the page took 10-16 s to make the new pictures for the canvas)
+   *  THE PAGE MAKES THEM AHEAD: once the helpers have made the whole change ahead on the server (a few seconds after the outline), its
+   *  pictures come here, piece by piece, and are made for the canvas while he still looks. The button then places them at once - only
+   *  when the server says every picture it wrote is that copy. Anything else (another placement, another version) lets them go. */
+  private premade: { copy: string; version: number; names: string[] } | null = null;
+  private premaking: object | null = null;
+  /** (Dec 11, timed in the real app: he pressed 3 s after the outline came, the page's pictures were half made - and were thrown away and
+   *  made again after the server, 11 s) the button JOINS the making under way: waits for it (at most `ms`), then the server's answer is
+   *  that very copy and the page only places it. Nothing under way: returns at once. */
+  async premakeDone(version: number, ms = 60_000): Promise<void> {
+    const p = this.premakeP; if (!p || !this.premaking || this.premade?.version === version || process.env.NEXT_PUBLIC_MF_JOIN_AHEAD === "0") return;
+    await Promise.race([p.catch(() => undefined), this.wait(ms)]);
+  }
+  private premakeP: Promise<void> | null = null;
+  /** (Dec 11) the pictures the page made from the server's copy, and what each was made from */
+  private madeBy: { copy: string; version: number; made: ({ name: string; key: string | null } | undefined)[]; keys: (string | null)[] } | null = null;
+  /** (Dec 11) a new mark: what the page made for the last one is not his change any more - it begins again */
+  premakeAgain(): void { this.premade = null; this.premaking = null; }
+  premake(version: number): Promise<void> { const p = this.premakeRun(version); this.premakeP = p; return p; }
+  private async premakeRun(version: number): Promise<void> {
+    const place = this.deps.place, ahead = this.aheadOk ? place.ahead : undefined, animationId = this.state.animationId;
+    if (!ahead || !place.holds || !animationId || this.state.busy || this.premaking || this.premade?.version === version || process.env.NEXT_PUBLIC_MF_PAGE_AHEAD === "0") { console.debug(`[v1] made ahead on the page: not begun (${!ahead ? "no way to make pictures" : !place.holds ? "no holds" : !animationId ? "no animation" : this.state.busy ? `busy: ${this.state.busy}` : this.premaking ? "already making" : this.premade?.version === version ? "already made" : "off"})`); return; }
+    const token = {}; this.premaking = token; this.premade = null;
+    const alive = () => this.premaking === token && !this.disposed && this.state.snapshot?.current === version && this.state.animationId === animationId;
+    const ask = async (from: number) => { const got = await this.call("GET", undefined, { projectId: this.deps.projectId, animationId, ahead: "1", ...(from ? { from: String(from) } : {}) }).catch(() => null);
+      const a = got?.ok && isObject(got.body) && isObject(got.body.ahead) ? got.body.ahead : null;
+      return a && a.version === version && Array.isArray(a.pictures) && typeof a.copy === "string" && Number(a.total) > 0 && Array.isArray(a.stage) ? a : null; };
+    try {
+      // (Dec 11 16:55, timed in the real app: the page began making the 242 pictures only when the outline was shown, ~18 s) THE PAGE MAKES
+      // THEM WHILE META STILL TRACKS: the server sends every picture it has made so far, any order, with what it was made from; the page
+      // makes each one once, and when the tracking is finished, only a picture the server made again (other inputs) is fetched and made again.
+      if (process.env.NEXT_PUBLIC_MF_EARLY_PAGE !== "0") {
+        type Got = { copy: string; total: number; stage: unknown[]; final: boolean; keys: (string | null)[]; idx: number[]; pk: (string | null)[]; pictures: unknown[] };
+        const ask2 = async (have: string): Promise<Got | null> => { const got = await this.call("GET", undefined, { projectId: this.deps.projectId, animationId, ahead: "1", have: have || "0" }).catch(() => null);
+          const a = got?.ok && isObject(got.body) && isObject(got.body.ahead) ? got.body.ahead : null;
+          return a && a.version === version && typeof a.copy === "string" && Number(a.total) > 0 && Array.isArray(a.stage) && Array.isArray(a.keys) && Array.isArray(a.idx) && Array.isArray(a.pk) && Array.isArray(a.pictures) ? (a as unknown as Got) : null; };
+        const t0 = Date.now(), until = t0 + 240_000; let first = true, mine = this.madeBy?.version === version ? this.madeBy : null;
+        while (alive() && Date.now() < until) {
+          const a = await ask2(mine ? mine.keys.map((k, i) => (k !== null && mine!.made[i] && mine!.made[i]!.key === k ? "1" : "0")).join("") : "");
+          if (!alive()) { console.debug("[v1] made ahead on the page: stopped (a newer mark or version)"); return; } if (!a) { await this.wait(300); continue; }
+          if (!mine || mine.copy !== a.copy) { mine = { copy: a.copy, version, made: [], keys: [] }; if (!first) first = true; }
+          this.madeBy = mine; mine.keys = a.keys;
+          const stage = [Number(a.stage[0]), Number(a.stage[1])] as [number, number], urls = a.pictures.map((p) => (typeof p === "string" ? p : null));
+          if (urls.length) { const got = await ahead(urls, stage, first); first = false; if (!alive()) return;
+            for (let k = 0; k < urls.length; k += 1) { const m = got[k]; if (!m || m === urls[k]) { console.debug(`[v1] made ahead on the page: picture ${a.idx[k]} could not be made - the button loads as before`); return; }   // (a picture that could not be made: the button loads as before)
+              mine.made[a.idx[k]] = { name: m, key: a.pk[k] }; } }
+          const all = a.keys.length === a.total && a.keys.every((k, i) => k !== null && mine!.made[i]?.key === k);
+          if (a.final && all) { this.premade = { copy: a.copy, version, names: mine.made.map((x) => x!.name) }; console.debug(`[v1] made ahead on the page, during the tracking: ${a.total} pictures, ready ${((Date.now() - t0) / 1000).toFixed(1)} s after it began (copy ${a.copy})`); return; }
+          if (!urls.length) await this.wait(250);
+        }
+        console.debug(`[v1] made ahead on the page: ${alive() ? "gave up after 240 s" : "stopped (a newer mark or version)"}`); return;
+      }
+      let a = null as Awaited<ReturnType<typeof ask>>;
+      for (let tries = 0; tries < 400 && alive() && !(a = await ask(0)); tries += 1) await this.wait(300);   // (the helpers finish a few seconds after the outline)
+      if (!a || !alive()) return;
+      const copy = String(a.copy), total = Number(a.total), st = a.stage as unknown[], stage = [Number(st[0]), Number(st[1])] as [number, number], names: string[] = [], t0 = Date.now();
+      while (a && alive()) {
+        const urls: (string | null)[] = (a.pictures as unknown[]).map((p) => (typeof p === "string" ? p : null)), nextFrom: number = names.length + urls.length;
+        // (Dec 11 16:34: the next piece is asked for WHILE this one is made - the server hands its pictures over while it still makes the rest)
+        const nextP: Promise<Awaited<ReturnType<typeof ask>>> = nextFrom < total ? (async () => { let next = null as Awaited<ReturnType<typeof ask>>; for (let t = 0; t < 240 && alive() && !(next = await ask(nextFrom)); t += 1) await this.wait(250); return next; })() : Promise.resolve(null);
+        const got = await ahead(urls, stage, !names.length);
+        if (!alive() || got.some((m, i) => !m || m === urls[i])) return;   // (a picture that could not be made: the button loads as before)
+        names.push(...(got as string[]));
+        if (names.length >= total) break;
+        const next: Awaited<ReturnType<typeof ask>> = await nextP;
+        a = next && next.copy === copy && Number(next.from) === names.length ? next : null;
+      }
+      if (alive() && names.length === total) { this.premade = { copy, version, names }; console.debug(`[v1] made ahead on the page: ${total} pictures in ${((Date.now() - t0) / 1000).toFixed(1)} s (copy ${copy})`); }
+    } finally { if (this.premaking === token) this.premaking = null; }
+  }
   async keepFix(version: number, fixes: readonly unknown[], quiet: boolean, sameOn?: { from: number; to: number; moves?: number[][]; skip?: number[]; follow?: boolean; ownFrom?: number; ownClean?: boolean }): Promise<string | null> {
     if (!this.canFix() || this.state.snapshot!.current !== version) return "The animation changed meanwhile. Please do it again.";
     if (!quiet) this.set({ busy: "placing", activity: "Putting your fix on the frames", byFix: true });
     try {
-      const { ok, status, body } = await this.call("POST", { action: "fix", projectId: this.deps.projectId, animationId: this.state.animationId, version, fixes, ...(quiet ? { quiet: true } : {}), ...(sameOn ? { sameOn } : {}) });
+      const pre = !quiet && this.premade?.version === version ? this.premade.copy : null;   // (Dec 10 23:20: the page made the copy's pictures ahead)
+      const { ok, status, body } = await this.call("POST", { action: "fix", projectId: this.deps.projectId, animationId: this.state.animationId, version, fixes, ...(quiet ? { quiet: true } : {}), ...(sameOn ? { sameOn } : {}), ...(pre ? { aheadCopy: pre } : {}) });
       const snapshot = ok ? readV1Snapshot(body) : null;
       if (!snapshot) { console.warn("[fix] not kept:", status, isObject(body) ? body.error ?? body : body);   // (the real reason, for whoever has the console open)
         if (!quiet) this.idle(); return errorWords(body, "That didn't work, so nothing changed. Please try again."); }

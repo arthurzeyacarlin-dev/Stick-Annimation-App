@@ -110,7 +110,8 @@ test("panel: the picture is sent with a chat turn only when the book allows it A
   await off.restore();
   await off.send("animate this");
   assert.ok(!("canvas" in bodies[2]), "book section off -> never sent");
-  assert.equal(asked.length, 2, "the canvas is not even read when it is off");
+  // (Dec 13) the own-drawing start picture (startPicture, 1280 px PNG) is read on purpose before a first animation; the small "seeing" picture is not read when it is off
+  assert.equal(asked.filter((a) => (a as { limits: { maxPx: number } }).limits.maxPx !== 1280).length, 2, "the canvas is not even read when it is off");
 });
 
 test("picture helpers: page fitted to max_px, AI layers left out, ink found only on the page", () => {

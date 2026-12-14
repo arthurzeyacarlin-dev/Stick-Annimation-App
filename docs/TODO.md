@@ -1,5 +1,16 @@
 # TODO
 
+**THE GOAL FOR VERSION 1 (Oliver, Dec 2, 2026): easy editing. Read `docs/GOAL_V1_EASY_EDITING.md` before any editing or Multi-Frame work, and test it yourself in the Chrome browser.**
+
+- [x] **EASY-EDIT-LIMBS** — built Dec 2 (Arthur's "Yes, program it"), in the app copy + test copy, not live: things on hands/feet, recolour or rub out a limb. Open items at the end of `docs/EASY_EDITING_ROOT_CAUSES_DEC2.md`.
+- [ ] **EASY-EDIT-COMMIT** — waits for Arthur's OK to commit.
+- [x] **EASY-EDIT-NIGHT-DEC3** — done in the copies: the camera's slide, standing legs, folded legs, repairs on one frame, read-ahead of the right head, waiting texts. See the root-cause file.
+- [ ] **EDIT-VERSIONS-DISK** — every hand edit keeps 100 to 150 MB and nothing cleans old versions. Needs a plan (Undo must keep working) before customers use Multi-Frame.
+- [ ] **V1-EDITING-LIST** — `docs/V1_EDITING_LIST.md`: test every NOT TESTED row in Chrome, export first; keep it up to date.
+- [x] **MEMORY-FIX-DEC3** — built, installed, tested in Chrome (12:25) (`MEMORY_FIX_PLAN_DEC3.md`, list row 23b)
+- [x] **FABLE-PLAN-DEC3** (1, 2, 3 built and tested in Chrome on 2 clips, Dec 3, 07:55) — "Yes, build" (Dec 3, 06:44) for 1, 2, 3; 4 waits for the key: 1 answer key, 2 drawing on scenery, 3 drawing always adds, 4 limb names. See `docs/FABLE_DESIGN_REVIEW_DEC3.md`. Body reader frozen until the key exists.
+- [ ] **EASY-EDIT-WEAK-CLIPS** — horse, dragon, bike, blurred fighter arms, the crash itself.
+
 ## Money leaks + email confirm (SPEC-0033, dad Nov 26)
 
 - [x] **TEXT-PICTURE-ANIMATE** — built Nov 26 (dad 15:57): text plan -> first picture -> Animate, 4 free text changes, planning 30; waits for Arthur's OK in Website pm.

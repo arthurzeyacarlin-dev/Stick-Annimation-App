@@ -113,6 +113,9 @@ export type V1UsageMeterDeps = {
   pricingVersion: string;
 };
 
+/** an answer this cheap (2 cents) is small talk: free for the user */
+export const SMALL_TALK_USD = 0.02;
+
 /** The animator core's usage hooks (v1AnimatorCore V1UsageHooks), wired to the Help Assistant's own credit gate + recorder. */
 export function createV1UsageMeter(deps: V1UsageMeterDeps): V1UsageHooks {
   return {
@@ -126,12 +129,25 @@ export function createV1UsageMeter(deps: V1UsageMeterDeps): V1UsageHooks {
     // toward the limits. A further change is charged its WARM cost (never the cold rulebook load), at most PAID_CHANGE_MAX_CREDITS (what
     // the card says first); whatever we paid above that counts toward the limits too.
     turnAnswered({ ownerId, projectId, turnId, costUsd, realCostUsd, free }) {
+      // (Dec 13, Arthur: "They can't be taking credits for saying a greeting. They shouldn't even lose a credit.") small talk is free: an
+      // answer that costs almost nothing is never charged and holds nothing (it still counts toward our own limits)
+      if (typeof costUsd === "number" && costUsd > 0 && costUsd <= SMALL_TALK_USD) {
+        try { deps.credits.noteCost?.(ownerId, `ours:${turnId}`, creditsForCostUsd(Math.max(costUsd, realCostUsd ?? 0)), "free_plan"); } catch { /* best effort */ }
+        return;
+      }
       const known = (usd: number | null | undefined) => typeof usd === "number" && Number.isFinite(usd) && usd > 0;
       const real = known(realCostUsd) ? creditsForCostUsd(realCostUsd) : known(costUsd) ? creditsForCostUsd(costUsd) : AI_ACTION_CREDITS.chat;
       const charged = free ? 0 : Math.min(PAID_CHANGE_MAX_CREDITS, known(costUsd) ? creditsForCostUsd(costUsd) : AI_ACTION_CREDITS.chat);
       if (charged > 0) { try { deps.credits.spend(ownerId, turnId, charged, "chat"); } catch { /* the answer is already shown */ } }
-      // a free answer HOLDS its real cost until this project's Animate (then the card's planning amount covers it)
-      if (real > charged) { try { deps.credits.noteCost?.(ownerId, free ? `plan:${projectId}:${turnId}` : `ours:${turnId}`, real - charged, free ? "pending_plan" : "cold_load"); } catch { /* best effort */ } }
+      // a free answer HOLDS its cost until this project's Animate (then the card's planning amount covers it)
+      // (Dec 11, Arthur's test: "149 credits left" yet a 114-credit story was refused - the Opus planner's ONE-TIME rulebook load, ~50 credits
+      // after each quiet hour, was held from his credits) a free answer holds only its WARM cost, like a paid change is charged; the
+      // one-time load above it is ours ("cold_load": it counts toward the limits, it holds nothing), never the user's
+      if (free) {
+        const warm = known(costUsd) ? Math.min(real, creditsForCostUsd(costUsd)) : real;
+        if (warm > 0) { try { deps.credits.noteCost?.(ownerId, `plan:${projectId}:${turnId}`, warm, "pending_plan"); } catch { /* best effort */ } }
+        if (real > warm) { try { deps.credits.noteCost?.(ownerId, `ours:${turnId}`, real - warm, "cold_load"); } catch { /* best effort */ } }
+      } else if (real > charged) { try { deps.credits.noteCost?.(ownerId, `ours:${turnId}`, real - charged, "cold_load"); } catch { /* best effort */ } }
     },
     engineRun(run) {
       let claude: ClaudeSpend = { calls: 0, inputTokens: 0, outputTokens: 0, usd: 0, model: null };
@@ -155,7 +171,7 @@ export function createV1UsageMeter(deps: V1UsageMeterDeps): V1UsageHooks {
     pictureWaiting(ownerId, pictureId, credits) {
       try { deps.credits.noteCost?.(ownerId, pictureId, Math.max(0, Math.ceil(credits)), "waiting_picture"); } catch { /* best effort */ }
     },
-    planningSettled(ownerId, projectId) { try { deps.credits.settlePlanning?.(ownerId, projectId); } catch { /* best effort */ } },
+    planningSettled(ownerId, projectId, turnId) { try { deps.credits.settlePlanning?.(ownerId, projectId, turnId ?? null); } catch { /* best effort */ } },
     // (Nov 22) a gate picture that cost H3 money and was replaced by a new message instead of animated: its real cost, once
     pictureCharge(ownerId, runId, credits) {
       if (!(credits > 0)) return;

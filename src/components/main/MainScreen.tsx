@@ -136,7 +136,7 @@ export function MainScreen(props: Props) {
             )}
             {V1_ANIMATOR_UI_ENABLED && <p className={styles.promptNote}>A move, a stunt or a whole story. You see the plan and its exact price before anything is made.</p>}
             {/* (Nov 29, Arthur: "I still don't know the flow. Just by reading.") the flow, in one line, where every user starts */}
-            {V1_ANIMATOR_UI_ENABLED && <p className={styles.promptNote} data-home-flow=""><b>How it goes:</b> tell the AI what happens → it animates it → change it (ask the AI, or by hand with Multi-Frame: change one frame and it does the same on every frame) → make it longer → export. Or skip the AI and draw it all yourself.</p>}
+            {V1_ANIMATOR_UI_ENABLED && <p className={styles.promptNote} data-home-flow=""><b>How it goes:</b> make an animation → change it or make it longer, as often as you want → export it. The AI makes it for you, or you draw it yourself.</p>}
           </section>
 
           <div className={styles.work}>

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { AssistantError, CATALOG_VERSION, type AssistantRequest } from "@/src/lib/assistant/assistantContracts";
-import { generateAssistantReply } from "@/src/lib/assistant/assistantProvider";
+import { generateClaudeAssistantReply as generateAssistantReply } from "@/src/lib/assistant/assistantClaude";   // (Dec 13, Arthur: "all the AIs are the same. Raw Claude.")
 import { requireAccountRequest, isTrustedAccountRequest } from "@/src/lib/account/access";
 import { withAccountUsageOwner } from "@/src/lib/account-usage/accountUsageStore";
 import { DailyCount, HELP_ASK, helpMessage } from "@/src/lib/learn/helpAsk";
@@ -40,6 +40,7 @@ export async function POST(request: Request) {
     return respond(process.env.NODE_ENV === "production" ? out : { ...out, cost: { usd: result.usage.estimatedCostUsd, inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens } });
   } catch (error) {
     count.giveBack(owner);
+    if (process.env.NODE_ENV !== "production") console.warn("[help-me]", error instanceof Error ? `${error.name}: ${error.message}` : error);
     const said = error instanceof AssistantError && ["configuration", "input", "privacy", "network"].includes(error.code) ? error.message : "No answer came back. Try again, or talk to a person.";
     return respond({ error: said, left: count.left(owner) }, 502);
   }

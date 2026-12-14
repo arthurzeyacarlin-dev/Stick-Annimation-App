@@ -39,6 +39,7 @@ export type V1Plan = {
   style?: V1Style; // (Nov 2) $0 re-draw: hollow head / glow / pen thickness; absent = the plain drawing
   asked_s?: number;
   context?: { words: string; previous?: string; change?: string }; // (Nov 3 final part A) the user's own words + on edits the previous instructions, for the planner // (Nov 3 one-take round) the length the user asked, in seconds: the engine fits the take to it (book length_law)
+  startPng?: string; // (Dec 13, Arthur: "use my stick figure, pixel by pixel") a NEW animation from his own drawing: the file of his page as drawn = the animator's first picture (h3_scene.py H3_START_PNG); edits never use it
   page?: number; // (Nov 14) the page's shape (width / height) the animation was made for: the animator's frame has this shape (h3_scene.py); absent = 16:9
   scene?: string; // (Nov 14) the first picture in words, nothing moving: the animator draws the scene first and the story starts from it - kimodo/wan.py chain
   room?: "big"; start?: "left" | "right"; // (Nov 14) the first picture: big = he is drawn smaller so a tall thing fits; where he starts (absent = the middle) - h3_scene.py
@@ -207,6 +208,7 @@ export type V1AnimationSnapshot = {
   speed?: number | null; // (Nov 2) the playback speed asked with the speed op (null = 1, as made)
   layerId?: string | null; // the canvas layer the panel put it on (so edits / Undo / Redo after a reload replace THAT layer)
   layerCount?: number | null; // how many frames of that layer it fills (what a replace takes out)
+  startFrame?: number; // (Dec 13, Arthur's loop: AI animates, he animates, AI goes on) a part made going on from HIS last frame: where it starts on the timeline (0-based), on its own layer
   // (Nov 2) FIXED GROUND LINE: the FIRST done version's page fit (where he moves, in stage pixels, and whether that take was mirrored).
   // Every later version is fitted to the page with THIS box, so size / colour / look edits never move his feet. Kept in animation.json.
   fit?: V1Fit | null;

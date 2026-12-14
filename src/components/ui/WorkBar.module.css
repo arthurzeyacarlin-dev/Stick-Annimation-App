@@ -1,0 +1,13 @@
+/* (Dec 12, Arthur: "All of them need to have consistent working loading thing") THE one loading bar: the AI animator's own blue bar
+   (V1AnimatorThread .v1-bar), for everything else that works: the top bar, Multi-Frame, Export. No dots, no rings. */
+.bar { position: relative; display: block; height: 8px; border-radius: 999px; overflow: hidden; background: color-mix(in srgb, var(--da-line, #2c2c32) 70%, #000 30%); box-shadow: inset 0 1px 2px rgba(0, 0, 0, .45), inset 0 0 0 1px rgba(255, 255, 255, .04); }
+.bar i { position: absolute; left: 0; top: 0; bottom: 0; max-width: 100%; border-radius: inherit; overflow: hidden; background: linear-gradient(90deg, var(--da-accent, #0066ff) 0%, var(--da-accent-hover, #1f7aff) 100%); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2); transition: width .6s cubic-bezier(.25, .8, .3, 1); }
+.bar i::after { content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .18), transparent); transform: translateX(-100%); animation: workSheen 2.4s ease-in-out infinite; }
+/* the number is not known: a piece of the same blue glides along, slowly (it never flashes) */
+.bar[data-waiting] i { width: 35%; transition: none; animation: workGlide 1.8s ease-in-out infinite; }
+.bar[data-waiting] i::after { animation: none; display: none; }
+.bar[data-thin] { height: 2px; border-radius: 0; box-shadow: none; }
+.bar[data-small] { display: inline-block; vertical-align: middle; flex: none; width: 40px; height: 5px; }
+@keyframes workSheen { to { transform: translateX(100%); } }
+@keyframes workGlide { from { left: -35%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .bar i { transition: none; } .bar i::after { animation: none; display: none; } .bar[data-waiting] i { animation: none; left: 0; } }

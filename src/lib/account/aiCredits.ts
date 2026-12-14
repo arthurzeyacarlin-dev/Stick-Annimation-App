@@ -292,7 +292,9 @@ export function noteUnchargedAiCost(ownerId: string, jobId: string, credits: num
 
 /** (dad, Nov 26) Animate was pressed in this project: its free planning is now covered by the card's planning amount (it stops holding
  *  credits; it still counts toward the limits). */
-export function settlePlanning(ownerId: string, projectId: string) {
+// (Dec 13, Arthur: "refused plans never hold credits") turnId = only that one answer: its plan was refused for credits, so he got nothing
+export function settlePlanning(ownerId: string, projectId: string, turnId: string | null = null) {
+  if (turnId) { database().prepare("UPDATE account_ai_cost_v1 SET why = 'free_plan' WHERE owner_id = ? AND why = 'pending_plan' AND job_id = ?").run(ownerId, `plan:${projectId}:${turnId}`); return; }
   database().prepare("UPDATE account_ai_cost_v1 SET why = 'free_plan' WHERE owner_id = ? AND why = 'pending_plan' AND job_id LIKE ?")
     .run(ownerId, `plan:${projectId.replace(/[%_]/g, "")}:%`);
 }
@@ -301,6 +303,9 @@ export function settlePlanning(ownerId: string, projectId: string) {
  *  earlier month never holds the new month's credits). `except` = the picture being animated right now (its price includes it). */
 // (dad, Nov 26) also the free planning of a project that has not been animated yet ("pending_plan": its free plan answers):
 // it holds credits until that project's Animate, so opening project after project can never be free planning without end.
+// (Dec 13, Arthur's yes: "other unused plans let go of theirs after 1 hour") 98 credits shown and 87 held: the AI refused even a question.
+// A plan or picture nobody animated holds for one hour, then lets go; it still counts toward the daily limit and the trials' hourly one.
+export const HOLD_MS = 60 * 60 * 1000;
 const waitingPictureCredits = (ownerId: string, since: number, except: string | null, exceptProject: string | null = null) =>
   (database().prepare("SELECT COALESCE(SUM(credits), 0) AS n FROM account_ai_cost_v1 WHERE owner_id = ? AND why IN ('waiting_picture', 'pending_plan') AND at >= ? AND job_id != ? AND job_id NOT LIKE ?")
     .get(ownerId, since, except ?? "", exceptProject ? `plan:${exceptProject.replace(/[%_]/g, "")}:%` : "\u0000") as { n: number }).n;
@@ -320,7 +325,7 @@ export function assertAiCreditAvailable(ownerId: string, reservedCredits: number
   options: { exceptPicture?: string | null; exceptProject?: string | null } = {}) {
   const status = getAccountPlanStatus(ownerId, now);
   // (dad, Nov 26) a gate picture waiting at its card holds its real cost, like a running job (opening new projects is never free pictures)
-  const pictures = waitingPictureCredits(ownerId, status.windowStart, options.exceptPicture ?? null, options.exceptProject ?? null);
+  const pictures = waitingPictureCredits(ownerId, Math.max(status.windowStart, now - HOLD_MS), options.exceptPicture ?? null, options.exceptProject ?? null);
   const check = checkAiCredit(status, reservedCredits + pictures, cost);
   if (!check.ok) throw creditError(check.message, check.code);
   const daily = checkDailyLimit(creditsUsedLastDay(ownerId, now) + Math.max(0, reservedCredits), cost, dailyLimit());
@@ -623,7 +628,7 @@ export type AiCreditGate = {
   /** (dad, Nov 26) real AI money that is not charged (see noteUnchargedAiCost). */
   noteCost?(ownerId: string, jobId: string, credits: number, why: UnchargedWhy): void;
   /** (dad, Nov 26) Animate: the project's free planning is covered by the card's price. */
-  settlePlanning?(ownerId: string, projectId: string): void;
+  settlePlanning?(ownerId: string, projectId: string, turnId?: string | null): void;
 };
 
 export const accountAiCreditGate: AiCreditGate = {

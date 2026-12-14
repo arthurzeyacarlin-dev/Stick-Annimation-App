@@ -219,7 +219,7 @@ export function DiamondAssistantScreen({ onClose }: DiamondAssistantScreenProps 
         onLostPointerCapture={endSidebarResize}
         onKeyDown={resizeSidebarWithKeyboard}
       />
-      <main id="assistant-conversation-main" className={styles.main}>
+      <main id="assistant-conversation-main" className={styles.main} data-assistant-drop="">
         <header className={styles.header} data-page-header={onClose ? undefined : "true"}>
           {onClose && (
             <button ref={closeRef} type="button" onClick={onClose} className={BACK_BUTTON_CLASS} aria-label="Back to drawing" title="Back to drawing">

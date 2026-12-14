@@ -474,6 +474,26 @@ function seedOf(own: number, dots: readonly number[]): { own: number; x: number;
   return { own, x: x0, y: y0, w, h, bits: typeof btoa === "function" ? btoa(bin) : Buffer.from(bytes).toString("base64") };
 }
 
+/** (Dec 11 14:56 / 15:20, found in the real app on Arthur's hollow head: the Fill tool poured black into the ring - that came as "a drawing
+ *  on paper", then "you added something": a sticker moved with the head that slid off the ring) PAINT POURED INTO A CLOSED SHAPE (most of
+ *  it on paper walled in on every side - the inside of a ring, a window, an eye - filling most of that paper) is not a drawing added: it is
+ *  the thing's inside coloured, and goes the one path. NEXT_PUBLIC_MF_FILL_INSIDE=0: as before. */
+function pouredIn(half: { rgb: ArrayLike<number> }, sg: { n: number; lab: Int32Array | number[] }, pm: Uint8Array, n: number, edge: Uint8Array, white: (q: number) => boolean): boolean {
+  if (process.env.NEXT_PUBLIC_MF_FILL_INSIDE === "0" || !n) return false; const N = pm.length, segN = new Int32Array(sg.n), inPaint = new Map<number, number>(); let onPaper = 0;
+  for (let q = 0; q < N; q += 1) segN[sg.lab[q]] += 1;
+  for (let q = 0; q < N; q += 1) if (pm[q] && white(q)) { onPaper += 1; inPaint.set(sg.lab[q], (inPaint.get(sg.lab[q]) ?? 0) + 1); }
+  if (onPaper < 0.85 * n) return false;
+  for (const [L, c] of inPaint) if (!edge[L] && c >= 0.5 * n && c >= 0.7 * segN[L] && segN[L] < N / 20) return true;
+  return false;
+}
+/** the same question for the page, before it decides "a drawing on paper": his paint poured into a closed shape */
+export function pouredInside(raw: FixPicture, added: { x: number; y: number; w: number; h: number; data: ArrayLike<number> } | null): boolean {
+  if (!added) return false; const seen = seenCopy(raw) as FixPicture, half = toHalf(seen), sg = segment(half), W = half.w, H = half.h, N = W * H, pm = new Uint8Array(N); let n = 0;
+  for (let y = 0; y < added.h; y += 1) for (let x = 0; x < added.w; x += 1) if (added.data[(y * added.w + x) * 4 + 3] > 8) { const hx = (added.x + x) >> 1, hy = (added.y + y) >> 1; if (hx >= 0 && hy >= 0 && hx < W && hy < H && !pm[hy * W + hx]) { pm[hy * W + hx] = 1; n += 1; } }
+  const B = 14, edge = new Uint8Array(sg.n); for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) if (x < B || y < B || x >= W - B || y >= H - B) edge[sg.lab[y * W + x]] = 1;
+  const white = (q: number) => half.rgb[q * 3] + half.rgb[q * 3 + 1] + half.rgb[q * 3 + 2] >= 3 * 235;
+  return pouredIn(half, sg, pm, n, edge, white);
+}
 /** (Dec 2, Arthur: "adding limbs don't work... those are some simple things") HIS DRAWING ADDED TO A THING: paint that lies on the
  *  BACKGROUND (the sky, the page - not on a thing) and touches a thing is not "colour the sky": it is a new part he drew onto that
  *  thing (an extra arm on the shoulder, a longer tail). The thing it touches (the bit of it right there) is followed on every frame,
@@ -485,9 +505,23 @@ export function attachRecipe(raw: FixPicture, own: number, added: { x: number; y
   const pm = new Uint8Array(N); let n = 0;
   for (let y = 0; y < added.h; y += 1) for (let x = 0; x < added.w; x += 1) if (added.data[(y * added.w + x) * 4 + 3] > 8) { const hx = (added.x + x) >> 1, hy = (added.y + y) >> 1; if (hx >= 0 && hy >= 0 && hx < W && hy < H && !pm[hy * W + hx]) { pm[hy * W + hx] = 1; n += 1; } }
   if (n < 20) return null;
+  // (Dec 10 22:28, found in the real app on Arthur's carrot clip: a hat drawn on the head and, far away, a leftover speck in the soil came as
+  // ONE change - the thing "touched most" was the soil round the speck, and the hat was followed on a speck of soil) HIS DRAWING is its
+  // biggest group of strokes (strokes within 6 pixels are one group); a far group under a seventh of it is a stray speck, left out
+  if (process.env.MF_ADD_STRAY !== "keep") { const g = new Int32Array(N).fill(-1), sizes: number[] = [], J = 3;
+    for (let q0 = 0; q0 < N; q0 += 1) { if (!pm[q0] || g[q0] >= 0) continue; const id = sizes.length, st = [q0]; g[q0] = id; let c = 0;
+      while (st.length) { const q = st.pop()!, x = q % W, y = (q / W) | 0; c += 1; for (let dy = -J; dy <= J; dy += 1) for (let dx = -J; dx <= J; dx += 1) { const X = x + dx, Y = y + dy; if (X < 0 || Y < 0 || X >= W || Y >= H) continue; const r2 = Y * W + X; if (pm[r2] && g[r2] < 0) { g[r2] = id; st.push(r2); } } }
+      sizes.push(c); }
+    const big = Math.max(...sizes); for (let q = 0; q < N; q += 1) if (pm[q] && sizes[g[q]] < big / 7) { pm[q] = 0; n -= 1; } }
   const B = 14, edge = new Uint8Array(sg.n);
   for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) if (x < B || y < B || x >= W - B || y >= H - B) edge[sg.lab[y * W + x]] = 1;
   const white = (q: number) => half.rgb[q * 3] + half.rgb[q * 3 + 1] + half.rgb[q * 3 + 2] >= 3 * 235;
+  // (Dec 11 14:56, found in the real app on Arthur's hollow head: the Fill tool poured black into the ring - that came as "you added
+  // something", a sticker moved with the head: it slid off the ring, and he had to drag a blue outline on another frame first) PAINT POURED
+  // INTO A CLOSED SHAPE (most of it on paper walled in on every side - the inside of a ring, a window, an eye - and filling most of that
+  // paper) is not a drawing added: it is the thing's inside coloured. It goes the one path: Meta follows the thing, its inside is filled on
+  // every frame. MF_FILL_INSIDE=0: as before.
+  if (pouredIn(half, sg, pm, n, edge, white)) return null;
   // (the BACKGROUND: the open area of one colour round it - grown over its own speckles and soft shading - that is far bigger than his
   // stroke or runs off the picture's edge. A sky stays the sky even when the video breaks it into little pieces.)
   const inkQ = (q: number) => { const r = half.rgb[q * 3], g = half.rgb[q * 3 + 1], b = half.rgb[q * 3 + 2]; return r + g + b < 3 * 100 && Math.max(r, g, b) - Math.min(r, g, b) < 60; };

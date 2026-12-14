@@ -1,3 +1,18 @@
+**THE GOAL FOR VERSION 1 (Oliver, Dec 2, 2026): easy editing. Read `docs/GOAL_V1_EASY_EDITING.md` before any editing or Multi-Frame work, and test it yourself in the Chrome browser.**
+
+## How we operate now (Oliver, Arthur's dad, Dec 2, 2026)
+
+1. **Test it yourself in the Chrome browser, like Arthur would.** Pick something on the page, edit it, and look at the real result across the frames. Never make Arthur find the errors. Work in a duplicate of a project (Open Project, the ... menu, Duplicate, name it "CLAUDE TEST ..."), never in his own animation.
+2. **Write every error down with its root cause, then fix ONE item at a time.** Test the same thing again in Chrome after each fix. No second tracker or rewrite while the first fault is still open.
+3. **A simulation or an offline replay is not proof.** Say "simulation" when it is one. Keep a fixed set of Arthur's real marks and judge old and new on the same set.
+4. **AI in editing is allowed when it is cheap:** less than 1 cent per edit, and it clearly helps. (Oliver: the old "no AI in Multi-Frame" rule was about cost.) Never an edit that costs like remaking the clip. Measure the cost before building on it. A paid test call still needs an OK for that call.
+5. **Be the project manager.** Decide, explain in a few plain words, keep the turns short. Don't hand Arthur choices that are yours to make. If a goal can't be met, say so early, with the numbers.
+6. **Watch the disk.** This Mac is nearly full, and each saved clip version takes 70 to 150 MB. Check `df -h /System/Volumes/Data` before big jobs, and delete nothing without an OK (say what and how big first).
+7. **Three times the same failure = Fable (Oliver, Dec 3).** Keep a count of failures that come back. At 3 or more, stop patching: one Fable does a design review first, and Oliver is told which item went there.
+8. **Arthur only tests what the PM has already tested in Chrome with the same installed code** (Oliver, Dec 3). Speed matters, but quality is never traded for it.
+9. **Keep `docs/V1_EDITING_LIST.md` up to date (Oliver, Dec 3).** It lists every kind of edit: works, partly, no or not tested, the workaround, the plan and the hours. Say limits early. Version 1 goes live by the end of December, so each limit gets fixed or gets a tested workaround.
+10. **Tests for Arthur are written as simple numbered steps:** what to click, what to look for, what to tell us.
+
 ## How We Work (simple workflow — Arthur, 2026-10-03)
 
 Arthur replaced the old multi-role workflow (Spec Executor → Control Plane Architect → separate publication task, proof-manifest hash seals, ten-part packets) with a short loop:

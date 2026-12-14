@@ -364,7 +364,7 @@ export class Brain {
       case "export": return { title: "Export", text: "Pick how you want it: Video (MP4), GIF or Pictures. Exporting is free.", steps: ["Choose the format.", "Press Export.", "Save the file."] };
       case "editor": {
         if (v.multiFrame) return v.mfWaiting
-          ? { title: "Multi-Frame: step 2", text: "Your change is made. Now put it on the other frames.", steps: ["Check the blue box is on your thing (drag it if not).", "Press the blue button.", "Slide through the frames to check."], showMe: "mf-go" }
+          ? { title: "Multi-Frame: step 2", text: "Your change is made. Now put it on the other frames.", steps: ["Check the blue outline is on your thing. Wrong thing? Press \"Not right?\".", "Press the blue button.", "Press Play to see it."], showMe: "mf-go" }
           : { title: "Multi-Frame: step 1", text: "Change ONE thing on ONE frame first, with any tool.", steps: ["Fill it, rub it out or draw on it.", "Then press the blue button in the Multi-Frame panel.", "It does the same change on every frame."], showMe: "mf-panel" };
         if (!v.hasAnimation) return (this.strokes > 0 || v.frames > 1) && !v.phone
           ? { title: "Next picture", text: "Each frame is one picture.", steps: ["Press F7 for a new empty frame.", "Draw the next pose on it.", "Press Play to watch."], showMe: "timeline" }

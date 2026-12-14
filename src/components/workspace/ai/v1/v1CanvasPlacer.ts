@@ -142,8 +142,13 @@ export function createV1CanvasPlacer(bridge: EngineDrawingBridge & { setFps?: (f
   const ahead = async (urls: readonly (string | null)[], stage: [number, number], first: boolean): Promise<(string | null)[]> => {
     if (first) stands.clear();
     const outline = smallOutlines(), out: (string | null)[] = [];
-    for (const url of urls) {   // (one at a time: the page stays alive while a picture loads)
-      const [image] = await decode([url]), stand = image ? bridge.makePicture?.(image, stage) ?? null : null;
+    // (Dec 10 18:50, Arthur: edits under 10 seconds - after a Multi-Frame change the page took ~8 s to show Done, decoding 208 pictures one
+    // after another) the next 3 pictures already DECODE while this one is made: the same pictures, made and placed one at a time in order.
+    const dec: (Promise<(CanvasImageSource | null)[]> | null)[] = urls.map(() => null);
+    const at = (i: number) => { if (i < urls.length && !dec[i]) { const p = decode([urls[i]]); p.catch(() => undefined); dec[i] = p; } return dec[i]!; };
+    for (let i = 0; i < urls.length; i += 1) {   // (one made at a time: the page stays alive while a picture loads)
+      const url = urls[i]; for (let j = i + 1; j <= i + 6; j += 1) at(j);   // (Dec 11: 6 ahead - a picture decodes in ~21 ms off the page, is made in ~35 ms on it)
+      const [image] = await at(i); dec[i] = null; const stand = image ? bridge.makePicture?.(image, stage) ?? null : null;
       if (!image || !stand) { out.push(url); continue; }
       const small = outline?.(image); if (small) smallOf.set(stand, small);
       const name = `made:${(standNo += 1)}`; stands.set(name, stand); out.push(name);
@@ -195,14 +200,20 @@ export function createV1CanvasPlacer(bridge: EngineDrawingBridge & { setFps?: (f
     // (after a reload the panel knows the layer from the server)
     const same = placed && placed.animationId === target.animationId ? placed : target.layer ? { animationId: target.animationId, ...target.layer } : null;
     // (a new animation: the previous animation's layer is replaced - one figure on the canvas)
-    const previous = same ? null : target.replace ?? (placed ? { layerId: placed.layerId, count: placed.count } : null);
+    // (Dec 13, Arthur's loop) a part going on from HIS frames (target.at = its first frame) is its own layer, starting there: it never
+    // takes the place of the AI's earlier part, and nothing before it moves. Every other animation: exactly as before (at = 0).
+    const at = Number(target.at) > 0 ? Number(target.at) : 0;
+    const previous = same || at ? null : target.replace ?? (placed ? { layerId: placed.layerId, count: placed.count } : null);
     const into = same ?? previous;
-    let ok = into ? bridge.place(scene, { mode: "replace", layerId: into.layerId, frameIndex: 0, count: into.count }) : false;
-    if (!ok) ok = bridge.place(scene, { mode: "new-layer", frameIndex: 0 });
+    let ok = into ? bridge.place(scene, { mode: "replace", layerId: into.layerId, frameIndex: at, count: into.count }) : false;
+    if (!ok) ok = bridge.place(scene, { mode: "new-layer", frameIndex: at });
     if (!ok) return false;
     const layerId = bridge.info()?.layerId ?? into?.layerId ?? null;
     placed = layerId ? { animationId: target.animationId, layerId, count, fps } : null;
     shown = { animationId: target.animationId, version: target.version, pictures: resampleIndex(pictures.pictures.length, pictures.fps, fps).map((j) => indices[j] ?? j) };
+    // (Dec 11, found in the real app: after the project was opened again this map was gone, and Multi-Frame took the app's own held
+    // frames - two near-identical pictures shown as one - for a timing he changed by hand) kept in this browser for that version
+    try { if (typeof localStorage !== "undefined") localStorage.setItem(`v1-shown:${target.animationId}:${target.version}`, JSON.stringify(shown.pictures)); } catch { /* (full or off: only the old way) */ }
     return placed ? { layerId: placed.layerId, count } : true;
   };
   const forget = () => { placed = null; shown = null; decoded.clear(); evenRate.clear(); stands.clear(); };
@@ -213,5 +224,5 @@ export function createV1CanvasPlacer(bridge: EngineDrawingBridge & { setFps?: (f
     if (ok) forget();
     return ok;
   };
-  return Object.assign(placer, { ahead, forget, clearCanvas, layerId: () => placed?.layerId ?? null, shown: () => shown, laidFps: () => placed?.fps ?? null }); // (layerId: the AI layer, left out of the canvas picture)
+  return Object.assign(placer, { ahead, holds: (names: readonly string[]) => names.every((name) => stands.has(name)), forget, clearCanvas, layerId: () => placed?.layerId ?? null, shown: () => shown, laidFps: () => placed?.fps ?? null }); // (layerId: the AI layer, left out of the canvas picture)
 }

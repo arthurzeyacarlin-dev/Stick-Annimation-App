@@ -1,5 +1,7 @@
 # Diamond Animator Control Plane
 
+**THE GOAL FOR VERSION 1 (Oliver, Dec 2, 2026): easy editing. Read `docs/GOAL_V1_EASY_EDITING.md` before any editing or Multi-Frame work, and test it yourself in the Chrome browser.**
+
 ## D-0184 — SPEC-0017 Phase 3 published: Luna is the AI, the director and the engine that makes its plans come true; Phase 4 (the AI Animator in the editor) is next (current)
 
 Arthur passed Phase 3 on 2026-10-08 (D-0184) after reviewing every test card with the real AI (punching bag GOOD: "it swung back and forth until it stopped — I loved that"; the cartwheel left at OK). Product commit `d25ba98` is on main and GitHub.

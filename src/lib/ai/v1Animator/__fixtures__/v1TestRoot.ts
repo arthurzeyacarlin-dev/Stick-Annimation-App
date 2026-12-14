@@ -11,7 +11,7 @@ import type { V1LunaTurn, V1Plan } from "../v1AnimatorContract.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const LX_REAL = join(here, "..", "..", "..", "..", "..", "..", "ltx-effects");
-export const REAL_LUNA_BOOK = join(LX_REAL, "v1k", "luna-book.json");
+export const REAL_LUNA_BOOK = process.env.DIAMOND_TEST_LUNA_BOOK || join(LX_REAL, "v1k", "luna-book.json");   // (Dec 11) a copy can test its own book
 export const REAL_ENGINE_BOOK = join(LX_REAL, "v1k", "passed_engine_book.json");
 export const ANSWERS = JSON.parse(readFileSync(join(here, "v1-luna-answers.fixture.json"), "utf8")) as Record<string, unknown>;
 

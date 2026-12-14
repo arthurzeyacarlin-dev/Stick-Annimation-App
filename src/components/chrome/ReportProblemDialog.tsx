@@ -68,6 +68,12 @@ export function ReportProblemDialog({ onClose }: { onClose: () => void }) {
     const timer = window.setTimeout(onClose, 2600);
     return () => window.clearTimeout(timer);
   }, [sent, onClose]);
+  // Escape closes the window, like every other window in the app (Dec 14 morning check).
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
 
   return (
     <div onClick={onClose} className={chrome.modalScrim}>

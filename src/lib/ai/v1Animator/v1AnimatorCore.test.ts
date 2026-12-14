@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { deflateSync } from "node:zlib";
 import { applyV1Ops, createV1Animator, normalizeV1Conversation, normalizeV1Report, planFromCreate, type Spawner, type V1LunaCall } from "./v1AnimatorCore.ts";
 import type { V1Plan } from "./v1AnimatorContract.ts";
 import { v1EngineConfig } from "./v1EngineCli.ts";
@@ -396,4 +397,33 @@ test("(Nov 20, Fable) a kept story: read back after a restart (never made by its
   assert.ok(two.app.confirm(ME.ownerId, ME.projectId).ok);
   assert.equal(two.app.get(ME.ownerId, ME.projectId, id)!.storyPartsHeld, undefined, "his own change lets the kept story go: it is never added on top later");
   await until(() => two.app.get(ME.ownerId, ME.projectId, id)!.versions[1]?.status === "done", 5000);
+});
+
+// (Dec 13, Arthur's loop + his own drawing) a tiny real PNG (white, 64 x 64) stands for his frame
+function tinyPng(): string {
+  const crcT = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = (b: Buffer) => { let c = 0xffffffff; for (const x of b) c = crcT[(c ^ x) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const chunk = (type: string, data: Buffer) => { const t = Buffer.concat([Buffer.from(type), data]); const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const c = Buffer.alloc(4); c.writeUInt32BE(crc(t)); return Buffer.concat([len, t, c]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(64, 0); ihdr.writeUInt32BE(64, 4); ihdr[8] = 8; ihdr[9] = 6;
+  const raw = Buffer.alloc(64 * (64 * 4 + 1), 255); for (let y = 0; y < 64; y += 1) raw[y * (64 * 4 + 1)] = 0;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]).toString("base64");
+}
+test("(Dec 13) his frames after the AI's part: the new part starts from HIS last frame, is marked to go right after it, and the AI is told where", async () => {
+  const t = setup(() => playEngineHang(), "create_jacks_flip");
+  const start = { mediaType: "image/png", data: tinyPng(), width: 64, height: 64 };
+  const out = await t.animator.turn({ ...ME, animationId: null, message: "go on from my frames: he bows", recentConversation: [], start, continueAt: 72 });
+  assert.ok(out.ok && out.started && out.animation);
+  if (!out.ok || !out.animation) return;
+  assert.equal(out.animation.startFrame, 72, "it goes right after his frame 72");
+  const plan = planOf(t.calls[0]) as V1Plan & { startPng?: string };
+  assert.ok(plan.startPng && readFileSync(plan.startPng).toString("base64") === start.data, "the animator's first picture is his frame, byte for byte");
+  const said = (t.inputs[0] as { timeline?: { note: string; picture: { data: string } } }).timeline;
+  assert.ok(said && said.note.includes("up to frame 72") && said.picture.data === start.data, "the AI sees his last frame and where it is");
+  t.animator.cancel(ME.ownerId, ME.projectId, out.animation.animationId);
+  // no frames after the AI's part: no place marked, no timeline words (a drawing alone still starts the new animation, as before)
+  const t2 = setup(() => playEngineHang(), "create_jacks_flip");
+  const out2 = await t2.animator.turn({ ...ME, animationId: null, message: "a stick figure bows", recentConversation: [], start });
+  assert.ok(out2.ok && out2.animation && out2.animation.startFrame === undefined);
+  assert.equal((t2.inputs[0] as { timeline?: unknown }).timeline ?? null, null);
+  if (out2.ok && out2.animation) t2.animator.cancel(ME.ownerId, ME.projectId, out2.animation.animationId);
 });

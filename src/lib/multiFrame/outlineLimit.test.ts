@@ -1,5 +1,5 @@
 // (Dec 6 night, Arthur: "It made an outline. Everything in that outline, something is going to change. Not outside.")
-// The outline is the limit (putThing LIMIT), a thing's LINES change the same way on every picture (lineInk), Meta's loose specks are dropped.
+// The outline is the limit, and (Dec 7) seen = edited: everything in it changes, nothing outside. Meta's loose specks are dropped.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { putThing } from "./putThing.ts";
@@ -13,8 +13,8 @@ const put = (p: ReturnType<typeof blank>, x: number, y: number, c: number[], a =
 const maskOf = (x0: number, y0: number, x1: number, y1: number): HalfMask => { const hx0 = x0 >> 1, hy0 = y0 >> 1, w = (x1 >> 1) - hx0 + 1, h = (y1 >> 1) - hy0 + 1, m = new Uint8Array(w * h).fill(1); return { x0: hx0, y0: hy0, w, h, m, count: w * h }; };
 const farFrom = (x: number, y: number, x0: number, y0: number, x1: number, y1: number) => Math.max(x0 - x, x - x1, y0 - y, y - y1, 0);
 
-test("nothing farther than 2 px from Meta's outline changes, even where the soft rim runs on", () => {
-  const p = blank();
+test("nothing farther than 2 px from Meta's outline changes, even where the soft rim runs on (the Dec 7 edit, MF_PUT_LOOK=0; the Dec 8 look also colours the thing's own soft blur just past it)", () => {
+  process.env.MF_PUT_LOOK = "0"; const p = blank();
   for (let y = 20; y < 40; y += 1) for (let x = 20; x < 40; x += 1) put(p, x, y, [200, 30, 30]);
   // a see-through rim that gets weaker going right, 8 px long (the old put followed it up to 3 px past the mask's edge, then more)
   for (let y = 20; y < 40; y += 1) for (let k = 0; k < 8; k += 1) put(p, 40 + k, y, [200, 30, 30], 120 - 12 * k);
@@ -22,17 +22,18 @@ test("nothing farther than 2 px from Meta's outline changes, even where the soft
   putThing(p, maskOf(20, 20, 39, 39), [20, 40, 220], false, null);
   for (let y = 0; y < H; y += 1) for (let x = 0; x < W; x += 1) { const i = 4 * (y * W + x); const same = [0, 1, 2, 3].every((j) => p.data[i + j] === before[i + j]); if (!same) assert.ok(farFrom(x, y, 20, 20, 39, 39) <= 2, `pixel ${x},${y} changed`); }
   assert.deepEqual([...p.data.slice(4 * (30 * W + 30), 4 * (30 * W + 30) + 3)], [20, 40, 220]);
+  delete process.env.MF_PUT_LOOK;
 });
 
-test("a thing's LINES: the dark outline gets his colour, the face keeps its own", () => {
-  const p = blank(), face = [150, 150, 100], line = [30, 30, 30];
-  for (let y = 10; y < 50; y += 1) for (let x = 10; x < 60; x += 1) put(p, x, y, x < 13 || x > 56 || y < 13 || y > 46 ? line : face);
-  const hm = { ...maskOf(10, 10, 59, 49), lineInk: { dark: 90, light: 400 } };
-  putThing(p, hm, [88, 86, 59], false, null);
-  const at = (x: number, y: number) => [...p.data.slice(4 * (y * W + x), 4 * (y * W + x) + 3)];
-  assert.deepEqual(at(11, 30), [88, 86, 59]);   // (the line)
-  assert.deepEqual(at(30, 30), face);           // (the face: untouched)
-  assert.deepEqual(at(5, 5), [255, 255, 255]);  // (outside)
+// (Dec 7, Arthur: "everything in that pixel outline, something is going to happen... not outside, not affecting anything else") SEEN = EDITED
+test("the empty paper Meta's coarse grid catches at a thin line's edge stays paper; the line's own soft edge gets the colour", () => {
+  const p = blank(); for (let x = 10; x < 70; x += 1) { put(p, x, 31, [0, 0, 0]); put(p, x, 32, [0, 0, 0]); put(p, x, 30, [0, 0, 0], 90); }
+  const before = new Uint8Array(p.data);
+  putThing(p, maskOf(10, 28, 69, 35), [0, 160, 0], false, null);   // (the mask is 8 px tall round a 3 px line)
+  const at = (x: number, y: number) => [...p.data.slice(4 * (y * W + x), 4 * (y * W + x) + 4)];
+  assert.deepEqual(at(40, 31), [0, 160, 0, 255]);
+  assert.deepEqual(at(40, 30), [0, 160, 0, 90]);                    // (its soft edge: the colour at the strength it had)
+  for (const y of [28, 29, 33, 34, 35]) { const i = 4 * (y * W + 40); assert.deepEqual([...p.data.slice(i, i + 4)], [...before.slice(i, i + 4)], `paper at y ${y} changed`); }
 });
 
 test("Meta's loose specks are dropped from a one-piece thing; a thing in pieces stays as it is", () => {
@@ -42,4 +43,11 @@ test("Meta's loose specks are dropped from a one-piece thing; a thing in pieces 
   const c = despeck(hm); assert.equal(c.count, 256); assert.equal(c.m[5 * w + 27], 0);
   const two = new Uint8Array(m); for (let y = 2; y < 18; y += 1) for (let x = 21; x < 29; x += 1) two[y * w + x] = 1;
   const hm2: HalfMask = { x0: 0, y0: 0, w, h, m: two, count: 256 + 128 }; assert.equal(onePiece(hm2), false); assert.equal(despeck(hm2), hm2);
+});
+
+
+test("a coloured mark lying on a black thing just takes his colour (only grey or white shine stays lighter)", () => {
+  const p = blank(); for (let y = 10; y < 40; y += 1) for (let x = 10; x < 40; x += 1) put(p, x, y, x >= 20 && x < 30 && y >= 15 && y < 18 ? [230, 30, 30] : [10, 10, 10]);
+  putThing(p, maskOf(10, 10, 39, 39), [220, 20, 20], false, null);
+  assert.deepEqual([...p.data.slice(4 * (16 * W + 25), 4 * (16 * W + 25) + 3)], [220, 20, 20]);
 });

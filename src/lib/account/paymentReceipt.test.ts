@@ -1,0 +1,10 @@
+// Run: node --import ./scripts/money-test-loader.mjs --test src/lib/account/paymentReceipt.test.ts
+import assert from "node:assert/strict"; import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import { test } from "node:test";
+process.chdir(fs.mkdtempSync(path.join(os.tmpdir(), "da-receipt-"))); delete process.env.RESEND_API_KEY; delete process.env.ACCOUNT_MAIL_FROM;
+const { receiptMail, sendReceipt, wantsReceipt } = await import("./paymentReceipt.ts"); const { readAccountMailOutbox } = await import("./accountMail.ts");
+const plan = { stripeId: "in_1AbcDEF234ghi567", ownerId: "u1", kind: "plan" as const, amountCents: 999, credits: 470, plan: "starter" as const, periodFrom: Date.UTC(2027, 0, 1), periodUntil: Date.UTC(2027, 0, 31), paidAt: Date.UTC(2027, 0, 1, 12) };
+test("a plan's receipt says what, when and how much, and never the payment company's name", () => {
+  const m = receiptMail(plan, "a@example.test", "Ann"); assert.match(m.subject, /\$9\.99/); assert.match(m.text, /Hi Ann/); assert.match(m.text, /Basic plan/); assert.match(m.text, /January 1, 2027 to January 31, 2027/); assert.doesNotMatch(m.subject + m.text, /stripe|klaviyo/i); });
+test("a pack's receipt has the credits and no renewing words", () => { const m = receiptMail({ ...plan, kind: "pack", plan: null, credits: 200, amountCents: 200, periodFrom: null, periodUntil: null }, "a@example.test"); assert.match(m.text, /200 credits/); assert.doesNotMatch(m.text, /renews/); });
+test("nothing paid, or paid long ago: no mail", async () => { assert.equal(wantsReceipt({ ...plan, amountCents: 0 }, plan.paidAt), false); assert.equal(wantsReceipt(plan, plan.paidAt + 4 * 86400000), false); assert.equal(await sendReceipt({ ...plan, paidAt: Date.now() - 9 * 86400000 }, { email: "a@example.test" }), false); assert.equal(readAccountMailOutbox().length, 0); });
+test("paid just now: one mail to the person", async () => { assert.equal(await sendReceipt({ ...plan, paidAt: Date.now() }, { email: "a@example.test", name: "Ann" }), true); const box = readAccountMailOutbox(); assert.equal(box.length, 1); assert.equal(box[0].to, "a@example.test"); });

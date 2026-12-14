@@ -46,6 +46,8 @@ import {
 } from "@/src/lib/export/exportImages";
 import { createMemoryFileHandle, type MemoryFileHandle } from "@/src/lib/export/exportMemoryFile";
 import { createProjectLibraryController } from "@/src/lib/project-library/projectLibraryController";
+import { ActivityWords } from "@/src/components/assistant/AssistantText";
+import { WorkBar } from "@/src/components/ui/WorkBar";
 import styles from "./animationExport.module.css";
 import { BackButton } from "@/src/components/ui/BackButton";
 
@@ -458,11 +460,9 @@ export function ExportAnimationPlayer({ snapshot, onChange, ownerId, changeLabel
             {nothingDrawn(snapshot) && <div className={styles.resultNote} data-export-empty="">Nothing to export yet: this project has no drawing. Go back and tell the AI what happens, or draw it.</div>}
 
             {progress ? <div role="status" aria-live="polite" className={styles.progress}>
-              <div className={styles.progressTop}><span>{progress.label === "Getting ready" ? "Getting your export ready…" : progress.label}</span>{progress.percent !== null && <strong>{progress.percent}%</strong>}</div>
-              {/* Arthur (2026-10-27): a glowing blue bar instead of the grey browser bar; it sweeps while the percent is unknown. */}
-              <div role="progressbar" aria-label="Export progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent ?? undefined} className={styles.progressBar} data-waiting={progress.percent === null ? "true" : undefined}>
-                <i style={progress.percent === null ? undefined : { width: `${progress.percent}%` }} />
-              </div>
+              <div className={styles.progressTop}><ActivityWords label={progress.label === "Getting ready" ? "Getting your export ready…" : progress.label} />{progress.percent !== null && <strong>{progress.percent}%</strong>}</div>
+              {/* (Dec 12) the app's one loading bar; it glides while the percent is unknown. */}
+              <WorkBar pct={progress.percent} label="Export progress" />
             </div> : null}
             {message ? <div role={runState === "failed" ? "alert" : "status"} className={runState === "done" ? styles.resultSuccess : runState === "failed" ? styles.resultError : styles.resultNote}>{message}</div> : null}
             {videoDone && <TestimonialAsk where="export" />}

@@ -175,8 +175,8 @@ export function HelpCard() {
       const v = readView(pathRef.current);
       if (v.place !== was.place && v.place !== "other") { was.place = v.place; brainSay({ kind: "place", place: v.place }); }
       // Multi-Frame's own moments, heard from its panel's tags (V1FixBar.tsx is not changed for it)
-      const waiting = Boolean(document.querySelector("[data-v1-fix-range-go]"));
-      const done = Boolean(document.querySelector(".fxp-done, [data-v1-fix-done]"));
+      const waiting = Boolean(document.querySelector("[data-v1-fix-range-go], [data-v1-fix-all]"));
+      const done = Boolean(document.querySelector("[data-mf-play], [data-v1-fix-done] [data-v1-fix-undo]"));
       const cant = /can't tell which thing you mean/i.test(document.querySelector("[data-multi-frame-steps]")?.textContent ?? "");
       if (v.multiFrame && !was.mfOn) brainSay({ kind: "mf-on" });
       if (waiting && !was.waiting) brainSay({ kind: "mf-change-waiting" });
@@ -187,9 +187,9 @@ export function HelpCard() {
       const empty = Boolean(document.querySelector("[data-export-empty]"));
       if (empty && !was.empty) brainSay({ kind: "export-open", empty: true });
       was.empty = empty;
-      // he WATCHED it: about 10 s of play (a clip that loops never ends by itself), or he stopped it after it ran a bit
+      // he WATCHED it: about 6 s of play (a clip that loops never ends by itself), or he stopped it after it ran a bit
       const playedFor = playingSince ? Date.now() - playingSince : 0;
-      if (!was.watched && ((v.playing && playedFor >= 10_000) || (!v.playing && was.playedFor >= 2_000))) { brainSay({ kind: "watched" }); was.watched = true; }
+      if (!was.watched && ((v.playing && playedFor >= 6_000) || (!v.playing && was.playedFor >= 2_000))) { brainSay({ kind: "watched" }); was.watched = true; }
       if (!v.playing) was.watched = false;
       was.playedFor = playedFor;
       // a menu opened and closed with nothing chosen in it
@@ -248,7 +248,8 @@ export function HelpCard() {
   }, []);
 
   if (typeof document === "undefined") return null;
-  const ringLayer = rings.map((r, i) => <div key={i} aria-hidden="true" className="hcard-ring" style={{ left: r.left, top: r.top, width: r.width, height: r.height }} />);
+  // (Dec 13, Arthur: "I don't like it when there's like an outline or the screen darkens. I never like that.") no glowing outline around buttons
+  const ringLayer = null; void rings;
   if (!card) return rings.length ? createPortal(<div data-help-card="" data-workspace-theme-exempt=""><style>{cardStyles}</style>{ringLayer}</div>, document.body) : null;
   const close = (how: "x" | "got-it" | "action" | "not-now") => { currentBrain()?.note({ kind: "closed", id: card.id, how }); setCard(null); };
   const must = card.kind === "must";

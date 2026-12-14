@@ -29,6 +29,14 @@ image = (
     .env({"SAM_DEVICE": "cuda", "SAM_MODEL": os.environ.get("SAM_MODEL", "base"), "SAM_SIZE": os.environ.get("SAM_CARD_SIZE", "1024"),
           "SAM_STRIDE": "4", "SAM_CKPT": "/ckpt", "SAM_CACHE": "/tmp/sam-frames", "PYTHONPATH": "/root",
           "SAM_COST": os.environ.get("SAM_COST", "{}"), "SAM_FEATS_MAX": os.environ.get("SAM_FEATS_MAX", "240"), "SAM_STOP_THREAD": os.environ.get("SAM_STOP_THREAD", "0"), "SAM_SLEEP_AFTER": os.environ.get("SAM_SLEEP_AFTER", "0"), "SAM_SINGLE": os.environ.get("SAM_SINGLE", "0"), **{k: os.environ.get(k, "0") for k in ("SAM_SURE", "SAM_RIVAL", "SAM_SNAP", "SAM_THIN", "SAM_AGREE", "SAM_LOOP", "SAM_LOOP_CAP", "SAM_ONE", "SAM_LEVEL_REF")}, "SAM_APP_NAME": APP})
+    # (Dec 7, the editor: Google DeepMind's point tracker BootsTAPIR - Apache 2.0 code and weights - asked only for a part or a drawing, serve2.carry_here)
+    .apt_install("git", "wget").pip_install("dm-tree", "einshape")
+    .run_commands("git clone https://github.com/google-deepmind/tapnet.git /opt/tapnet && cd /opt/tapnet && git checkout -q main",
+                  "mkdir -p /ckpt && wget -q -O /ckpt/bootstapir_v2.pt https://storage.googleapis.com/dm-tapnet/bootstap/bootstapir_checkpoint_v2.pt")
+    .env({"PYTHONPATH": "/root:/opt/tapnet", "SAM_TAP_CKPT": "/ckpt/bootstapir_v2.pt"})
+    # (Dec 8: LaMa big-lama, Apache 2.0 - fills only what no picture ever showed behind an erased thing, serve2.fill_here; loaded when first asked)
+    .run_commands("wget -q -O /ckpt/big-lama.pt https://github.com/Sanster/models/releases/download/add_big_lama/big-lama.pt")
+    .env({"LAMA_CKPT": "/ckpt/big-lama.pt", "SURF_RES": os.environ.get("SURF_RES", "256")})
     .add_local_file(HERE / "ckpt" / CKPT_FILE, "/ckpt/" + CKPT_FILE, copy=True)
     .add_local_dir(HERE / "sam2-code" / "sam2", "/root/sam2", ignore=["**/__pycache__", "**/*.so"])
     .add_local_file(HERE / "serve.py", "/root/serve.py")
@@ -50,6 +58,7 @@ class Tracker:
         os.environ["SAM_DEVICE"] = "cpu"
         import serve, serve2, serve2_cost
         serve2_cost.load_model()
+        import serve2; serve2.tap_model(); self.tap = serve2.TAP   # (Dec 7: the point tracker, saved in the snapshot with Meta)
         self.serve = serve; self.serve2 = serve2_cost
         print(f"model in memory (snapshot) in {time.time() - t:.1f} s", flush=True)
 
@@ -59,6 +68,7 @@ class Tracker:
         import time, torch
         t = time.time(); self.life = {"enter": t, "id": os.environ.get("MODAL_TASK_ID", "")}
         self.serve.P.to("cuda"); self.serve.DEVICE = "cuda"; os.environ["SAM_DEVICE"] = "cuda"
+        if self.tap.get("m") is not None: self.tap["m"].to("cuda")
         torch.cuda.synchronize()
         print(f"model on the card in {time.time() - t:.1f} s (from the snapshot)", flush=True)
         self.life["on_card"] = round(time.time() - t, 2); self.life["gpu"] = torch.cuda.get_device_name(0)

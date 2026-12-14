@@ -2,7 +2,9 @@
 export const ASSISTANT_MODEL = "gpt-5.6-luna";
 // Older saved answers were written by Terra at $2 / $12 per million tokens (Arthur, 2026-10-08: Luna replaces Terra); they stay readable.
 export const ASSISTANT_LEGACY_MODEL = "gpt-5.6-terra";
-export const ASSISTANT_PRICES_PER_MILLION = Object.freeze({ [ASSISTANT_MODEL]: { input: 0.2, output: 1.2 }, [ASSISTANT_LEGACY_MODEL]: { input: 2, output: 12 } } as const);
+// (Dec 13, Arthur: "all the AIs are the same. Raw Claude.") the Help assistant is Claude now, the same model as the AI Animator chat.
+export const ASSISTANT_CLAUDE_MODEL = "claude-opus-5-5";
+export const ASSISTANT_PRICES_PER_MILLION = Object.freeze({ [ASSISTANT_MODEL]: { input: 0.2, output: 1.2 }, [ASSISTANT_LEGACY_MODEL]: { input: 2, output: 12 }, [ASSISTANT_CLAUDE_MODEL]: { input: 4, output: 20 } } as const);
 // The provider may answer with a dated snapshot name ("gpt-5.6-luna-2026-...").
 export const isAssistantProviderModel = (model: unknown): boolean =>
   typeof model === "string" && (model === ASSISTANT_MODEL || model.startsWith(`${ASSISTANT_MODEL}-`));
@@ -16,11 +18,14 @@ export type SearchAction = { type: "search"; queries: string[] } | { type: "open
 export type SearchSource = { title: string; url: string };
 export type SearchReceipt = { topic: string; toolCalls: number; processedSourceCount: number; actions: SearchAction[]; sources: SearchSource[] };
 export type Message = { id: string; turnId: string; role: "user" | "assistant"; text: string; at: number; citations?: Citation[] };
-export type Usage = { inputTokens: number; outputTokens: number; totalTokens: number; estimatedCostUsd: number; priceDate: "2026-09-22" | "2026-09-23"; responseId: string; latencyMs: number; model: typeof ASSISTANT_MODEL | typeof ASSISTANT_LEGACY_MODEL; reasoning: Reasoning; toolCalls: number };
+export type Usage = { inputTokens: number; outputTokens: number; totalTokens: number; estimatedCostUsd: number; priceDate: "2026-09-22" | "2026-09-23"; responseId: string; latencyMs: number; model: typeof ASSISTANT_MODEL | typeof ASSISTANT_LEGACY_MODEL | typeof ASSISTANT_CLAUDE_MODEL; reasoning: Reasoning; toolCalls: number };
 export type PriorAttempt = { jobId: string; status: "failed" | "cancelled" | "interrupted"; endedAt: number; error: string };
 export type Turn = { id: string; jobId: string; status: "pending" | "done" | "failed" | "cancelled" | "interrupted"; reasoning: Reasoning; at: number; acceptedAt: number | null; endedAt: number | null; contextIds: string[]; error: string | null; usage: Usage | null; search?: SearchReceipt; priorAttempts?: PriorAttempt[] };
 export type Session = { schema: "diamond-assistant-session/v1"; id: string; title: string; titleSource: "automatic" | "manual"; manualTitleRevision: number; createdAt: number; updatedAt: number; reasoning: Reasoning; revision: number; digest: string; messages: Message[]; turns: Turn[] };
-export type AssistantRequest = { schema: "diamond-assistant-request/v1"; jobId: string; sessionId: string; turnId: string; message: string; reasoningLevel: Reasoning; recentConversation: Message[]; catalogVersion: typeof CATALOG_VERSION; clientSessionRevision: number };
+/** (Dec 13, Arthur: "I can't drop screenshots to the AI assistant help me") a picture sent with ONE message (never saved in the chat) */
+export type AssistantShot = { mediaType: "image/jpeg" | "image/png" | "image/webp"; data: string };
+export const ASSISTANT_SHOT_MAX_CHARS = 1_600_000;
+export type AssistantRequest = { shot?: AssistantShot; schema: "diamond-assistant-request/v1"; jobId: string; sessionId: string; turnId: string; message: string; reasoningLevel: Reasoning; recentConversation: Message[]; catalogVersion: typeof CATALOG_VERSION; clientSessionRevision: number };
 export type Answer = { answer: string; title: string; citations?: Citation[] };
 export type ProviderResult = { reply: Answer; usage: Usage; search?: SearchReceipt };
 export type JobStatus = "thinking" | "searching" | "finalizing" | "done" | "failed" | "cancelled";
@@ -65,12 +70,13 @@ export function validateMessage(value: unknown): asserts value is Message {
 }
 export function validateUsage(value: unknown): asserts value is Usage {
   insist(exactKeys(value, ["inputTokens", "outputTokens", "totalTokens", "estimatedCostUsd", "priceDate", "responseId", "latencyMs", "model", "reasoning", "toolCalls"]));
-  insist(integer(value.inputTokens, 0, ASSISTANT_LIMITS.inputTokens) && integer(value.outputTokens, 0, ASSISTANT_LIMITS.outputTokens) && value.totalTokens === value.inputTokens + value.outputTokens);
+  const claude = value.model === ASSISTANT_CLAUDE_MODEL;   // (Claude reads the web results as input: a search answer can be longer)
+  insist(integer(value.inputTokens, 0, claude ? 200000 : ASSISTANT_LIMITS.inputTokens) && integer(value.outputTokens, 0, claude ? 8000 : ASSISTANT_LIMITS.outputTokens) && value.totalTokens === value.inputTokens + value.outputTokens);
   insist(integer(value.toolCalls, 0, ASSISTANT_SEARCH_LIMITS.toolCalls));
-  insist(value.model === ASSISTANT_MODEL || value.model === ASSISTANT_LEGACY_MODEL);
-  const price = ASSISTANT_PRICES_PER_MILLION[value.model as typeof ASSISTANT_MODEL | typeof ASSISTANT_LEGACY_MODEL];
+  insist(value.model === ASSISTANT_MODEL || value.model === ASSISTANT_LEGACY_MODEL || claude);
+  const price = ASSISTANT_PRICES_PER_MILLION[value.model as typeof ASSISTANT_MODEL | typeof ASSISTANT_LEGACY_MODEL | typeof ASSISTANT_CLAUDE_MODEL];
   const expectedCost = (value.inputTokens * price.input + value.outputTokens * price.output) / 1000000 + (value.priceDate === "2026-09-23" ? value.toolCalls * .01 : 0);
-  insist(typeof value.estimatedCostUsd === "number" && Math.abs(value.estimatedCostUsd - expectedCost) < 1e-12 && value.estimatedCostUsd <= .15);
+  insist(typeof value.estimatedCostUsd === "number" && Math.abs(value.estimatedCostUsd - expectedCost) < 1e-12 && value.estimatedCostUsd <= (claude ? .6 : .15));
   insist((value.priceDate === "2026-09-22" ? value.toolCalls === 0 : value.priceDate === "2026-09-23") && isId(value.responseId) && integer(value.latencyMs, 0, 120000) && isReasoning(value.reasoning));
 }
 export function validateAnswer(value: unknown): asserts value is Answer {
@@ -176,7 +182,10 @@ export function recentContext(messages: Message[]): Message[] {
   return messages.slice(start);
 }
 export function validateRequest(value: unknown): AssistantRequest {
-  insist(exactKeys(value, ["schema", "jobId", "sessionId", "turnId", "message", "reasoningLevel", "recentConversation", "catalogVersion", "clientSessionRevision"]));
+  const base = ["schema", "jobId", "sessionId", "turnId", "message", "reasoningLevel", "recentConversation", "catalogVersion", "clientSessionRevision"];
+  insist(exactKeys(value, base) || exactKeys(value, [...base, "shot"]));
+  const shot = (value as Record<string, unknown>).shot as Partial<AssistantShot> | undefined;
+  insist(shot === undefined || (!!shot && typeof shot === "object" && ["image/jpeg", "image/png", "image/webp"].includes(String(shot.mediaType)) && typeof shot.data === "string" && shot.data.length > 0 && shot.data.length <= ASSISTANT_SHOT_MAX_CHARS && /^[A-Za-z0-9+/=]+$/.test(shot.data)), "invalid", "That picture can't be sent. Try a PNG, JPG or WebP.");
   insist(value.schema === "diamond-assistant-request/v1" && isId(value.jobId) && isId(value.sessionId) && isId(value.turnId) && isReasoning(value.reasoningLevel) && value.catalogVersion === CATALOG_VERSION && integer(value.clientSessionRevision, 1));
   insist(validText(value.message, ASSISTANT_LIMITS.userChars) && Array.isArray(value.recentConversation) && value.recentConversation.length <= ASSISTANT_LIMITS.contextMessages);
   let chars = 0; const ids = new Set<string>(); const turns = new Set<string>(); let previous: Message | undefined;
@@ -209,6 +218,6 @@ export function validateSnapshot(value: unknown, request: Pick<AssistantRequest,
   else { insist(snapshot.result === null); insist(snapshot.status === "failed" || snapshot.status === "cancelled" ? validText(snapshot.error, 240) : snapshot.error === null); }
   return snapshot;
 }
-export function requestFor(session: Session, turn: Turn): AssistantRequest {
-  return validateRequest({ schema: "diamond-assistant-request/v1", jobId: turn.jobId, sessionId: session.id, turnId: turn.id, message: session.messages.find(m => m.turnId === turn.id && m.role === "user")!.text, reasoningLevel: turn.reasoning, recentConversation: session.messages.filter(m => turn.contextIds.includes(m.id)), catalogVersion: CATALOG_VERSION, clientSessionRevision: session.revision });
+export function requestFor(session: Session, turn: Turn, shot?: AssistantShot): AssistantRequest {
+  return validateRequest({ ...(shot ? { shot } : {}), schema: "diamond-assistant-request/v1", jobId: turn.jobId, sessionId: session.id, turnId: turn.id, message: session.messages.find(m => m.turnId === turn.id && m.role === "user")!.text, reasoningLevel: turn.reasoning, recentConversation: session.messages.filter(m => turn.contextIds.includes(m.id)), catalogVersion: CATALOG_VERSION, clientSessionRevision: session.revision });
 }

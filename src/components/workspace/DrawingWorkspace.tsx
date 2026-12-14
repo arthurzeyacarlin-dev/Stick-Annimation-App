@@ -4648,6 +4648,15 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
     }
     return keys;
   }, [stickByCell, symbolInstancesByCell]);
+  // (Dec 12) the Workflow row's truth: how many frames have something on them, counted up to 2 (the timeline's own test for a blank frame)
+  const drawnFrames = useMemo(() => {
+    let n = 0;
+    for (const layer of timelineRowLayers) for (const frame of layer.frames) {
+      if (frame.cellType === "blank-keyframe" || frame.isBlank === true || !(frame.hasDrawing || frame.hasText || contentStateKeys.has(`${layer.id}:${frame.stateId}`))) continue;
+      n += 1; if (n > 1) return n;
+    }
+    return n;
+  }, [timelineRowLayers, contentStateKeys]);
   const authoredPlaybackFrameCount = useMemo(
     () => getAuthoredPlaybackFrameCountForTimelineLayers(timelineRowLayers),
     [timelineRowLayers],
@@ -10213,6 +10222,24 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
       const frames = picked.map((index) => ({ index, bitmaps: users.map((l) => { const o = ownerOf(l.timelineFrames, index); return o < 0 ? null : rasterInSpace(getUsableBitmap(l.timelineFrames[o].bitmap), STAGE_PIXEL_SPACE); }).filter((b): b is ImageData => Boolean(b)) }));
       return { frames, canvas: { width: layout.drawingCanvasWidth, height: layout.drawingCanvasHeight }, map };
     },
+    // (Dec 13, Arthur's loop) the last frame that shows any drawing, every layer's picture on it (a held cell gives the picture it holds). Reads only.
+    lastFrame: () => {
+      if (isTimelinePlayingRef.current || isApplyingGeneratedFramesRef.current) return null;
+      saveCurrentFrameSnapshot(currentFrameIndexRef.current, activeLayerIdRef.current, { debugCaller: "engineLastFrame" });
+      const layout = drawingCanvasRef.current?.getPlaybackSurfaceLayout() ?? null, map = enginePageMap();
+      if (!layout?.drawingCanvasWidth || !layout.drawingCanvasHeight || !map) return null;
+      const all = layersRef.current.filter((one) => one.name !== BACKGROUND_LAYER_NAME);
+      const ownerOf = (frames: (typeof all)[number]["timelineFrames"], i: number) => {
+        let owner = i;
+        while (owner > 0 && frames[owner] && frames[owner].cellType === "hold" && frames[owner - 1]?.cellType !== "empty" && frames[owner - 1]?.stateId === frames[owner].stateId) owner -= 1;
+        return frames[owner] && frames[owner].cellType !== "empty" && frames[owner].bitmap ? owner : -1;
+      };
+      let index = -1;
+      for (const layer of all) for (let i = layer.timelineFrames.length - 1; i > index; i -= 1) if (ownerOf(layer.timelineFrames, i) >= 0) { index = i; break; }
+      if (index < 0) return null;
+      const bitmaps = all.map((l) => { const o = ownerOf(l.timelineFrames, index); return o < 0 ? null : rasterInSpace(getUsableBitmap(l.timelineFrames[o].bitmap), STAGE_PIXEL_SPACE); }).filter((b): b is ImageData => Boolean(b));
+      return bitmaps.length ? { index, bitmaps, canvas: { width: layout.drawingCanvasWidth, height: layout.drawingCanvasHeight }, map } : null;
+    },
     // (the same spot on the canvas as placeAnimatorScene gives the AI's pictures; if it ever were another one, the placing says so)
     makePicture: (picture, stage) => {
       const layout = drawingCanvasRef.current?.getPlaybackSurfaceLayout() ?? null, canvasWidth = layout?.drawingCanvasWidth ?? 0, canvasHeight = layout?.drawingCanvasHeight ?? 0, map = enginePageMap();
@@ -11383,7 +11410,7 @@ export function DrawingWorkspace({ initialProject, initialTitle, unifiedProject,
         data-unified-workspace-area="true"
         style={{ flex: 1, minHeight: 0, position: "relative", zIndex: 10, display: "flex" }}
       >
-        <AiAnimatorDock layout={aiLayout.layout} onPlay={togglePlayback} onExport={onExport ? () => void exportProject() : undefined} />
+        <AiAnimatorDock layout={aiLayout.layout} drawnFrames={drawnFrames} onPlay={togglePlayback} onExport={onExport ? () => void exportProject() : undefined} />
         {isTimelinePlaying && (
           <div
             aria-hidden="true"

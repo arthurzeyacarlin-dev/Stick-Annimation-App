@@ -88,10 +88,16 @@ export async function POST(request: Request) {
     // (Nov 2 night) the timeline contact sheet: the same coarse wall (the book's limits are checked in the core: acceptV1Sheet)
     const sheet = body.sheet === undefined || body.sheet === null ? null : body.sheet;
     if (sheet !== null && JSON.stringify(sheet).length > V1_CANVAS_BODY_MAX) return NextResponse.json({ error: "The canvas picture is too large." }, { status: 413 });
+    // (Dec 13, Arthur: "I want to be able to drop on screenshots") a screenshot he dropped into the chat: the same wall, checked in the core
+    const shot = body.shot === undefined || body.shot === null ? null : body.shot;
+    // (Dec 13, Arthur: "use MY stick figure, pixel by pixel") his drawing as it is on the page, sent only while the project has no AI animation: checked in the core
+    const start = body.start === undefined || body.start === null ? null : body.start;
+    if (start !== null && JSON.stringify(start).length > 4_000_000) return NextResponse.json({ error: "Your drawing is too large to send." }, { status: 413 });
+    if (shot !== null && JSON.stringify(shot).length > V1_CANVAS_BODY_MAX) return NextResponse.json({ error: "The screenshot is too large." }, { status: 413 });
     if (body.effort !== undefined && body.effort !== null && !isV1Effort(body.effort)) return NextResponse.json({ error: "The effort level is invalid." }, { status: 400 });
     const effort = isV1Effort(body.effort) ? body.effort : null;
     // (Nov 17, Part 2) liveKey = the panel watches this turn (GET ?live=<key>): his words show as he writes them
-    const out = await withV1Live(isV1LiveKey(body.liveKey) ? body.liveKey : null, who.ownerId, () => v1Animator().turn({ ownerId: who.ownerId, projectId: projectId!, animationId, message, recentConversation, canvas, sheet, ground: body.ground === true, effort, ...(Number(body.projectFps) > 0 && Number(body.projectFps) <= 120 ? { projectFps: Number(body.projectFps) } : {}),
+    const out = await withV1Live(isV1LiveKey(body.liveKey) ? body.liveKey : null, who.ownerId, () => v1Animator().turn({ ownerId: who.ownerId, projectId: projectId!, animationId, message, recentConversation, canvas, sheet, shot, ...(start ? { start } : {}), ...(start && Number.isSafeInteger(body.continueAt) && Number(body.continueAt) > 0 ? { continueAt: Number(body.continueAt) } : {}), ...(body.review === true ? { review: true } : {}), ground: body.ground === true, effort, ...(Number(body.projectFps) > 0 && Number(body.projectFps) <= 120 ? { projectFps: Number(body.projectFps) } : {}),
       ...(Array.isArray(body.page) && body.page.length === 2 && body.page.every((v: unknown) => Number.isFinite(Number(v)) && Number(v) > 0) ? { page: [Number(body.page[0]), Number(body.page[1])] as [number, number] } : {}) }));   // (Nov 14) the page's own shape
     return out.ok
       ? NextResponse.json({ turn: out.turn, animation: out.animation, started: out.started, ...(out.gate ? { gate: out.gate } : {}), ...(out.handFix ? { handFix: out.handFix } : {}) }, { status: out.started ? 202 : 200 })
@@ -170,6 +176,13 @@ export async function POST(request: Request) {
     if (!out.ok) return NextResponse.json({ error: out.error }, { status: out.status });
     // (Nov 28) only where the thing is on each picture was asked for: nothing changed, no pictures come back
     if (follow?.dry) return NextResponse.json({ animation: out.animation, places: out.places ?? [], lost: out.lost ?? 0, ...(out.unsure ? { unsure: out.unsure, unsureAt: out.unsureAt ?? [] } : {}), ...((out as { previews?: unknown }).previews ? { previews: (out as { previews?: unknown }).previews } : {}), ...((out as { pick?: unknown }).pick ? { pick: (out as { pick?: unknown }).pick } : {}) });   // (Dec 6, the one path: Meta's levels for Smaller / Bigger)
+    // (Dec 10 23:20) the page made the pictures ahead from this copy: when every picture written is that copy byte for byte, only how they
+    // lie comes back (each picture a stand-in) and the page places what it made - no pictures travel, none is made again
+    const copy = typeof body.aheadCopy === "string" && /^[a-z0-9]{4,16}$/.test(body.aheadCopy) && body.quiet !== true ? body.aheadCopy : null;
+    if (copy && await v1Animator().sameAsAhead?.(who.ownerId, projectId!, animationId, copy)) {
+      const made = v1Animator().currentResult(who.ownerId, projectId!, animationId, 0, true);
+      if (made && "result" in made) return NextResponse.json({ animation: out.animation, ...(out.lost ? { lost: out.lost } : {}), ...(out.unsure ? { unsure: out.unsure } : {}), ...(out.missed ? { missed: out.missed } : {}), sameAsAhead: copy, result: made.result, resultTotal: made.total, resultVersion: made.version, resultError: null });
+    }
     // (Nov 28) quiet = his own strokes are already on the canvas: only the new version comes back, no pictures (fast, nothing re-placed)
     return NextResponse.json({ animation: out.animation, ...(out.lost ? { lost: out.lost } : {}), ...(out.unsure ? { unsure: out.unsure } : {}), ...(out.missed ? { missed: out.missed } : {}), ...(body.quiet === true ? {} : withResult(who.ownerId, projectId!, animationId, true)) });
   }
@@ -212,6 +225,8 @@ export async function GET(request: Request) {
     const at = Number(url.searchParams.get("picture")), of = Number(url.searchParams.get("of"));
     return NextResponse.json({ one: Number.isInteger(at) && Number.isInteger(of) ? v1Animator().onePicture?.(who.ownerId, projectId!, animationId, of, at) ?? null : null });
   }
+  // (Dec 10 23:20) &ahead=1[&from=K] = the pictures the helpers made ahead for the version on the canvas, for the page to make ahead too
+  if (url.searchParams.get("ahead") === "1") { const k = Number(url.searchParams.get("from") ?? 0); return NextResponse.json({ ahead: Number.isInteger(k) ? await v1Animator().aheadResult?.(who.ownerId, projectId!, animationId, k, url.searchParams.get("have") ?? undefined) ?? null : null }); }
   const from = Number(url.searchParams.get("from") ?? 0);
   return NextResponse.json({ animation, ...withResult(who.ownerId, projectId!, animationId, url.searchParams.get("layers") !== "0", Number.isInteger(from) && from > 0 ? from : 0) });
 }

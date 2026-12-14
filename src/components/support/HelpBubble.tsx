@@ -4,11 +4,16 @@ import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ReportProblemForm } from "@/src/components/chrome/ReportProblemDialog";
+import { AssistantConversation } from "@/src/components/assistant/AssistantConversation";
+import { AssistantComposer } from "@/src/components/assistant/AssistantComposer";
+import { useAssistantSessions } from "@/src/components/assistant/useAssistantSessions";
+import assistantStyles from "@/src/components/assistant/diamondAssistant.module.css";
+import { DiamondLogo } from "@/src/components/chrome/DiamondLogo";
 import { CloseButton } from "@/src/components/ui/CloseButton";
 import { cleanTicketMessage, OPEN_HELP_EVENT, ticketAreaLabel, TICKET_MESSAGE_MAX } from "@/src/lib/support/supportRules";
 import { brainSay, currentBrain, currentTutorial, subscribeTeach } from "@/src/lib/learn/teach";
 // (Dec 4, Fable review) one thing asking for attention at a time: no Help me over the tutorial's welcome or end card
-const tutorialCard = () => { const t = currentTutorial(); return Boolean(t && (t.welcome || (t.active && t.record.step === "end"))); };
+const tutorialCard = () => { const t = currentTutorial(); return Boolean(t?.welcome); };
 import { readView, showMe, findTarget, openAi } from "@/src/components/learn/HelpCard";
 import type { Answer } from "@/src/lib/learn/brain";
 import { HELP_ASK } from "@/src/lib/learn/helpAsk";
@@ -44,6 +49,7 @@ export function HelpBubble() {
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [focusAsk, setFocusAsk] = useState(0);
   const [corner, setCorner] = useState<{ right: number; bottom: number } | null>(null);
+  const inEditor = useRef(false);
   const panelId = useId();
   const buttonRef = useRef<HTMLButtonElement>(null);
 
@@ -75,6 +81,10 @@ export function HelpBubble() {
       const tl = r ? document.querySelector('[data-tour="timeline"]') : null;
       const floor = r ? Math.min(r.bottom, ...(tl ? [tl, ...tl.children].map((el) => el.getBoundingClientRect().top) : [])) : 0;
       const next = r && r.width > 200 ? { right: Math.max(12, window.innerWidth - r.right + 14), bottom: Math.max(12, window.innerHeight - floor + 12) } : null;
+      // (Dec 13 15:31, Arthur found Help me left open from the home screen showing inside the editor: "I don't want the users to see that
+      // ever") going into the editor closes it; there it opens only from the editor's own Help menu
+      if (!inEditor.current && next) setOpen(false);
+      inEditor.current = Boolean(next);
       setCorner((was) => (was?.right === next?.right && was?.bottom === next?.bottom ? was : next));
       setDot(Boolean(currentBrain()?.hasDot()));   // (a dot from what the screen showed comes without a note to listen to)
     };
@@ -102,7 +112,8 @@ export function HelpBubble() {
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { setOpen(false); buttonRef.current?.focus(); } };
+    // (Dec 13) Escape closes an open menu inside (Effort, Role) first, never the whole box with it
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !document.querySelector(`#${CSS.escape(panelId)} [aria-expanded="true"]`)) { setOpen(false); buttonRef.current?.focus(); } };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
@@ -116,7 +127,7 @@ export function HelpBubble() {
       {/* (Dec 4, 20:14, Arthur: "why is there a help button inside the editor? They can just talk to the animator") not in the editor */}
       {!corner && !tutorialCard() && (
       <button ref={buttonRef} type="button" className={styles.bubble} data-open={open ? "true" : "false"} data-help-me="" data-in-editor={corner ? "" : undefined} aria-expanded={open} aria-controls={panelId}
-        style={corner ? { right: corner.right, bottom: corner.bottom } : undefined}
+        style={corner ? { right: (corner as { right: number; bottom: number }).right, bottom: (corner as { right: number; bottom: number }).bottom } : undefined}
         aria-label={unread > 0 ? "Help me — you have a new reply" : "Help me"} title="Help me: your next step, or ask anything" onClick={toggle}>
         {open ? <CloseIcon /> : <HelpIcon />}<span className={styles.label}>Help me</span>
         {unread > 0 && !open ? <span className={styles.dot} aria-hidden="true" /> : null}
@@ -133,7 +144,7 @@ export function HelpBubble() {
             <CloseButton label="Close help" onClick={() => { setOpen(false); buttonRef.current?.focus(); }} />
           </header>
           <div className={styles.body}>
-            {view === "now" && <HelpNow answer={answer} focusAsk={focusAsk} onClose={() => setOpen(false)} onPerson={() => setView("person")} />}
+            {view === "now" && <HelpAssistant />}
             {view === "person" && <BubblePerson onSeeMessages={() => setView("messages")} />}
             {view === "messages" && <BubbleMessages onRead={() => setUnread(0)} onPerson={() => setView("person")} />}
           </div>
@@ -142,6 +153,25 @@ export function HelpBubble() {
     </>
   );
 }
+
+/** (Dec 13 15:00, Arthur: "When I click Help me ... I want it to show the AI assistant, literally the AI assistant ... like the AI assistant
+ *  page, but compacted") Help me IS the Assistant page, smaller: the same chats (saved with the page's), the same message box (Auto / Low /
+ *  Medium / High, voice, send), the same Claude. The old small chat (HelpNow, below) is no longer shown. */
+function HelpAssistant() {
+  const chats = useAssistantSessions();
+  const [fresh, setFresh] = useState(0);
+  return (
+    <div className={assistantStyles.mini} data-help-assistant="" data-assistant-drop="">
+      {chats.selected && <div className={styles.miniBar}>
+        <button type="button" className={styles.linkButton} onClick={() => { setFresh((n) => n + 1); chats.newChat(); }}>+ New chat</button>
+        <Link href="/assistant" className={styles.link}>All chats</Link>
+      </div>}
+      <AssistantConversation key={chats.selectedId ?? "blank"} chats={chats} mark={<DiamondLogo />} />
+      <AssistantComposer key={`${chats.selectedId ?? "blank"}:${fresh}`} chats={chats} />
+    </div>
+  );
+}
+void HelpNow;   // (kept for one review round, in case Arthur wants the old small chat back)
 
 function Tab({ view, current, onPick, children }: { view: View; current: View; onPick: (view: View) => void; children: React.ReactNode }) {
   return <button type="button" role="tab" aria-selected={view === current} className={styles.tab} onClick={() => onPick(view)}>{children}</button>;

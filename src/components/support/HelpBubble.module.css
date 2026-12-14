@@ -17,7 +17,7 @@
 
 .panel {
   position: fixed; z-index: 125; right: calc(18px + env(safe-area-inset-right, 0px)); bottom: calc(82px + env(safe-area-inset-bottom, 0px));
-  display: flex; flex-direction: column; width: min(420px, calc(100vw - 36px)); height: min(640px, calc(100vh - 120px));
+  display: flex; flex-direction: column; width: min(480px, calc(100vw - 36px)); height: min(700px, calc(100vh - 110px));
   border: 1px solid var(--da-line); border-radius: var(--da-radius-card, 16px); background: var(--da-panel); color: var(--da-text);
   box-shadow: var(--da-shadow-pop); overflow: hidden;
 }
@@ -117,7 +117,7 @@
 :global(html[data-device="tablet"]) .panel { bottom: calc(76px + max(var(--phone-tabbar-space, 0px), var(--phone-safe-bottom, 0px))); }
 
 /* (Dec 4, 19:06, Arthur) Help me = a tiny card on the right, looking exactly like the Assistant page (its own message and box styles) */
-.panel { width: min(360px, calc(100vw - 36px)); height: auto; max-height: min(540px, calc(100vh - 120px));
+.panel { width: min(460px, calc(100vw - 36px)); height: min(640px, calc(100vh - 82px - 72px)); max-height: none;   /* (Dec 13) always a whole card under the top bar, never cut off */
   background: radial-gradient(120% 70% at 50% -12%, rgba(255, 255, 255, .075), transparent 70%), var(--da-panel); }
 .chat { gap: 10px; padding: 12px 14px 10px; }
 .chatLog { display: flex; flex-direction: column; }
@@ -126,3 +126,6 @@
 .thinking { color: var(--da-muted); }
 .chatBox { position: sticky; bottom: 0; }
 .chatBox textarea, .chatBox textarea:focus, .chatBox textarea:focus-visible { outline: none !important; box-shadow: none !important; border: 0 !important; }
+
+/* (Dec 13) Help me = the Assistant page, smaller: the bar over a chat */
+.miniBar { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px 0; font-size: 12.5px; }

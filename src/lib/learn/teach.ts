@@ -51,13 +51,12 @@ function saveTutorial(next: TutorialRecord) {
   });
 }
 /** the tutorial's buttons (Tutorial.tsx) */
-export function tutorialDo(what: "start" | "leave" | "close" | "next" | "skip" | "done" | "mf" | "ai" | "back") {
+export function tutorialDo(what: "start" | "close" | "skip" | "done" | "try") {
   if (!tutorial) return;
-  if (what === "start") tutorial.start(); else if (what === "leave") tutorial.leave(); else if (what === "close") tutorial.close();
+  if (what === "start") tutorial.start(); else if (what === "close") tutorial.close();
   else tutorial.press(what);
   tell();
 }
-export function tutorialContinue(hasAnimation: boolean) { if (tutorial) { tutorial.continue(hasAnimation); tell(); } }
 if (typeof window !== "undefined" && process.env.NODE_ENV === "development") { const w = window as Window & { __diamondTutorialNew?: () => void; __diamondTutorialStep?: (step: string) => void }; w.__diamondTutorialNew = () => { tutorial?.reset(Date.now()); tell(); }; w.__diamondTutorialStep = (step) => { if (tutorial) { tutorial.record = { ...tutorial.record, state: "active", step: step as TutorialRecord["step"] }; tutorial.onRecord(tutorial.record); tell(); } }; }
 /** Settings → Help → Start the tutorial */
 export function tutorialRestart() { if (tutorial) { tutorial.restart(Date.now()); tell(); } }
@@ -123,7 +122,8 @@ async function loadTutorial(accountId: string) {
   tutorial.onRecord = (next) => {
     saveTutorial(next);
     // (the two must-reads ARE tutorial steps 2 and 5: never taught twice)
-    const n = tutorial?.number ?? 0, want = [...(n >= 3 || next.step === "end" ? ["gate-price"] : []), ...(n >= 5 || next.step === "end" ? ["two-ways"] : [])];
+    // (closed or finished = he has had his help: the two first cards do not come after it either)
+    const over = next.state === "done" || next.step === "end", want = [...((tutorial?.number ?? 0) >= 2 || over ? ["gate-price"] : []), ...((tutorial?.number ?? 0) >= 3 || over ? ["two-ways"] : [])];
     if (brain && next.state !== "new" && want.some((id) => !brain!.record.seen.includes(id))) { brain.record = { ...brain.record, seen: [...new Set([...brain.record.seen, ...want])] }; save(brain.record, true); }
     tell();
   };

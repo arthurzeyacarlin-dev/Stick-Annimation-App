@@ -153,9 +153,9 @@ test("20b. (found in Chrome) each Multi-Frame try starts with a rub-out that sta
   }
   assert.deepEqual(s.shown, ["mf-wrong"]);
 });
-test("21. Multi-Frame box in the wrong place: Help me says to drag the blue box onto the thing", () => {
+test("21. Multi-Frame outline in the wrong place: Help me says to check the blue outline", () => {
   const a = visit().b.answer(CLIP({ multiFrame: true, mfWaiting: true }));
-  assert.match(a.steps![0], /blue box/); assert.equal(a.showMe, "mf-go");
+  assert.match(a.steps![0], /blue outline/); assert.doesNotMatch(JSON.stringify(a), /box/); assert.equal(a.showMe, "mf-go");
 });
 test("22. fixes the same thing by hand on 6 frames of the AI's animation: Multi-Frame does every frame at once", () => {
   const s = visit();

@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AssistantError, isId, requestFor, type JobSnapshot, type Reasoning, type Session } from "../../lib/assistant/assistantContracts";
+import { AssistantError, isId, requestFor, type AssistantShot, type JobSnapshot, type Reasoning, type Session } from "../../lib/assistant/assistantContracts";
+// (Dec 13) a dropped picture goes with ONE message: kept here by job (for this visit), never in the saved chat
+const turnShots = new Map<string, AssistantShot>();
 import { beginTurn, deleteSession, listSessions, renameSession, retryTurn, setSessionReasoning, subscribeSessions } from "../../lib/assistant/assistantStorage";
 import {
   acceptAssistantJobSnapshotV1,
@@ -25,6 +27,7 @@ export function useAssistantSessions({ inPage = true }: { inPage?: boolean } = {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [ready, setReady] = useState(false); const [storageBlocked, setStorageBlocked] = useState(false);
+  const [shot, setShot] = useState<(AssistantShot & { preview: string }) | null>(null);   // (Dec 13) the picture waiting to go with the next message
   const [notice, setNotice] = useState(""); const [busy, setBusy] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({}); const [blankReasoning, setBlankReasoning] = useState<Reasoning>("medium");
   const [observer, setObserver] = useState(getAssistantObserverSnapshotV1);
@@ -91,12 +94,14 @@ export function useAssistantSessions({ inPage = true }: { inPage?: boolean } = {
     if (ready && selectedId && !selected && !storageBlocked) { select(null); setNotice("That chat is no longer saved. You can start a new conversation."); }
   }, [ready, selected, selectedId, storageBlocked, select]);
   const send = async (reasoningOverride?: Reasoning) => {
-    if (sendGuard.current || storageBlocked || !ready || !draft.trim() || selected?.turns.at(-1)?.status === "pending") return;
+    if (sendGuard.current || storageBlocked || !ready || (!draft.trim() && !shot) || selected?.turns.at(-1)?.status === "pending") return;
     sendGuard.current = true; setBusy(true); setNotice("");
     let created: Session | null = null;
     try {
       const id = selected?.id ?? crypto.randomUUID();
-      created = await beginTurn(id, draft, reasoningOverride ?? selected?.reasoning ?? blankReasoning, selected);
+      const withShot = shot;
+      created = await beginTurn(id, withShot ? `${draft.trim()}\n(picture attached)`.trim() : draft, reasoningOverride ?? selected?.reasoning ?? blankReasoning, selected);
+      if (withShot) { turnShots.set(created.turns.at(-1)!.jobId, { mediaType: withShot.mediaType, data: withShot.data }); setShot(null); }
       refreshGeneration.current++;
       const turn = created.turns.at(-1)!; setAssistantJobPostingV1(turn.jobId, true);
       progressEligible.current.add(turn.jobId);
@@ -106,7 +111,7 @@ export function useAssistantSessions({ inPage = true }: { inPage?: boolean } = {
         await commitAssistantInterruptedV1(created, turn.jobId, "Internet connection unavailable. Your question is saved; no answer was requested. Reconnect, then choose Retry.");
         return;
       }
-      const response = await fetch("/api/diamond-assistant", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(requestFor(created, turn)), signal: AbortSignal.timeout(15000) });
+      const response = await fetch("/api/diamond-assistant", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(requestFor(created, turn, turnShots.get(turn.jobId))), signal: AbortSignal.timeout(15000) });
       if (!response.ok && response.status >= 500) throw new Error("uncertain-submission");
       if (!response.ok) {
         const text = response.status === 429 ? "Two answers are running or the server limit is reached. Your message is saved; try again later."
@@ -150,6 +155,7 @@ export function useAssistantSessions({ inPage = true }: { inPage?: boolean } = {
     } catch { setNotice("Cancellation could not be confirmed. Reconnect to check this answer; it may still be running."); }
   };
   return {
+    shot, setShot,
     sessions, selected, selectedId, ready, storageBlocked, notice, busy, draft,
     showLongWaitProgress: !!thinkingJobId && progressJobId === thinkingJobId,
     reasoning: selected?.reasoning ?? blankReasoning, live, reveal, pausedJobs,

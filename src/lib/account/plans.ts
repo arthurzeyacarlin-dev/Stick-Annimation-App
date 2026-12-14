@@ -339,12 +339,14 @@ export function checkAiCredit(status: AccountPlanStatus, reservedCredits = 0, co
         : `This ${CYCLE_WORD}'s credits come the moment your payment goes through (usually within an hour). Your projects are safe.`,
     };
   }
+  // (Dec 13) "costs 46, you have 98 left" and still refused: the rest is held by plans waiting for their Animate. Said, never hidden.
+  const held = Math.min(status.creditsLeft, Math.ceil(Math.max(0, reservedCredits))), free = status.creditsLeft >= need ? ` (${held} of them are held by plans and animations that are still waiting)` : "";
   return {
     ok: false,
     code: "no_credits",
     message: status.plan === "trial"
-      ? `This costs ${creditsText(need)} and your free trial has ${creditsText(status.creditsLeft)} left. Choose a plan to keep animating. Your projects are safe.`
-      : `This costs ${creditsText(need)} and you have ${creditsText(status.creditsLeft)} left. Your credits refill on ${refillDay(status.refillsAt ?? status.windowEnd)}, or buy an extra pack. Nothing was changed.`,
+      ? `This costs ${creditsText(need)} and your free trial has ${creditsText(status.creditsLeft)} left${free}. Choose a plan to keep animating. Your projects are safe.`
+      : `This costs ${creditsText(need)} and you have ${creditsText(status.creditsLeft)} left${free}. Your credits refill on ${refillDay(status.refillsAt ?? status.windowEnd)}, or buy an extra pack. Nothing was changed.`,
   };
 }
 

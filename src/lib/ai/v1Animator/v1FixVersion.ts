@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 // (Arthur + dad, Nov 27) FIX FRAMES, the save: a person's free fix becomes a NEW VERSION of the animation, in the animator's own
 // folder shape - so the AI keeps the fix forever: a later edit links the fixed pictures as its kept pictures, and H3 starts a new
 // clip from the fixed picture (kimodo/wan.py reads shapes/sNNNN.png of the version before; nothing there is changed).
@@ -7,21 +8,30 @@
 //   - the number of pictures never changes, so the plan, the steps and every timing stay true.
 // No engine run, no AI, no credits. Tested with node --test src/lib/ai/v1Animator/v1FixVersion.test.ts
 import { followInkPart } from "../../multiFrame/inkPart.ts";
-import { applyPool } from "../../multiFrame/applyPool.ts";
+import { applyHere, applyPool, poolWork } from "../../multiFrame/applyPool.ts";
+import { eraseBox, fitMove, hairWalls } from "./holeFit.ts";
 import { copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { followBox } from "../../multiFrame/followLook.ts";
 import { linePool } from "../../multiFrame/linePool.ts";
-import { applyTracked, isInk, isOnePut, slideStill, type Half, type HalfMask, type Still } from "../../multiFrame/pieceTrack.ts";
+import { applyTracked, isInk, isOnePut, slideStill, type Half, type HalfMask, type Look, type Still } from "../../multiFrame/pieceTrack.ts";
+import { underOnOwn } from "../../multiFrame/putThing.ts";
+import { behindOn, readCrops, type Behind } from "../../multiFrame/fillBehind.ts";
+import { mendBehind, thingColours, onlyThingColours, type Colours } from "../../multiFrame/mendBehind.ts";
+import { figureSeed, ownColours, partOfHim, sameMask, sceneryAt, sceneryInTime, strokeFillsInside, type Own, type SceneFrame, type Scenes } from "../../multiFrame/changeMap.ts";
+import { jointLook, jointsOf, discsOf, ownShape, paperIn, sceneBehind, type JointLook, type Joints } from "../../multiFrame/hiddenLines.ts";
+import { behindPool } from "../../multiFrame/behindPool.ts";
+import { clipOn, shapeFrom, snapOn, steady, type Clip, type Shape } from "../../multiFrame/shapeClip.ts";
 import { placeWhole, readAhead, addedPose, decidedMask, restoreDrags, trackFromBox, NO_ANSWER } from "../../multiFrame/trackServer.ts";
-import { choiceOf, pickOf } from "../../multiFrame/thingTrack.ts";
+import { choiceOf, partPossible, pickOf, surfaceField, surfaceLay } from "../../multiFrame/thingTrack.ts";
+import { drawByField, drawOn, poseLay } from "../../multiFrame/carry.ts";
 import { flightLog } from "../../multiFrame/flightLog.ts";
 import { bodyAhead, bodyGuide, cleanOf, necksOf, strokeOnLimb, whatIsThere, whoIsRead } from "../../multiFrame/bodyGuide.ts";
 import { headGuide } from "../../multiFrame/headGuide.ts";
 import { lookGuide } from "../../multiFrame/lookGuide.ts";
 import { sceneGuide, slidesOf } from "../../multiFrame/sceneGuide.ts";
 import { smoothPlaces } from "../../multiFrame/placeSmooth.ts";
-import { inside, posePlaces, rideMark, samAsk, samPrepare, samProgress, samTrack } from "../../multiFrame/samTrack.ts";
+import { behindOf as cardBehindOf, cardBodyOf, inside, posePlaces, rideMark, samAsk, samPrepare, samProgress, samRun, samTrack } from "../../multiFrame/samTrack.ts";
 import { asBodyRide, depthOn, frontDrop, hiddenAt, holdUnder, isBodyRide, rideOn, rideSeen } from "../../multiFrame/rideSeen.ts";
 import { bodyBack } from "../../multiFrame/bodyBack.ts";
 import { behindHim, isOnScenery, onScenery, type OnScenery } from "../../multiFrame/behindHim.ts";
@@ -176,6 +186,23 @@ async function readRaw(sharp: Sharp, file: string | Buffer): Promise<Raw> {
 }
 /** the picture as it is SEEN on the white page (multiFrame/seenOnPage.ts): what every look at a picture goes by */
 const readSeen = async (sharp: Sharp, file: string | Buffer): Promise<Raw> => seenCopy(await readRaw(sharp, file));
+/** (Dec 7, Arthur's erased spikes: his legs that crossed IN FRONT of them were rubbed out too) how the thing LOOKS on his picture, at full
+ *  size, given to every picture's change with its mask: there a pixel that does not look like the thing is something in front of it. */
+const looks = new Map<string, Promise<Look | null>>();
+function lookOn(sharp: Sharp, file: string, own: HalfMask | undefined, hm: HalfMask, flip: boolean): Promise<HalfMask> {
+  if (!own || flip || process.env.MF_LOOK === "0") return Promise.resolve(hm);
+  const key = `${file}|${own.x0},${own.y0},${own.w},${own.h},${own.count}`;
+  let p = looks.get(key);
+  if (!p) { p = (async () => { const pic = await readRaw(sharp, file), W = pic.width, H = pic.height, G = 24, x0 = Math.max(0, 2 * own.x0 - G), y0 = Math.max(0, 2 * own.y0 - G), x1 = Math.min(W - 1, 2 * (own.x0 + own.w) - 1 + G), y1 = Math.min(H - 1, 2 * (own.y0 + own.h) - 1 + G);   // (and 24 px round it: what stood next to it on his picture)
+      if (x1 < x0 || y1 < y0) return null; const w = x1 - x0 + 1, h = y1 - y0 + 1, n = w * h, r = new Uint8Array(n), g = new Uint8Array(n), b = new Uint8Array(n), m = new Uint8Array(n); let cx = 0, cy = 0, c = 0;
+      for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) { const q = y * w + x, X = x0 + x, Y = y0 + y, i = 4 * (Y * W + X), a = pic.data[i + 3];
+        r[q] = Math.round((pic.data[i] * a) / 255 + 255 - a); g[q] = Math.round((pic.data[i + 1] * a) / 255 + 255 - a); b[q] = Math.round((pic.data[i + 2] * a) / 255 + 255 - a);
+        const u = (X >> 1) - own.x0, v = (Y >> 1) - own.y0; if (u >= 0 && v >= 0 && u < own.w && v < own.h && own.m[v * own.w + u]) { m[q] = 1; cx += X; cy += Y; c += 1; } }
+      if (c < 16) return null; const near = new Uint8Array(n);
+      for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) { if (!m[y * w + x]) continue; for (let dy = -3; dy <= 3; dy += 1) for (let dx = -3; dx <= 3; dx += 1) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < w && Y < h) near[Y * w + X] = 1; } }
+      return { x0, y0, w, h, r, g, b, m, near, cx: cx / c, cy: cy / c }; })().catch(() => null); looks.set(key, p); if (looks.size > 8) looks.delete(looks.keys().next().value!); }
+  return p.then((look) => (look ? { ...hm, look } : hm));
+}
 /** (Nov 29 21:45) his change on his frame for the piece map, checked */
 function trackOf(v: unknown, W: number, H: number): NonNullable<FixRecolor["track"]> | null {
   if (!v || typeof v !== "object") return null; const t = v as Record<string, unknown>;
@@ -875,7 +902,7 @@ export async function readPicturesAhead(dir: string): Promise<void> {
 /** (Dec 3, big objects) he rubbed it out: the tracker is told that the thing GOES (goneStill.ts) */
 const tellGone = (op: V1FixOp): void => { const r = op.recolor; if (r?.track && r.to === null && !r.fade && !r.grow && !r.attach) { r.track.gone = true; if (r.place) r.track.moved = true; } };
 export async function followFixOps(prevDir: string, op: V1FixOp, first: number, last: number, ownDir?: string, start?: { picture: number; dx: number; dy: number; box?: [number, number, number, number] }): Promise<{ ops: V1FixOp[]; lostAt: number[]; /** (Dec 6, the one path) pictures where it is NOT SURE - Meta did not answer there, or Meta found the thing and his part of it could not be placed. They stay as they were, and they are never in lostAt ("not there") */ unsureAt?: number[]; previews?: Record<number, { x: number; y: number; w: number; h: number; bits: string }>; /** (Dec 6, the one path) the pick on his picture, for the page: Meta's levels small to big (same form as the previews), the one he has, the one Meta follows, his part of it when it is a part, how many twins are followed with it, his choices as they stand */ pick?: { level: number; follows: number; levels: { x: number; y: number; w: number; h: number; bits: string; count: number; sure: number }[]; part: { x: number; y: number; w: number; h: number; bits: string } | null; twins: number; fallback: boolean; choice: { part: boolean; behind: boolean }; /** his loop / box on a picture did NOT reach Meta: nothing was learned */ noAnswer?: boolean } }> {
-  tellGone(op);
+  tellGone(op); console.log(`[multi-frame] ${hms()} follow begins (pictures ${first}-${last})`);
   const sharp = (await import("sharp")).default;
   const names = pngNames(join(prevDir, "layers"));
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -895,6 +922,15 @@ export async function followFixOps(prevDir: string, op: V1FixOp, first: number, 
     const tk = op.recolor.track, file = (i: number) => join(prevDir, "layers", names[i]);
     const tr = await trackOn(sharp as never, file, names.length, tk, (i) => readSeen(sharp, file(i)));
     if (tr) {
+      // (Dec 11 17:10: the page now asks for the copy while Meta still tracks - a copy made for an OLDER mark is not offered any more)
+      if (process.env.NEXT_PUBLIC_MF_EARLY_PAGE !== "0" && lastCopy.job && lastCopy.job !== aheadJobs.get(tr) && lastCopy.job !== attachJobs.get(tr)) lastCopy.job = null;
+      if (!op.recolor.attach) { aheadEarly(sharp, tr, tk, prevDir, names, op.recolor.to, tk); warmPut(sharp, tr, tk, prevDir, names, op.recolor.to); }
+      // (Dec 10 22:25, Arthur's hat: 44 s after the button, 31 s of it the spots under his drawing followed AFTER he pressed) HIS DRAWING'S
+      // RIDE is worked out while he looks at the outline: the same surface and lays, kept, so the button only puts it on
+      // (Dec 10 22:45, Arthur's hat: 24 s from the button to done - every picture read, the hat put on and saved again AFTER he pressed)
+      // HIS DRAWING ON EVERY PICTURE IS MADE AHEAD while he looks at the outline, by the very code the button runs (attachOnto); the
+      // button then only writes what is ready. MF_ATTACH_AHEAD=0: as before.
+      else if (op.draw && process.env.MF_ATTACH_AHEAD !== "0") { const dr = op.draw; void attachAhead(sharp, tr, tk, prevDir, names, dr).catch((e) => console.error("[multi-frame] drawing made ahead:", e)); }
       // (he put the box right on a frame: from there, the thing found under HIS box and followed outwards)
       // (answered as soon as the frames asked for are reached - the rest of the animation goes on meanwhile)
       await tr.wait?.(a, b);
@@ -934,7 +970,7 @@ export async function followFixOps(prevDir: string, op: V1FixOp, first: number, 
       }
       flightLog(prevDir, { kind: "find", picture: op.picture, from: a, to: b, ...(from ? { drag: from } : {}), recolor: { to: op.recolor.to, fade: op.recolor.fade, grow: op.recolor.grow, box: op.recolor.box }, seed: tk, found: ops.length, lost: lostAt.length, unsure: [...(tr.unsure ?? [])].filter((i) => i >= a && i <= b).length, ...(fixed === null && from ? { dragRefused: true } : {}), ...(noAnswer ? { noAnswer: true } : {}) });
       const pk = pickOf(tr), ch = choiceOf(tr, tk);
-      return { ops, lostAt, ...(unsureAt.length ? { unsureAt } : {}), previews, ...(pk && ch ? { pick: { level: pk.level, follows: pk.follows, levels: pk.levels.map((l) => ({ ...preview(l.mask), count: l.mask.count, sure: l.sure })), part: pk.part ? preview(pk.part) : null, twins: pk.twins, fallback: pk.fallback, choice: { part: Boolean(ch.part), behind: Boolean(ch.behind) }, ...(noAnswer ? { noAnswer: true } : {}) } } : {}) };
+      return { ops, lostAt, ...(unsureAt.length ? { unsureAt } : {}), previews, ...(pk && ch ? { pick: { level: pk.level, follows: pk.follows, levels: pk.levels.map((l) => ({ ...preview(l.mask), count: l.mask.count, sure: l.sure })), part: pk.part ? preview(pk.part) : null, twins: pk.twins, fallback: pk.fallback, choice: { part: Boolean(ch.part), behind: Boolean(ch.behind) }, ...(partPossible(tr) ? { canPart: true } : {}), ...(noAnswer ? { noAnswer: true } : {}) } } : {}) };
     }
   }
   if (op.recolor?.shape) {
@@ -1014,10 +1050,365 @@ export type V1FixBlock = { id: string; firstFrame: number; frames: number };
 /** sourceDirs = for these pictures the fix is put on the picture of ANOTHER (older) version's folder instead of prevDir's: his own
  *  frame of a cover-up is made again from the picture before he covered it, so it is closed like every other frame. */
 /** (Dec 4, cameraShift.ts) the clean place for this picture: slid along where the camera moved */
+/** (Dec 8) the pictures' parts round the thing, read once per followed thing (fillBehind.ts) */
+const nearCrops = new WeakMap<object, ReturnType<typeof readCrops>>();
+/** (Dec 9 16:17, Arthur: "Edits take under 10 seconds ... It has already tracked it ... Now just do the edit") WHILE HE LOOKS AT THE OUTLINE the
+ *  put's own preparation is made - what the clip shows behind the thing (the near pictures, the still place), the thing's look on his
+ *  picture, the helper threads - so pressing the button only makes the change. The very same values the put would have made itself
+ *  (kept per tracked thing); nothing is changed, nothing is asked from the card. MF_WARM=0 = as before. */
+/** (Dec 9) asked once per tracked thing, on his own picture: is a shape left to finish under it when it goes? (putThing.underOnOwn) */
+const underKept = new WeakMap<object, Promise<boolean>>();
+function underWanted(sharp: Sharp, tr: Tracked, tk: { own: number }, prevDir: string, names: readonly string[]): Promise<boolean> {
+  let p = underKept.get(tr);
+  if (!p) { p = (async () => { const own = decidedMask(join(prevDir, "layers", names[0]), tk as never, tk.own, tr).m ?? tr.masks.get(tk.own); if (!own) return true; return underOnOwn(await readRaw(sharp, join(prevDir, "layers", names[tk.own])), own); })().catch(() => true); underKept.set(tr, p); }
+  return p;
+}
+const hms = () => { const d = new Date(); return d.toTimeString().slice(0, 8) + "." + String(d.getMilliseconds()).padStart(3, "0"); };
+// (Dec 10 17:22, seen in Chrome: Next loads this file once for the find and once for the button - what the find worked out ahead was
+// kept in the find's copy and the button never saw it. Kept on the server itself, like the tracking.)
+const mfShared = ((globalThis as unknown as { mfShared?: Record<string, unknown> }).mfShared ??= {}) as Record<string, unknown>;
+const shared = <T,>(key: string, make: () => T): T => (mfShared[key] ??= make()) as T;
+const MF_COPY = Math.random().toString(36).slice(2, 6);
+const warmed = shared("warmedSig", () => new WeakMap<object, string>());
+/** (Dec 10 17:27, seen in Chrome: "The whole thing" pressed after "Only what I painted" RESHAPES the same tracking's outlines - after the
+ *  change map and the change made ahead were built from the old ones: white soil, leaf specks. What is built from the outlines is built
+ *  again when they changed.) */
+const sigOf = (tr: Tracked): string => { let n = 0, c = 0; for (const m of tr.masks.values()) if (m) { n += 1; c += m.count; } return `${n}:${c}`; };
+/** (Dec 9) the practice run: once per set of helpers; and when a change was last being made (the practice gives way to it at once) */
+const practised = new WeakSet<object>(), applyAt = { t: 0 }, aheadUsed = { n: 0 };
+const bodyEarly = shared("bodyEarly", () => new WeakSet<object>());
+function warmPut(sharp: Sharp, tr: Tracked, tk: { own: number }, prevDir: string, names: readonly string[], to: readonly number[] | null): void {
+  if (process.env.MF_WARM === "0" || tr.way !== "one path" || process.env.MF_PUT === "old") return;
+  // (Dec 10 18:25, Arthur: the wait after his stroke) HIS BODY FOLLOWED BESIDE THE TRACKING: it waited for the whole tracking (~25 s) and
+  // then took ~20 s more. It starts the moment Meta has the thing on his own picture, under its own name on the card (samTrack "#free"),
+  // so the thing's tracking is never stopped. The change map later finds it ready (bodyFor keeps it per seed). MF_BODY_EARLY=0: as before.
+  if (process.env.MF_BODY_EARLY !== "0" && process.env.MF_MAP_BODY !== "0" && !bodyEarly.has(tr)) { bodyEarly.add(tr); void (async () => {
+    let thing0: HalfMask | null = null; const until = Date.now() + 120_000;
+    while (!thing0 && Date.now() < until) { thing0 = tr.masks.get(tk.own) ?? null; if (thing0) break;
+      const fin = await Promise.race([Promise.resolve(tr.done).then(() => true), new Promise<boolean>((go) => setTimeout(() => go(false), 300))]); if (fin) { thing0 = tr.masks.get(tk.own) ?? null; break; } }
+    if (!thing0) return;
+    const file = (i: number) => join(prevDir, "layers", names[i]), ownPic = await readRaw(sharp, file(tk.own)), fig = figureSeed(ownPic, thing0);
+    if (!fig || partOfHim(thing0, fig)) return;
+    const t0 = Date.now(), got = await bodyFor(file, names.length, tk.own, fig, ownPic, prevDir);
+    console.log(`[multi-frame] his body followed beside the tracking: ${got ? got.size : 0} pictures in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+  })().catch((e) => console.error("[multi-frame] body early:", e)); }
+  void (async () => { await tr.done; const sig = sigOf(tr); if (warmed.get(tr) === sig) return; warmed.set(tr, sig); applyPool();
+    void (async () => {
+    // (Dec 9, "edits take under 10 seconds": the first change after the app starts ran twice as long as the next ones - the paint helpers had
+    // never done the work yet) A PRACTICE RUN while he looks at the outline: each helper makes the change 16 times on a COPY of a picture near
+    // his (measured: a helper's first 7 runs take 170 ms each, from the 16th on 40 ms), and the copy is thrown away. Nothing is written, nothing is kept; only the helpers are warm when he presses the button.
+    if (process.env.MF_PRACTICE !== "0" && !(process.env.MF_PRACTICE !== "always" && process.env.MF_MAP !== "0" && process.env.MF_AHEAD !== "0") && !practised.has(applyPool())) {   // (Dec 11: the made-ahead copy starts 2 s later and warms the helpers itself - the practice only slowed it)
+      practised.add(applyPool()); const t0 = Date.now(), srcs = new Map<number, Raw>(); let runs = 0;
+      // (it never stands in his way: it stops the moment a change is being made, and after 4 seconds at the latest)
+      const go = () => applyAt.t < t0 && Date.now() - t0 < 4000, noUnder = to === null ? !(await underWanted(sharp, tr, tk, prevDir, names).catch(() => true)) : false;
+      for (let r = 0; r < 16 && go(); r += 1) await Promise.all([0, 1, 2, 3].map(async (k) => { const i = Math.min(names.length - 1, Math.max(0, tk.own + ((k + r) % 4) - 1)), hm = decidedMask(join(prevDir, "layers", names[0]), tk as never, i, tr).m ?? tr.masks.get(i); if (!hm || !go()) return;
+        const src = srcs.get(i) ?? (await readRaw(sharp, join(prevDir, "layers", names[i]))); srcs.set(i, src); runs += 1; await applyPool().run({ width: src.width, height: src.height, data: new Uint8Array(src.data) }, { hm: noUnder ? { ...hm, noUnder: true } : hm, edit: { to, mid: tr.mid, one: true } as never, flip: false, still: null }).catch(() => null); }));
+      console.log(`[multi-frame] ready ahead: the paint helpers practised ${runs} times in ${((Date.now() - t0) / 1000).toFixed(1)} s`); }
+    })().catch(() => undefined);
+    // (Dec 10, the change map: his body followed and the scenery read WHILE HE LOOKS AT THE OUTLINE - the button then only paints)
+    if (process.env.MF_MAP !== "0") { const w0 = Date.now(); const mj = await mapFor(sharp, tr, tk.own, prevDir, names, tk as never, to === null).catch(() => null); console.log(`[multi-frame] ready ahead: the change map, ${((Date.now() - w0) / 1000).toFixed(1)} s after the tracking`);
+      if (mj && process.env.MF_AHEAD !== "0") void makeAhead(sharp, tr, tk, prevDir, names, to, mj).catch((e) => console.error("[multi-frame] made ahead:", e)); }
+    else if (to === null) {
+      void underWanted(sharp, tr, tk, prevDir, names);
+      if (process.env.MF_FILL_BEHIND !== "off" && process.env.MF_FILL_NEAR !== "0" && !nearCrops.get(tr)) { const c = readCrops(names.length, tr.masks, (i) => readRaw(sharp, join(prevDir, "layers", names[i]))); nearCrops.set(tr, c); c.catch(() => undefined); }
+      const st = tr.still; if (st) st.catch(() => undefined);
+      // (what is behind it on every picture, one picture at a time - the server answers him between two)
+      const w0 = Date.now(), b0 = behindWork.ms, n0 = behindWork.n;
+      if (process.env.MF_FILL_BEHIND !== "off" && process.env.MF_FILL_NEAR !== "0") { let nx = 0; const lanes = process.env.MF_BEHIND_POOL !== "0" ? behindPool().size : 1;   // (as many pictures at a time as there are behind helpers; from his own picture outwards would be no faster)
+        await Promise.all(Array.from({ length: lanes }, async () => { for (let i = nx++; i < names.length; i = nx++) { const hm = decidedMask(join(prevDir, "layers", names[0]), tk as never, i, tr).m; if (!hm || hm.isPart) continue;
+          await behindNear(tr, names.length, (k) => readRaw(sharp, join(prevDir, "layers", names[k])), i, hm, tk.own).catch(() => null); await new Promise((r) => setImmediate(r)); } })); }
+      { const c = nearCrops.get(tr); if (c) void c.then((m) => behindPool().forget(m)).catch(() => undefined); }
+      nearCrops.delete(tr);   // (the answers are kept, small; the 84 cut-outs they were made from - up to 150 MB for a big thing - are let go)
+      console.log(`[multi-frame] ready ahead: what is behind it on ${behindWork.n - n0} pictures, ${((behindWork.ms - b0) / 1000).toFixed(1)} s of work, ${((Date.now() - w0) / 1000).toFixed(1)} s after the tracking`); }
+    const own = tr.masks.get(tk.own); if (own) void lookOn(sharp, join(prevDir, "layers", names[tk.own]), own, own, false);
+  })().catch(() => undefined);
+}
+/** (Dec 10 17:00, Arthur: "Edits take under 10 seconds") THE CHANGE MADE AHEAD: once the change map is ready, while he still looks at the
+ *  outline, the helpers make the very change the button would make, picture by picture, with the very same inputs (the thing's outline on
+ *  that picture, the map, the scenery, his colour). The button then only writes them. A picture is taken from here ONLY when the button's
+ *  own inputs are the same (outline bit for bit, the area, the colour); else it is made as before. A picture the button reaches first is its own. */
+/** (Dec 11) the card's painting of what is behind the thing on picture i (samTrack.ts behindOf), as raw RGB - read once */
+const lamaRaw = shared("lamaRaw", () => new WeakMap<object, Promise<{ x0: number; y0: number; w: number; h: number; cw: number; ch: number; jw: number; jh: number; rgb: Uint8Array; gone?: Uint8Array } | null>>());
+async function lamaFor(sharp: Sharp, prevDir: string, own: number, i: number): Promise<{ x0: number; y0: number; w: number; h: number; cw: number; ch: number; jw: number; jh: number; rgb: Uint8Array; gone?: Uint8Array } | null> {
+  if (process.env.MF_MAP_LAMA === "0") return null;
+  const bm = cardBehindOf(join(prevDir, "layers"), own), b = bm?.get(i); if (process.env.MF_DBG_TIME && !b) console.error(`[lama-miss] ${i} map ${bm ? bm.size : "none"} key ${join(prevDir, "layers")}|${own} have ${[...(((globalThis as { __mfBehind2?: Map<string, unknown> }).__mfBehind2) ?? new Map()).keys()].join(",")}`); if (!b) return null;
+  let p = lamaRaw.get(b); if (!p) { p = (sharp as unknown as (x: Buffer) => { removeAlpha(): { raw(): { toBuffer(o: { resolveWithObject: true }): Promise<{ data: Buffer; info: { width: number; height: number; channels: number } }> } } })(b.png).removeAlpha().raw().toBuffer({ resolveWithObject: true })
+    .then((r) => (r.info.width === b.w && r.info.height === b.h && r.info.channels === 3 ? { x0: b.x0, y0: b.y0, w: b.w, h: b.h, cw: b.cw, ch: b.ch, jw: b.jw, jh: b.jh, rgb: new Uint8Array(r.data) } : null))
+      // (what hung only on the thing: one byte per crop pixel)
+      .then(async (x) => { if (!x || !b.gone) return x; const g = await (sharp as unknown as (y: Buffer) => { raw(): { toBuffer(o: { resolveWithObject: true }): Promise<{ data: Buffer; info: { width: number; height: number; channels: number } }> } })(b.gone).raw().toBuffer({ resolveWithObject: true });
+        if (g.info.width !== b.cw || g.info.height !== b.ch) return x; const c = g.info.channels, gone = new Uint8Array(b.cw * b.ch); for (let q = 0; q < gone.length; q += 1) gone[q] = g.data[q * c] > 127 ? 1 : 0; return { ...x, gone }; })
+      .catch(() => null); lamaRaw.set(b, p); }
+  return p;
+}
+type Made = { hm: HalfMask; area: [number, number, number, number]; n: number; changed: boolean; png: Buffer | null; /** (Dec 11) every input it was made from */ key?: string };
+type AheadJob = { to: string; made: Map<number, Promise<Made | null> | null>; t0: number; dir?: string; names?: readonly string[]; done?: boolean; id?: string; /** (Dec 11) started during the tracking */ early?: boolean; stopEarly?: boolean; keys?: Map<number, string> };
+const aheadJobs = shared("aheadJobs", () => new WeakMap<object, AheadJob>()), lastHeld = shared("lastHeld.job", () => ({ job: null as AheadJob | null }));
+const aheadArea = (hm: HalfMask): [number, number, number, number] => { const M = 64; return [hm.x0 * 2 - M, hm.y0 * 2 - M, (hm.x0 + hm.w) * 2 + M, (hm.y0 + hm.h) * 2 + M]; };
+/** (Dec 11 16:50) THE INPUTS OF ONE MADE PICTURE, as one short string: a picture made early is kept only when every input is the same */
+const bitsKey = (a: ArrayLike<number> | null | undefined): string => { if (!a) return "-"; let h = 2166136261; for (let q = 0; q < a.length; q += 1) h = Math.imul(h ^ a[q], 16777619); return `${a.length}.${(h >>> 0).toString(36)}`; };
+const maskKey = (m: HalfMask | null | undefined): string => { if (!m) return "-"; const rest = Object.entries(m as unknown as Record<string, unknown>).filter(([k]) => k !== "m" && k !== "map").sort(([x], [y]) => (x < y ? -1 : 1)); return `${JSON.stringify(rest)}|${bitsKey(m.m)}`; };
+type AheadLook = { own: Own; body: HalfMask | null; seen: HalfMask | null; inside: boolean; lama?: unknown; hidden?: { joint: { x: number; y: number } | null; disc?: number; t?: number; pic?: number } };
+const lookKey = (l: AheadLook, extra: unknown): string => `${bitsKey(l.own)}|${maskKey(l.body)}|${maskKey(l.seen)}|${l.inside}|${l.lama === undefined ? "" : "lama"}${l.hidden ? JSON.stringify(l.hidden) : ""}|${JSON.stringify(extra)}`;
+/** one picture of the made-ahead copy: read, the change painted inside its area, written */
+async function paintAhead(sharp: Sharp, file: string, tr: Tracked, i: number, hm: HalfMask, look: AheadLook, to: readonly number[] | null, ink: boolean, back: unknown, key: string, pf: (k: string, t: number) => void): Promise<Made> {
+  let t = performance.now(); const src = await readRaw(sharp, file); pf("read", t); t = performance.now(); const area = aheadArea(hm);
+  const r = await applyPool().run(src as never, { area, hm: { ...hm, map: look } as never, edit: { to, mid: tr.mid, one: true, ...(ink ? { ink: true } : {}), ...(tr.mk ? { mk: tr.mk } : {}), ...(back ? { behind: back } : {}) } as never, flip: false, still: null, ...(tr.cam?.[i] ? { shift: [tr.cam[i]!.x, tr.cam[i]!.y] as [number, number] } : {}) } as never);
+  pf("paint", t); t = performance.now(); const png = r.changed ? await sharp(src.data as never, { raw: { width: src.width, height: src.height, channels: 4 } }).png({ compressionLevel: 3 }).toBuffer() : null; pf("png", t);
+  return { hm, area, n: r.n, changed: r.changed, png, key };
+}
+const seenBy = (get: (j: number) => HalfMask | null | undefined, k: number, R = 3): HalfMask | null => seenRound({ masks: { get } } as unknown as Tracked, k, R);
+const earlyAhead = new WeakSet<object>();
+/** (Dec 11 16:50, timed in the real app: after the outline the server took ~16 s and the page ~18 s to make the 242 pictures - the
+ *  button waited for them) THE COPY IS MADE WHILE META STILL TRACKS: a picture is made as soon as Meta has the thing on it and on the
+ *  pictures next to it, with his body, the thing's own colours and his stroke read the very same way as the change map does. When the
+ *  tracking is finished, makeAhead looks at every picture again: one made from exactly the same inputs is kept, any other is made again.
+ *  So the copy is the very same as before - only made sooner. A colour change only (an erase reads the scenery of all pictures first).
+ *  MF_AHEAD_EARLY=0: as before. */
+function aheadEarly(sharp: Sharp, tr: Tracked, tk: { own: number }, prevDir: string, names: readonly string[], to: readonly number[] | null, stroke: unknown): void {
+  if (process.env.MF_AHEAD_EARLY === "0" || process.env.MF_MAP === "0" || process.env.MF_AHEAD === "0" || to === null || tr.way !== "one path" || !tr.live || earlyAhead.has(tr)) return;
+  earlyAhead.add(tr); const live = tr.live.bind(tr);
+  if (lastHeld.job) lastHeld.job.made.clear();
+  const job: AheadJob = { to: JSON.stringify(to), made: new Map(), t0: Date.now(), dir: prevDir, names, id: Math.random().toString(36).slice(2, 10), early: true }; aheadJobs.set(tr, job); lastHeld.job = job; lastCopy.job = job;
+  const on = () => lastHeld.job === job && !job.stopEarly, sleep = (ms: number) => new Promise((go) => setTimeout(go, ms));
+  let ended = false; void Promise.resolve(tr.done).then(() => { ended = true; }, () => { ended = true; });
+  void (async () => {
+    let thing0: HalfMask | null = null; const until = Date.now() + 120_000;
+    while (on() && !ended && Date.now() < until && !(thing0 = live(tk.own))) await sleep(200);
+    if (!thing0 || !on()) return;
+    const file = (i: number) => join(prevDir, "layers", names[i]), count = names.length, ownPic = await readRaw(sharp, file(tk.own));
+    const fig = process.env.MF_MAP_BODY !== "0" ? figureSeed(ownPic, thing0) : null, him = partOfHim(thing0, fig), seed = him ? null : fig;
+    const bodies = seed ? new Map((await bodyFor(file, count, tk.own, seed, ownPic, prevDir)) ?? []) : new Map<number, HalfMask>(); if (!on()) return;
+    const own = ownColours(ownPic, thing0, bodies.get(tk.own) ?? null), inside = strokeFillsInside(ownPic, thing0, bodies.get(tk.own) ?? null, stroke as never), ink = isInk(tr, thing0);
+    const order = Array.from({ length: count }, (_, i) => i).sort((a, b) => Math.abs(a - tk.own) - Math.abs(b - tk.own));
+    // (a picture is made once Meta is 3 pictures past it: its "seen round" is then whole)
+    const ready = (i: number) => { if (!live(i)) return false; const j = i + (i >= tk.own ? 3 : -3); return j < 0 || j >= count || Boolean(live(j)); };
+    const t0 = Date.now(), PF: Record<string, number> = {}, pf = (k: string, t: number) => { PF[k] = (PF[k] ?? 0) + performance.now() - t; }; let nx = 0, made = 0;
+    await Promise.all(Array.from({ length: Math.max(1, Number(process.env.MF_AHEAD_LANES ?? 6)) }, async () => { for (let q = nx++; q < order.length && on(); q = nx++) { const i = order[q];
+      while (on() && !ended && !ready(i)) await sleep(100);
+      if (!on() || !ready(i) || job.made.has(i)) continue;
+      const hm = live(i)!, look: AheadLook = { own, body: bodies.get(i) ?? null, seen: seenBy(live, i), inside }, key = `${maskKey(hm)}#${lookKey(look, [to, tr.mid, ink, tr.mk ?? null, tr.cam?.[i] ?? null, null])}`;
+      const p = paintAhead(sharp, file(i), tr, i, hm, look, to, ink, null, key, pf).catch(() => null); job.made.set(i, p); const m = await p; if (job.made.get(i) === p) keyIs(job, i, m); if (m) made += 1; } }));
+    console.log(`[multi-frame] made ahead DURING the tracking: ${made} of ${count} pictures in ${((Date.now() - t0) / 1000).toFixed(1)} s (summed over the lanes: ${Object.entries(PF).map(([k, v]) => `${k} ${(v / 1000).toFixed(1)}`).join(", ")})`);
+  })().catch((e) => console.error("[multi-frame] made ahead early:", e));
+}
+async function makeAhead(sharp: Sharp, tr: Tracked, tk: { own: number }, prevDir: string, names: readonly string[], to: readonly number[] | null, mj: MapAll): Promise<void> {
+  const had = aheadJobs.get(tr), reuse = Boolean(had && had.early && had === lastHeld.job && had.to === JSON.stringify(to ?? null) && process.env.MF_AHEAD_EARLY !== "0");
+  let job: AheadJob;
+  if (reuse) { job = had!; job.stopEarly = true; job.t0 = Date.now(); job.done = false; }
+  else { if (lastHeld.job) lastHeld.job.made.clear();   // (only the newest thing's pictures are held)
+    job = { to: JSON.stringify(to ?? null), made: new Map(), t0: Date.now(), dir: prevDir, names, id: Math.random().toString(36).slice(2, 10) }; aheadJobs.set(tr, job); lastHeld.job = job; lastCopy.job = job; }
+  const early = reuse ? new Map(job.made) : null;
+  const file = (i: number) => join(prevDir, "layers", names[i]), ink = isInk(tr, tr.masks.get(tk.own));
+  const PF: Record<string, number> = {}, pf = (k: string, t: number) => { PF[k] = (PF[k] ?? 0) + performance.now() - t; }, pw0 = poolWork.ms;   // (Dec 11: where its seconds go, summed over the lanes)
+  let kept = 0, again = 0; const earlyM = new Map<number, Made | null>(); let sameBytes = 0;
+  const one = async (i: number): Promise<Made | null> => {
+    let t = performance.now(); const hm = decidedMask(file(0), tk as never, i, tr).m; pf("mask", t); if (!hm) return null;
+    t = performance.now(); const back = to === null && mj.scenes ? sceneryAt(mj.scenes, i) : null;
+    const look: AheadLook = { own: mj.own, body: mj.bodies.get(i) ?? null, seen: seenRound(tr, i), inside: mj.inside, ...(to === null ? { lama: await lamaFor(sharp, prevDir, tk.own, i), ...(mj.joints?.onPaper && !mj.joints.scene?.[i] ? { hidden: { joint: mj.joints.at[i] ?? null, disc: mj.joints.discs?.[i] ?? 0, t: mj.joints.t, pic: i } } : {}) } : {}) }; pf("look", t);
+    const key = `${maskKey(hm)}#${lookKey(look, [to, tr.mid, ink, tr.mk ?? null, tr.cam?.[i] ?? null, back ? "back" : null])}`;
+    const e = early?.get(i); if (e && !back && look.lama === undefined) { const m = await e.catch(() => null); if (m && m.key === key) { kept += 1; return m; } again += 1; earlyM.set(i, m); if ((again === 2 || again === 40) && m?.key) { const A = m.key.split(/[#|]/), B = key.split(/[#|]/); console.log(`[multi-frame] made again (picture ${i}): ${A.map((x, q) => (x !== B[q] ? `part ${q}: ${x.slice(0, 80)} / ${String(B[q]).slice(0, 80)}` : "")).filter(Boolean).join("; ")}`); } }
+    return paintAhead(sharp, file(i), tr, i, hm, look, to, ink, back, key, pf);
+  };
+  // (from his own picture outwards: the pictures he sees first are ready first)
+  const order = Array.from({ length: names.length }, (_, i) => i).sort((a, b) => Math.abs(a - tk.own) - Math.abs(b - tk.own));
+  let nx = 0, made = 0; const fin = new Set<number>();
+  // (Dec 11 16:33, timed in the real app: 4 lanes, each reading, painting and writing one picture after another - at most 4 of the 8 cores
+  // busy) 6 lanes: reading and writing (image threads) go on while the paint helpers paint. The very same pictures.
+  await Promise.all(Array.from({ length: Math.max(1, Number(process.env.MF_AHEAD_LANES ?? 6)) }, async () => { for (let q = nx++; q < order.length; q = nx++) { const i = order[q]; if (fin.has(i) || lastHeld.job !== job) continue;
+    if (!reuse && job.made.has(i)) continue; fin.add(i);
+    const p = one(i).catch(() => null); job.made.set(i, p); job.keys?.delete(i); const m = await p; if (job.made.get(i) === p) keyIs(job, i, m); if (m) made += 1;
+    const e = earlyM.get(i); if (e && m && (e.png === m.png || (e.png && m.png && e.png.equals(m.png)))) sameBytes += 1; } }));
+  if (lastHeld.job === job) job.done = true;
+  console.log(`[multi-frame] ready ahead (copy ${MF_COPY}): the change itself made on ${made} of ${names.length} pictures, ${((Date.now() - job.t0) / 1000).toFixed(1)} s after the change map${reuse ? ` (made during the tracking and kept: ${kept}, made again: ${again}, of those the very same bytes: ${sameBytes})` : ""} (summed over the lanes: ${Object.entries(PF).map(([k, v]) => `${k} ${(v / 1000).toFixed(1)}`).join(", ")}; inside the helpers ${((poolWork.ms - pw0) / 1000).toFixed(1)})`);
+}
+/** (Dec 11) the made-ahead copy's per-picture inputs, for the page: a picture it made from the same inputs is the same picture
+ *  (null = not made yet; "same" = left as it was) */
+// (Dec 11 16:58: what the page compares is the picture itself - its bytes' fingerprint. The tracking's last step moves an outline by a
+// pixel here and there, so the server makes many pictures again; most come out byte for byte the same, and the page keeps those)
+const keyIs = (job: { keys?: Map<number, string> }, i: number, m: { png: Buffer | null } | null) => { (job.keys ??= new Map()).set(i, m ? (m.png ? createHash("sha1").update(m.png).digest("base64").slice(0, 16) : "same") : "same"); };
+/** (Dec 10 23:20, Arthur: edits under 10 s - after the server's 2 s the page took 10-16 s to make the 225 new pictures for the canvas)
+ *  THE PAGE MAKES THEM AHEAD TOO: the newest copy made ahead (a change or his drawing), once every picture of it is made, is handed to the
+ *  page while he still looks - each picture as the button will write it (made, or the picture as it was). The button then answers "the
+ *  same as the copy" only when every written picture is byte for byte that copy (checked by the core), and the page places what it made. */
+const lastCopy = shared("lastCopy.job", () => ({ job: null as AheadJob | AttachJob | null }));
+export function aheadCopyFor(versionDir: string | null, id?: string, /** (Dec 11 15:55, the page waited for all 242: it may take the pictures made so far, in pieces) */ partial = false): { id: string; n: number; picture: (i: number) => Promise<Buffer | null>; /** (Dec 11 16:55) every picture made for good */ final: boolean; /** what each picture was made from (null = not made yet) */ keys: () => (string | null)[] } | null {
+  const job = lastCopy.job; if (!job || (!job.done && !(partial && process.env.MF_AHEAD_STREAM !== "0")) || !job.id || !job.names || (versionDir !== null && job.dir !== versionDir) || (id !== undefined && job.id !== id)) return null;
+  if (job !== lastHeld.job && job !== lastAttach.job) return null;
+  const names = job.names, dir = job.dir ?? "";
+  return { id: job.id, n: names.length, final: Boolean(job.done), keys: () => names.map((_, i) => job.keys?.get(i) ?? null), picture: async (i) => { if (i < 0 || i >= names.length) return null; const p = job.made.get(i); if (p === undefined) return null; const m = p ? await p : null;
+    return m?.png ?? readFileSync(join(dir, "layers", names[i])); } };
+}
+type AttachTrack = NonNullable<FixRecolor["track"]>;
+type Drawn = Raw & { x: number; y: number };
+/** HIS DRAWING PUT ON THE THING ON ONE PICTURE (Dec 2; Dec 7 21:05 the same spots; Dec 8 the surface; Dec 10 22:31 beside = Meta's outline).
+ *  It goes where the thing went, turned as the thing turned there - the thing itself is not touched. ON the thing (a quarter of the
+ *  drawing's box or more lies on it): it rides on the SAME SPOTS of the thing (surfaceLay) - moved, turned, bent and squashed with them,
+ *  and hidden where they are hidden (that side turned away, something in front). BESIDE the thing (a hat above the head): placed by
+ *  Meta's outline of the thing - where it went, how it turned - and what lies on the thing hides behind what is in front of it there.
+ *  The button and the made-ahead copy both run this, so they are one and the same. true = it is on this picture (or hidden on purpose). */
+async function attachOnto(raw: Raw, tr: Tracked, tk: AttachTrack, n: number, picture: number, hm: HalfMask | null, drawn: Drawn, flip: boolean): Promise<boolean> {
+  const ownA = tr.masks.get(tk.own); if (!hm || !ownA) return false;
+  const onIt = ((): boolean => { if (process.env.MF_BESIDE_SPOTS === "on") return true; const bx = drawn.x / 2, by = drawn.y / 2, bw = drawn.width / 2, bh = drawn.height / 2; let a = 0;
+    for (let v = 0; v < ownA.h; v += 1) for (let u = 0; u < ownA.w; u += 1) { const X = ownA.x0 + u + 0.5, Y = ownA.y0 + v + 0.5; if (ownA.m[v * ownA.w + u] && X >= bx && X <= bx + bw && Y >= by && Y <= by + bh) a += 1; }
+    return a >= 0.25 * bw * bh; })();
+  const lay = onIt && !flip && picture !== tk.own ? await surfaceLay(tr, n, tk.own, picture, drawn) : null;
+  if (lay === "hidden") return true;
+  if (lay) { const fld = await surfaceField(tr, n, tk.own, picture); return (fld ? drawByField(raw as never, drawn as never, ownA, fld, lay) : drawOn(raw as never, drawn as never, ownA, hm, lay)) > 0; }
+  const p = addedPose(ownA, hm, drawn as never), mv = { dx: Math.round(p.dx), dy: Math.round(p.dy), rot: Math.abs(p.rot) > 0.5 ? p.rot : 0 };
+  if (!flip && picture !== tk.own && process.env.MF_DRAW_DEPTH !== "off") drawOn(raw as never, drawn as never, ownA, hm, poseLay(drawn as never, mv.dx, mv.dy, mv.rot));
+  else applyFix(raw, [], drawn, flip, { dx: mv.dx, dy: mv.dy, ...(mv.rot ? { rot: mv.rot } : {}) });
+  return true;
+}
+type AttachMade = { hm: HalfMask | null; attached: boolean; png: Buffer | null };
+type AttachJob = { sig: string; made: Map<number, Promise<AttachMade | null> | null>; t0: number; dir?: string; names?: readonly string[]; done?: boolean; id?: string; keys?: Map<number, string> };
+const attachJobs = shared("attachJobs", () => new WeakMap<object, AttachJob>()), lastAttach = shared("lastAttach.job", () => ({ job: null as AttachJob | null }));
+const drawSig = (d: { x: number; y: number; png: string }): string => { let h = 2166136261; for (let i = 0; i < d.png.length; i += 1) h = Math.imul(h ^ d.png.charCodeAt(i), 16777619); return `${d.x},${d.y},${d.png.length},${h >>> 0}`; };
+const sameHm = (a: HalfMask | null, b: HalfMask | null): boolean => { if (a === b) return true; if (!a || !b || a.x0 !== b.x0 || a.y0 !== b.y0 || a.w !== b.w || a.h !== b.h || a.m.length !== b.m.length) return false; for (let i = 0; i < a.m.length; i += 1) if (a.m[i] !== b.m[i]) return false; return true; };
+async function attachAhead(sharp: Sharp, tr: Tracked, tk: AttachTrack, prevDir: string, names: readonly string[], draw: { x: number; y: number; png: string }): Promise<void> {
+  const sig = drawSig(draw), was = attachJobs.get(tr); if (was && was.sig === sig && lastAttach.job === was) return;   // (the button's own follow: the job is already under way)
+  if (lastAttach.job) lastAttach.job.made.clear();   // (only the newest drawing's pictures are held)
+  const job: AttachJob = { sig, made: new Map(), t0: Date.now(), dir: prevDir, names, id: Math.random().toString(36).slice(2, 10) }; attachJobs.set(tr, job); lastAttach.job = job; lastCopy.job = job;
+  const drawn: Drawn = { ...(await readRaw(sharp, Buffer.from(draw.png, "base64"))), x: draw.x, y: draw.y };
+  const file = (i: number) => join(prevDir, "layers", names[i]);
+  await tr.done; await restoreDrags(sharp as never, file, names.length, tk, (i) => readSeen(sharp, file(i)));
+  job.t0 = Date.now();
+  const one = async (i: number): Promise<AttachMade | null> => {
+    const hm = decidedMask(file(0), tk, i, tr).m, src = await readRaw(sharp, file(i)), seen = seenOnPage(src), attached = await attachOnto(seen.pic, tr, tk, names.length, i, hm, drawn, false);
+    const png = seen.back() ? await sharp(src.data as never, { raw: { width: src.width, height: src.height, channels: 4 } }).png({ compressionLevel: 3 }).toBuffer() : null;
+    return { hm, attached, png };
+  };
+  // (from his own picture outwards: the pictures he sees first are ready first)
+  const order = Array.from({ length: names.length }, (_, i) => i).sort((a, b) => Math.abs(a - tk.own) - Math.abs(b - tk.own));
+  let nx = 0, made = 0;
+  await Promise.all(Array.from({ length: 4 }, async () => { for (let q = nx++; q < order.length; q = nx++) { const i = order[q]; if (job.made.has(i) || lastAttach.job !== job) continue;
+    const p = one(i).catch(() => null); job.made.set(i, p); const m = await p; if (job.made.get(i) === p) keyIs(job, i, m); if (m) made += 1; } }));   // (Dec 11: each picture's fingerprint, for the page)
+  if (lastAttach.job === job) job.done = true;
+  console.log(`[multi-frame] ready ahead (copy ${MF_COPY}): his drawing put on ${made} of ${names.length} pictures, ${((Date.now() - job.t0) / 1000).toFixed(1)} s after the tracking`);
+}
+/** the button's picture with his drawing, made ahead - only from the same drawing and the same outline of the thing here; a picture not
+ *  started yet is the button's own from now on */
+async function takeAttach(tr: Tracked, k: number, sig: string, hm: HalfMask | null): Promise<AttachMade | null> {
+  const job = attachJobs.get(tr); if (!job || job !== lastAttach.job || job.sig !== sig) return null;
+  if (!job.made.has(k)) { job.made.set(k, null); return null; }
+  const p = job.made.get(k); if (!p) return null; const m = await p; return m && sameHm(m.hm, hm) ? m : null;
+}
+/** the button's picture, made ahead - only when every input is the same; a picture not started yet is the button's own from now on */
+async function takeAhead(tr: Tracked, k: number, to: readonly number[] | null, hm: HalfMask, area: [number, number, number, number] | undefined): Promise<Made | null> {
+  const job = aheadJobs.get(tr); if (!job || job !== lastHeld.job || job.to !== JSON.stringify(to ?? null) || !area) { if (k === 1) console.log(`[multi-frame] made ahead not used (copy ${MF_COPY}): ${!job ? "no job for this tracking" : job !== lastHeld.job ? "an older job" : !area ? "no area" : "another colour"}`); return null; }
+  if (!job.made.has(k)) { job.made.set(k, null); return null; }
+  const m = await job.made.get(k); if (!m) return null;
+  if (m.area.some((v, q) => v !== area[q])) { if (k === 1) console.log(`[multi-frame] made ahead not used: another area ${m.area} / ${area}`); return null; }
+  const a = m.hm as unknown as Record<string, unknown>, b = hm as unknown as Record<string, unknown>;
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) { const x = a[key], y = b[key]; if (key === "m") continue; if (x !== y) { if (k === 1) console.log(`[multi-frame] made ahead not used: the outline's ${key} differs`); return null; } }
+  if (m.hm.m !== hm.m) { if (m.hm.m.length !== hm.m.length) return null; for (let q = 0; q < hm.m.length; q += 1) if (m.hm.m[q] !== hm.m[q]) { if (k === 1) console.log("[multi-frame] made ahead not used: the outline's pixels differ"); return null; } }
+  return m;
+}
+/** (Dec 9) what is behind the thing on a picture, kept once it is worked out (per tracked thing, picture and outline): the put takes it from here */
+const behindWork = { ms: 0, n: 0 };
+const behindOf: { tr: object | null } = { tr: null };
+const behindKept = new WeakMap<object, Map<number, { hm: HalfMask; v: Behind | null }>>();
+/** (Dec 10) the thing's own colours, read once on his picture (mendBehind.ts) */
+const thingCols = new WeakMap<object, Colours>(), notCols = new WeakMap<object, Colours>();
+/** (Dec 10 13:15, Arthur's agreed plan) THE CHANGE MAP's inputs, once per thing followed (changeMap.ts): HIS BODY followed by Meta as a
+ *  second object (the same card, the same tracking; no change counted for it), the thing's own colours read on his picture, and the scenery
+ *  round the thing's whole path (what each spot shows on most pictures). A camera that slides: no scenery (the spot stays empty). */
+type MapAll = { own: Own; bodies: ReadonlyMap<number, HalfMask>; scenes: Scenes | null; inside: boolean; /** (Dec 12 14:10) a black thing on paper: the shoulder on every picture (hiddenLines.ts) */ joints: Joints | null };
+const mapKept = shared("mapKeptSig", () => new WeakMap<object, { sig: string; p: Promise<MapAll | null>; scenes?: boolean }>());
+/** (his body depends on the clip and his picture only: kept, so a second outline of the same thing does not follow him again) */
+const bodyKept = shared("bodyKept", () => new Map<string, Promise<Map<number, HalfMask> | null>>());
+/** (Dec 10 14:08, the change map) where Meta saw the thing on the 3 pictures each side of this one - one half-size outline */
+function seenRound(tr: Tracked, k: number, R = 3): HalfMask | null {
+  let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1; const ms: HalfMask[] = [];
+  for (let j = k - R; j <= k + R; j += 1) { if (j === k) continue; const m = tr.masks.get(j); if (!m) continue; ms.push(m); x0 = Math.min(x0, m.x0); y0 = Math.min(y0, m.y0); x1 = Math.max(x1, m.x0 + m.w); y1 = Math.max(y1, m.y0 + m.h); }
+  if (!ms.length) return null; const w = x1 - x0, h = y1 - y0, out = new Uint8Array(w * h); let count = 0;
+  for (const m of ms) for (let v = 0; v < m.h; v += 1) for (let u = 0; u < m.w; u += 1) if (m.m[v * m.w + u]) { const q = (m.y0 + v - y0) * w + m.x0 + u - x0; if (!out[q]) { out[q] = 1; count += 1; } }
+  return { x0, y0, w, h, m: out, count };
+}
+/** his body followed by Meta (one free run), kept per clip, picture and seed - the same run is never asked twice */
+function bodyFor(file: (i: number) => string, count: number, own: number, seed: HalfMask, ownPic: Raw, prevDir: string): Promise<Map<number, HalfMask> | null> {
+  const key = `${prevDir}|${own}|${seed.x0},${seed.y0},${seed.w},${seed.h},${seed.count}`; let got = bodyKept.get(key);
+  if (!got) { got = (async () => {
+    // (Dec 10 19:05, cost) followed on the same card right after the thing (samTrack.ts cardBodyOf): used when it started from exactly this
+    // seed - figureSeed's own pick - so it is the same Meta run, without a second card, waking and reading. Otherwise asked as before.
+    const pre = process.env.MF_CARD_BODY !== "0" ? cardBodyOf(dirname(file(0)), own) : null, had = pre ? await pre : null;
+    if (had && sameMask(had.seed, seed)) { console.log(`[multi-frame] his body: from the same card (${had.masks.size} pictures)`); return new Map(had.masks); }
+    if (pre) console.log(`[multi-frame] his body: ${had ? "the card started from another piece of ink" : "not followed on the same card"} - asked on its own`);
+    const run = samRun(file, count, own, seed, ownPic.width >> 1, ownPic.height >> 1, { whole: false, free: true }); return (await run.done) ? new Map(run.masks) : null; })(); bodyKept.set(key, got); while (bodyKept.size > 8) bodyKept.delete(bodyKept.keys().next().value as string); got.then((v) => { if (!v) bodyKept.delete(key); }, () => bodyKept.delete(key)); while (bodyKept.size > 4) bodyKept.delete(bodyKept.keys().next().value!); }
+  return got;
+}
+/* (Dec 10 17:10, tried and thrown out: asking his body's Meta run BESIDE the tracking. The card keeps only the newest job of a clip
+   (serve2.py S.NEWEST) and runs one Meta job at a time - it could stop or hold the thing's own tracking. The tracking is never touched.) */
+// (Dec 11 17:19, timed in the real app: the scenery took 8.3 s of the change map before a COLOUR change - it is used only when the thing
+// is taken away. needScenes=false: not read; a map kept without it is never given to a take-away. MF_MAP_SCENES_ALWAYS=1: as before.)
+function mapFor(sharp: Sharp, tr: Tracked, own: number, prevDir: string, names: readonly string[], stroke?: { x: number; y: number; w: number; h: number; bits: string } | null, needScenes = true): Promise<MapAll | null> {
+  const withScenes = needScenes || process.env.MF_MAP_SCENES_ALWAYS === "1";
+  const sig = sigOf(tr), had = mapKept.get(tr); if (had && had.sig === sig && (had.scenes || !withScenes)) return had.p;
+  const job = (async (): Promise<MapAll | null> => {
+    const file = (i: number) => join(prevDir, "layers", names[i]), count = names.length, ownPic = await readRaw(sharp, file(own)), thing0 = tr.masks.get(own) ?? null; if (!thing0) return null;
+    const t0 = performance.now(); let bodies = new Map<number, HalfMask>();
+    const fig = process.env.MF_MAP_BODY !== "0" ? figureSeed(ownPic, thing0) : null, him = partOfHim(thing0, fig), seed = him ? null : fig;   // (the thing is part of him: his body is what changes - not kept out, not followed)
+    if (seed) { const got = bodyFor(file, count, own, seed, ownPic, prevDir); bodies = new Map((await got) ?? []); }
+    const t1 = performance.now(), ownCol = ownColours(ownPic, thing0, bodies.get(own) ?? null);
+    let scenes: Scenes | null = null; const slides = (tr.cam ?? []).some((c) => c && Math.abs(c.x) + Math.abs(c.y) > 1);
+    if (!slides && process.env.MF_MAP_SCENERY !== "0" && withScenes) {
+      let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1; for (const m of tr.masks.values()) { if (!m) continue; x0 = Math.min(x0, m.x0); y0 = Math.min(y0, m.y0); x1 = Math.max(x1, m.x0 + m.w); y1 = Math.max(y1, m.y0 + m.h); }
+      if (x1 > x0) { const W = ownPic.width, H = ownPic.height, area = { x0: Math.max(0, 2 * x0 - 6), y0: Math.max(0, 2 * y0 - 6), w: 0, h: 0 }; area.w = Math.min(W, 2 * x1 + 6) - area.x0; area.h = Math.min(H, 2 * y1 + 6) - area.y0;
+        const step = Math.max(1, Math.floor(count / 40)), frames: SceneFrame[] = [];
+        for (let k = 0; k < count; k += step) { const r = await readRaw(sharp, file(k)), c = new Uint8Array(4 * area.w * area.h); for (let y = 0; y < area.h; y += 1) c.set(r.data.subarray(4 * ((area.y0 + y) * r.width + area.x0), 4 * ((area.y0 + y) * r.width + area.x0 + area.w)), 4 * y * area.w);
+          frames.push({ k, pic: { width: area.w, height: area.h, data: c }, ox: area.x0, oy: area.y0, thing: tr.masks.get(k) ?? null, body: bodies.get(k) ?? null }); }
+        scenes = sceneryInTime(frames, ownCol, area); } }
+    console.log(`[multi-frame] the change map: his body ${seed ? `followed on ${bodies.size} of ${count} pictures` : him ? "- the thing is part of him" : "- no figure on his picture"} (${((t1 - t0) / 1000).toFixed(1)} s), scenery ${scenes ? `${scenes.length} stretches` : "none"} (${((performance.now() - t1) / 1000).toFixed(1)} s)`);
+    // (Dec 12 14:10, hiddenLines.ts) a BLACK thing taken off: the shoulder is found once, over the whole clip. MF_MAP_HIDDEN=0: off (as before)
+    let joints: Joints | null = null; const mr = ownCol[4096], mg = ownCol[4097], mb = ownCol[4098];
+    if (withScenes && process.env.MF_MAP_HIDDEN !== "0" && mr + mg + mb < 150 && Math.max(mr, mg, mb) - Math.min(mr, mg, mb) < 30) { const t2 = performance.now(), discs = discsOf(tr.masks, count), looks: (JointLook | null)[] = new Array(count).fill(null); let nx = 0, whole = 0, seen = 0; const behind = new Array<number>(count).fill(0);
+      // ONLY A SOLID BLACK BALL (a stick figure's head). Anything else - a wheel with spokes, a hat, a limb - is taken off exactly as before
+      if (discs) await Promise.all(Array.from({ length: 6 }, async () => { for (let k = nx++; k < count; k = nx++) { const m = tr.masks.get(k); if (!m || !m.count) continue; const r = await readRaw(sharp, file(k)), o = ownShape(m, discs[k]); if (o.disc) { seen += 1; if (paperIn(r, o.disc) <= 0.03) whole += 1; behind[k] = sceneBehind(r, o.disc); } looks[k] = jointLook(r, 0, 0, o.m); } }));
+      const ball = Boolean(discs) && seen >= 0.5 * looks.filter(Boolean).length && whole >= 0.9 * seen, scenic = behind.filter((v) => v >= 0.04).length; if (ball && scenic <= 0.1 * seen) joints = { ...jointsOf(looks), discs, scene: behind.map((v) => v > 0.16) }; if (!joints) console.log(`[multi-frame] the hidden lines: ${ball ? `scenery behind it on ${scenic} of ${seen}` : `not a solid black ball (${discs ? `whole on ${whole} of ${seen}` : "not round"})`} - taken off the usual way`); else console.log(`[multi-frame] the hidden lines: ${joints.onPaper ? "a black thing on paper" : "not on paper"}, ${discs ? `a round thing, ${discs[0].toFixed(1)}` : "not round"}, lines ${joints.t.toFixed(1)} thick, the shoulder found on ${joints.at.filter(Boolean).length} of ${count} pictures (${((performance.now() - t2) / 1000).toFixed(1)} s)`); }
+    return { own: ownCol, bodies, scenes, inside: strokeFillsInside(ownPic, thing0, bodies.get(own) ?? null, stroke), joints };
+  })();
+  mapKept.set(tr, { sig, p: job, scenes: withScenes }); job.catch(() => mapKept.delete(tr)); return job;
+}
+async function behindNear(tr: Tracked, count: number, read: (i: number) => Promise<Raw>, i: number, hm: HalfMask, own?: number): Promise<Behind | null> {
+  // (kept for ONE thing only - the one he is on: a big thing's 84 answers are about 100 MB, and the server's memory is small)
+  if (behindOf.tr && behindOf.tr !== tr) behindKept.delete(behindOf.tr); behindOf.tr = tr;
+  let kept = behindKept.get(tr); if (!kept) { kept = new Map(); behindKept.set(tr, kept); }
+  const same = (p: HalfMask) => { if (p === hm) return true; if (p.x0 !== hm.x0 || p.y0 !== hm.y0 || p.w !== hm.w || p.h !== hm.h || p.count !== hm.count || p.m.length !== hm.m.length) return false; for (let q = 0; q < p.m.length; q += 1) if (p.m[q] !== hm.m[q]) return false; return true; };
+  const had = kept.get(i); if (had && same(had.hm)) return had.v;
+  let crops = nearCrops.get(tr); if (!crops) { crops = readCrops(count, tr.masks, read); nearCrops.set(tr, crops); crops.catch(() => undefined); }
+  const cr = await crops, again = kept.get(i); if (again && same(again.hm)) return again.v;
+  // (Dec 10, speed: the helper threads work it out side by side - behindPool.ts; the same code, the same answer. No helper: right here, as before)
+  if (process.env.MF_BEHIND_POOL !== "0") { const base = ((await tr.still?.catch(() => null)) ?? null) as Still | null, c = tr.cam?.[i], r = await behindPool().run(cr, () => ({ count, masks: tr.masks, crops: cr, still: base }), { i, hm, own, cam: c ? [c.x, c.y] : null }).catch(() => undefined);
+    const again3 = kept.get(i); if (again3 && same(again3.hm)) return again3.v;
+    if (r) { behindWork.ms += r.ms; behindWork.n += 1; kept.set(i, { hm, v: r.v }); return r.v; } }
+  const st = await stillHere(tr, i).catch(() => null), again2 = kept.get(i); if (again2 && same(again2.hm)) return again2.v;
+  const t0 = performance.now(), oc0 = own !== undefined ? cr.get(own) : undefined, om0 = own !== undefined ? tr.masks.get(own) : undefined; let not = notCols.get(tr); if (not === undefined && oc0 && om0) { not = onlyThingColours(oc0, om0); notCols.set(tr, not); }
+  let v = behindOn(i, count, new Map(tr.masks).set(i, hm), cr, st, not ?? null);
+  // (Dec 10, Arthur: "when I erase something and the stick figure is holding it, it actually erases a body part") what is not the thing stays, and a line the thing cut is joined again (mendBehind.ts)
+  if (own !== undefined && process.env.MF_MEND !== "0") { const hc = cr.get(i), oc = cr.get(own), om = tr.masks.get(own); if (hc && oc && om) { let col = thingCols.get(tr); if (!col) { col = thingColours(oc, om); thingCols.set(tr, col); } try { v = mendBehind(hc, hm, col, v); } catch { /* as before */ } } }
+  behindWork.ms += performance.now() - t0; behindWork.n += 1; kept.set(i, { hm, v }); return v;
+}
+/** (Dec 8 18:05) the edit's shape on his own picture, made once per thing and colour (shapeClip.ts), laid on picture hm */
+const shapes = new WeakMap<object, Map<string, Promise<Shape | null>>>(), fitsOf = new WeakMap<Shape, Map<number, Clip | null>>();
+async function clipNear(sharp: Sharp, tr: Tracked, tk: { own: number }, to: readonly number[] | null, ownFile: string, ownHm: HalfMask | null, hm: HalfMask, pic: Raw, at: number): Promise<Clip | null> {
+  if (!ownHm) return null;
+  let m = shapes.get(tr); if (!m) { m = new Map(); shapes.set(tr, m); } const key = JSON.stringify(to);
+  let p = m.get(key);
+  if (!p) { p = (async () => { const before = await readRaw(sharp, ownFile), after = { width: before.width, height: before.height, data: new Uint8Array(before.data) };
+      applyHere(after, { hm: await lookOn(sharp, ownFile, tr.masks.get(tk.own), ownHm, false), edit: { to, mid: tr.mid, one: true, ...(isInk(tr, tr.masks.get(tk.own)) ? { ink: true } : {}), ...(tr.mk ? { mk: tr.mk } : {}) }, flip: false, still: null });
+      return shapeFrom(before, after, ownHm); })(); m.set(key, p); }
+  const sh = await p; let c = sh ? clipOn(sh, hm) : null; if (!sh || !c) return null;
+  if (process.env.MF_CLIP_STEADY !== "0") { let f = fitsOf.get(sh); if (!f) { f = new Map(); fitsOf.set(sh, f); } const fits = f;
+    const near = [-2, -1, 0, 1, 2].map((k) => { const j = at + k, m = k === 0 ? hm : tr.masks.get(j); if (!m) return null; if (k !== 0 && fits.has(j)) return fits.get(j)!; const v = clipOn(sh, m); if (k !== 0) fits.set(j, v); return v; });
+    c = steady(c, near, hm); }
+  return process.env.MF_CLIP_SNAP !== "0" ? snapOn(c, hm, pic) : c;
+}
+/** (Dec 9, Arthur: "Edits take under 10 seconds") where the put's time goes, summed over the helper lanes; one line when a version is made */
+const mfClock: Record<string, number> = {};
+async function mfT<T>(k: string, p: Promise<T> | T): Promise<T> { const t0 = performance.now(); try { return await p; } finally { mfClock[k] = (mfClock[k] ?? 0) + performance.now() - t0; } }
 async function stillHere(tr: Tracked, i: number): Promise<Still | null> { const st = (await tr.still) ?? null, c = tr.cam?.[i]; return st && c && (c.x || c.y) ? slideStill(st, c.x, c.y) : st; }
 export async function makeFixVersion(input: { prevDir: string; newDir: string; knownAs?: string; blocks: readonly V1FixBlock[]; ops: readonly V1FixOp[]; mirror: boolean; sourceDirs?: Readonly<Record<number, string>> }): Promise<{ pictures: number; changed: number; missed: number }> {
   // (knownAs = the folder this version will be moved to and known by: its own report says THAT place)
-  const { prevDir, newDir, blocks, ops, mirror } = input, knownAs = input.knownAs ?? newDir;
+  const { prevDir, newDir, blocks, ops, mirror } = input, knownAs = input.knownAs ?? newDir; applyAt.t = Date.now(); aheadUsed.n = 0; console.log(`[multi-frame] ${hms()} the change begins (${ops.length} pictures)`);
   for (const op of ops) tellGone(op);
   const sharp = (await import("sharp")).default;
   const part = `${newDir}.part`;
@@ -1039,6 +1430,7 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
     };
     // (missedAt = the pictures a pointed-at thing could not be made out on; looked = what WAS found of a black / grey thing, per picture)
     const missedAt = new Set<number>(), looked = new Map<number, GreyFound>();
+    const fitOwn = new Map<number, Promise<Raw | null>>(), fitStat = { fitted: 0, hairs: 0 };
     let himJob: Promise<Awaited<ReturnType<typeof whoIsRead>>> | null = null;
     const sceneryJobs = new Map<number, Promise<OnScenery | null>>();
     let cleanLayers: string | null = null;   // (where the clip is as the AI made it: what is in front of a riding drawing was asked there, rideSeen.ts)
@@ -1101,7 +1493,19 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
         if (!op.erase?.length && !drawn && !op.recolor) linkSync(source, target);   // a plain copy of another picture: the animator's own file, byte for byte
         else {
           // (the change is made on the picture as he SEES it, and only what it touched is written back: seenOnPage.ts)
-          const src = await readRaw(sharp, source);
+          // (Dec 10 18:28: the press read every picture even when its change was MADE AHEAD - 13 s of a 13 s press on a busy Mac) read only when needed
+          let src = null as unknown as Raw; const needSrc = async (): Promise<Raw> => (src ??= await mfT("read", readRaw(sharp, source)));
+          // (Dec 10 22:45) HIS DRAWING ON THIS PICTURE, MADE AHEAD while he looked at the outline (attachAhead): taken only when it was made from
+          // this very file, the same drawing and the same outline of the thing here - and his box on this frame agrees with what was followed
+          if (op.recolor?.attach && op.recolor.track && op.draw && drawn && !op.erase?.length && !op.cover && !op.rub?.length && !other && (op.copyOf === undefined || op.copyOf === null) && from[t].rel === join("layers", names[op.picture]) && !(mine[t].shape && mirror) && process.env.MF_ATTACH_AHEAD !== "0") {
+            const tkA = op.recolor.track, fileA = (i: number) => join(prevDir, "layers", names[i]), trA = await trackOn(sharp as never, fileA, names.length, tkA, (i) => readSeen(sharp, fileA(i)));
+            if (trA) { await trA.done; await restoreDrags(sharp as never, fileA, names.length, tkA, (i) => readSeen(sharp, fileA(i)));
+              const hmA = decidedMask(fileA(0), tkA, op.picture, trA).m, ownA = trA.masks.get(tkA.own), mv = op.move;
+              const moved = Boolean(mv && op.picture !== tkA.own && ownA && !trA.body && !trA.gone && !trA.ai && (!hmA || Math.hypot(hmA.x0 + hmA.w / 2 - (ownA.x0 + ownA.w / 2 + mv.dx / 2), hmA.y0 + hmA.h / 2 - (ownA.y0 + ownA.h / 2 + mv.dy / 2)) > 0.5 * Math.max(ownA.w, ownA.h) + 10));
+              const pre = moved ? null : await mfT("ahead", takeAttach(trA, op.picture, drawSig(op.draw), hmA));
+              if (pre) { aheadUsed.n += 1; if (t === 0) { if (!pre.attached) missedAt.add(op.picture); else missedAt.delete(op.picture); }
+                if (!pre.png) linkSync(source, target); else writeFileSync(target, pre.png); written.set(ino, target); continue; } }
+          }
           // (Nov 30, speed) a change the brain puts on a thing it followed touches only the thing and a little round it: only that part
           // of the picture is turned into what he sees and looked at again (the box round the thing + 64 pixels)
           let area: [number, number, number, number] | undefined;
@@ -1112,17 +1516,18 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
             const hm0 = tr0 ? decidedMask(join(prevDir, "layers", names[0]), tk0, op.picture, tr0).m : null, own0 = tr0?.masks.get(tk0.own);
             // (only when the box he left agrees with what was followed: else the thing is looked for under his box, anywhere)
             const agrees = hm0 && own0 && (!op.move || Math.hypot(hm0.x0 + hm0.w / 2 - (own0.x0 + own0.w / 2 + op.move.dx / 2), hm0.y0 + hm0.h / 2 - (own0.y0 + own0.h / 2 + op.move.dy / 2)) <= 0.5 * Math.max(own0.w, own0.h) + 10);
-            if (hm0 && agrees) { const W = src.width, M = 64, lx0 = hm0.x0 * 2 - M, lx1 = (hm0.x0 + hm0.w) * 2 + M, flip = mine[t].shape && mirror;
+            if (hm0 && agrees) { const W = src ? src.width : ((await sharp(source).metadata()).width ?? (await needSrc()).width), M = 64, lx0 = hm0.x0 * 2 - M, lx1 = (hm0.x0 + hm0.w) * 2 + M, flip = mine[t].shape && mirror;
               area = [flip ? W - 1 - lx1 : lx0, hm0.y0 * 2 - M, flip ? W - 1 - lx0 : lx1, (hm0.y0 + hm0.h) * 2 + M]; }
           }
           // (Nov 30 22:06, Arthur: "10 times faster") the brain's change on a thing it followed is made on a HELPER THREAD (applyPool.ts):
           // the very same code and inputs as below, side by side on the Mac's other cores. Anything else goes the way below, as before.
           if (op.recolor?.track && !op.erase?.length && !drawn && !op.cover) {
-            const tk = op.recolor.track, tr = await trackOn(sharp as never, (i) => join(prevDir, "layers", names[i]), names.length, tk, (i) => readSeen(sharp, join(prevDir, "layers", names[i])));
+            const tk = op.recolor.track, tr = await mfT("track", trackOn(sharp as never, (i) => join(prevDir, "layers", names[i]), names.length, tk, (i) => readSeen(sharp, join(prevDir, "layers", names[i]))));
             if (tr) {
-              await tr.done;
+              await mfT("track", tr.done);
               await restoreDrags(sharp as never, (i) => join(prevDir, "layers", names[i]), names.length, tk, (i) => readSeen(sharp, join(prevDir, "layers", names[i])));
               let hm = tk && tr ? decidedMask(join(prevDir, "layers", names[0]), tk, op.picture, tr).m : null;
+              if (process.env.MF_DUMP_MASKS && hm) { const b = Buffer.alloc((hm.w * hm.h + 7) >> 3); for (let q = 0; q < hm.w * hm.h; q += 1) if (hm.m[q]) b[q >> 3] |= 128 >> (q & 7); (await import("node:fs")).appendFileSync(process.env.MF_DUMP_MASKS, JSON.stringify({ k: op.picture, mask: { x0: hm.x0, y0: hm.y0, w: hm.w, h: hm.h, count: hm.count, bits: b.toString("base64") } }) + "\n"); }   // (a test's look at the mask each picture is put with; off unless set)
             if (tk && tr && op.move && op.picture !== tk.own) {
               const own = tr.masks.get(tk.own), bx = own ? own.x0 + own.w / 2 + op.move.dx / 2 : 0, by = own ? own.y0 + own.h / 2 + op.move.dy / 2 : 0;
               const off = (m: { x0: number; y0: number; w: number; h: number }) => Math.hypot(m.x0 + m.w / 2 - bx, m.y0 + m.h / 2 - by);
@@ -1134,16 +1539,35 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
             }
               const flip = mine[t].shape && mirror;
               // (Dec 4, row 7f) a thing taken off him: what it covered of HIM comes back (bodyBack.ts). Not when he himself is taken out.
-              const takenOff = op.recolor.to === null && !op.recolor.place && !op.recolor.fade && !op.recolor.grow && !flip && Boolean(tr.gone) && tr.way !== "man" && !(tr.way === "one path" && process.env.MF_PUT !== "old"), /* (Dec 6: the one path's put changes the thing's own pixels and nothing else - the body reader's redrawing of him is not laid over it: measured blobs of 664 and 5,808 px outside the thing, and 10-40 s of body reading) */ before = takenOff && hm ? { width: src.width, height: src.height, data: new Uint8Array(src.data) } : null;   // (a copy: a Buffer's slice is the same bytes)
-              const r = hm ? await applyPool().run(src, { area, hm, edit: { to: op.recolor.to, mid: tr.mid, ...(tr.way === "one path" && process.env.MF_PUT !== "old" ? { one: true } : {}), ...(isInk(tr, tr.masks.get(tk!.own)) ? { ink: true } : {}), ...(tr.mk ? { mk: tr.mk } : {}), ...(op.recolor.fade ? { fade: op.recolor.fade } : {}), ...(op.recolor.grow ? { grow: op.recolor.grow } : {}), ...(op.recolor.place ? { place: await placeWhole(tr, tk!, op.picture, hm, op.recolor.place, (i) => readRaw(sharp, join(prevDir, "layers", names[i]))) } : {}) }, flip, still: op.recolor.to && !op.recolor.fade ? null : (await tr.still!) ?? null, ...(tr.cam?.[op.picture] ? { shift: [tr.cam[op.picture]!.x, tr.cam[op.picture]!.y] as [number, number] } : {}) }) : { n: 0, changed: false };
+              const takenOff = op.recolor.to === null && !op.recolor.place && !op.recolor.fade && !op.recolor.grow && !flip && Boolean(tr.gone) && tr.way !== "man" && !(tr.way === "one path" && process.env.MF_PUT !== "old"), /* (Dec 6: the one path's put changes the thing's own pixels and nothing else - the body reader's redrawing of him is not laid over it: measured blobs of 664 and 5,808 px outside the thing, and 10-40 s of body reading) */ before = takenOff && hm ? (await needSrc(), { width: src.width, height: src.height, data: new Uint8Array(src.data) }) : null;   // (a copy: a Buffer's slice is the same bytes)
+              // (Dec 8 17:45, Arthur: "you would be headless") a take-off: what is behind it comes from the pictures nearest in time (fillBehind.ts)
+              // (Dec 10 13:15, Arthur's agreed plan) A TAKE-OFF OR A RECOLOUR FOLLOWS THE CHANGE MAP (changeMap.ts): no fill from the nearest pictures, no look, no shape rules
+              // (Dec 10 14:31, seen in Chrome: he pressed "The whole thing" after "Only what I painted" - the tracking kept the first answer's
+              // "a part" mark on its outlines, and his whole-thing take-off went the old way: white soil, ghost leaves. HIS CHOICE decides.)
+              const wholeAsked = (op.recolor.track as { part?: boolean } | undefined)?.part === false;
+              const mapJ = hm && (!hm.isPart || wholeAsked || (process.env.MF_MAP_PART !== "0" && op.recolor.to !== null && (process.env.MF_MAP_PART_INK === "0" || isInk(tr, tr.masks.get(tk!.own))))) && !flip && !op.recolor.fade && !op.recolor.place && !op.recolor.grow && tr.way === "one path" && process.env.MF_PUT !== "old" && process.env.MF_MAP !== "0"
+                ? await mfT("behind", mapFor(sharp, tr, tk!.own, prevDir, names, tk as never, op.recolor.to === null).catch((e) => { console.error("[multi-frame] the change map:", e); return null; })) : null;
+              // (Dec 10 18:55: the made-ahead change is taken BEFORE this picture's scenery, look and checks are worked out - they were made and
+              //  thrown away on every picture. With the change map, noUnder and stillPut are always false and clip always null: nothing else changes.)
+              { const pre = mapJ && hm && !before && process.env.MF_AHEAD !== "0" ? await mfT("ahead", takeAhead(tr, op.picture, op.recolor.to, hm, area)) : null;
+                if (pre) { aheadUsed.n += 1; if (t === 0) { if (!pre.n) missedAt.add(op.picture); else missedAt.delete(op.picture); }
+                  if (!pre.changed || !pre.png) linkSync(source, target); else writeFileSync(target, pre.png); written.set(ino, target); continue; } }
+              const back = mapJ ? (op.recolor.to === null && mapJ.scenes ? sceneryAt(mapJ.scenes, op.picture) : null) : hm && !hm.isPart && !flip && op.recolor.to === null && !op.recolor.fade && !op.recolor.place && !op.recolor.grow && tr.way === "one path" && process.env.MF_PUT !== "old" && process.env.MF_FILL_BEHIND !== "off" && process.env.MF_FILL_NEAR !== "0"
+                ? await mfT("behind", behindNear(tr, names.length, (i) => readRaw(sharp, join(prevDir, "layers", names[i])), op.picture, hm, tk!.own).catch(() => null)) : null;
+              // (Dec 8 18:05, Arthur: "no rough outlines, no pixelated stuff") the edit's exact shape on his picture, laid onto this one (shapeClip.ts) - recolours only: a rub-out's edge is the fill behind (fillBehind.ts); the shape on a rub-out only ever left bits (c941 circle, 19:20)
+              const clip = !mapJ && hm && !flip && op.recolor.to !== null && !op.recolor.fade && !op.recolor.place && !op.recolor.grow && tr.way === "one path" && process.env.MF_PUT !== "old" && process.env.MF_CLIP !== "0"
+                ? await clipNear(sharp, tr, tk!, op.recolor.to, join(prevDir, "layers", names[tk!.own]), decidedMask(join(prevDir, "layers", names[0]), tk!, tk!.own, tr).m ?? tr.masks.get(tk!.own) ?? null, hm, await needSrc(), op.picture).catch(() => null) : null;
+              const hmLook = mapJ && hm ? { ...hm, map: { own: mapJ.own, body: mapJ.bodies.get(op.picture) ?? null, seen: seenRound(tr, op.picture), inside: mapJ.inside, ...(op.recolor.to === null ? { lama: await lamaFor(sharp, prevDir, tk!.own, op.picture), ...(mapJ.joints?.onPaper && !mapJ.joints.scene?.[op.picture] ? { hidden: { joint: mapJ.joints.at[op.picture] ?? null, disc: mapJ.joints.discs?.[op.picture] ?? 0, t: mapJ.joints.t, pic: op.picture } } : {}) } : {}) } } : hm ? await mfT("look", lookOn(sharp, join(prevDir, "layers", names[tk!.own]), tr.masks.get(tk!.own), hm, flip)) : null, stillPut = hm && !mapJ && !(op.recolor.to && !op.recolor.fade) ? await mfT("still", tr.still!) : null;   /* (the change map never uses the old still place) */
+              const noUnder = !mapJ && hm && op.recolor.to === null && tr.way === "one path" && process.env.MF_PUT !== "old" ? !(await mfT("under", underWanted(sharp, tr, tk!, prevDir, names))) : false;
+              await needSrc(); const r = hm ? await mfT("put", applyPool().run(src, { area, hm: noUnder ? { ...hmLook!, noUnder: true } : hmLook!, edit: { to: op.recolor.to, mid: tr.mid, ...(tr.way === "one path" && process.env.MF_PUT !== "old" ? { one: true } : {}), ...(isInk(tr, tr.masks.get(tk!.own)) ? { ink: true } : {}), ...(tr.mk ? { mk: tr.mk } : {}), ...(op.recolor.fade ? { fade: op.recolor.fade } : {}), ...(op.recolor.grow ? { grow: op.recolor.grow } : {}), ...(back ? { behind: back } : {}), ...(clip ? { clip } : {}), ...(op.recolor.place ? { place: await placeWhole(tr, tk!, op.picture, hm, op.recolor.place, (i) => readRaw(sharp, join(prevDir, "layers", names[i]))) } : {}) }, flip, still: stillPut ?? null, ...(tr.cam?.[op.picture] ? { shift: [tr.cam[op.picture]!.x, tr.cam[op.picture]!.y] as [number, number] } : {}) })) : { n: 0, changed: false };
               if (t === 0) { if (!r.n) missedAt.add(op.picture); else missedAt.delete(op.picture); }
               if (before && r.changed) { himJob ??= (async () => { const file = (i: number) => join(prevDir, "layers", names[i]), cl = cleanOf(file, names.length), home = dirname(cl(0)); await bodyAhead(sharp as never, cl, names.length, home).catch(() => undefined); return whoIsRead(names.length, home, 90000).catch(() => null); })(); const him = await himJob; if (him) bodyBack(before, src, him, op.picture); }
               if (!r.changed) { linkSync(source, target); written.set(ino, target); continue; }
-              writeFileSync(target, await sharp(src.data, { raw: { width: src.width, height: src.height, channels: 4 } }).png({ compressionLevel: 3 }).toBuffer());
+              writeFileSync(target, await mfT("write", sharp(src.data, { raw: { width: src.width, height: src.height, channels: 4 } }).png({ compressionLevel: 3 }).toBuffer()));
               written.set(ino, target); continue;
             }
           }
-          let seen = seenOnPage(src, area), raw = seen.pic, rawPut = 0;
+          await needSrc(); let seen = seenOnPage(src, area), raw = seen.pic, rawPut = 0;
           // (Dec 6, the one path: its put is made on the picture's RAW pixels here too - every pixel keeps its strength; what he rubbed out and drew is then laid on what he sees, as before)
           const tracked = (...a: Parameters<typeof applyTracked> extends [unknown, ...infer R] ? R : never): number => { if (!isOnePut(a[0], a[1])) return applyTracked(raw, ...a); seen.back(); const k = applyTracked(src as never, ...a); rawPut += k; seen = seenOnPage(src, area); raw = seen.pic; return k; };
           // (the shape is the picture before it is mirrored for the screen: when the two are not one file, the fix is put on it mirrored)
@@ -1173,12 +1597,13 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
             // (Dec 2) HIS DRAWING ADDED to the thing (an extra arm, a longer tail): on this frame it goes where the thing went, turned
             // as the thing turned there - the thing itself is not touched. Not there / not sure: this frame stays as it was.
             if (op.recolor.attach) {
-              const ownA = tr && tk ? tr.masks.get(tk.own) : null;
-              if (tr && hm && ownA && drawn) { const p = addedPose(ownA, hm, drawn); applyFix(raw, [], drawn, flip, { dx: Math.round(p.dx), dy: Math.round(p.dy), ...(Math.abs(p.rot) > 0.5 ? { rot: p.rot } : {}) }); attached = true; }
+              // (Dec 2 / Dec 7 / Dec 8 / Dec 10: his drawing goes with the thing - attachOnto says how, for the button and the made-ahead copy alike)
+              if (tr && tk && drawn) attached = await attachOnto(raw, tr, tk, names.length, op.picture, hm, drawn, Boolean(flip));
               if (t === 0) { if (!attached) missedAt.add(op.picture); else missedAt.delete(op.picture); }
               attachOp = true;
             }
-            const n = attachOp ? 1 : tr ? (hm ? tracked(hm, { to: op.recolor.to, mid: tr.mid, ...(tr.way === "one path" && process.env.MF_PUT !== "old" ? { one: true } : {}), ...(isInk(tr, tr.masks.get(tk!.own)) ? { ink: true } : {}), ...(tr.mk ? { mk: tr.mk } : {}), ...(op.recolor.fade ? { fade: op.recolor.fade } : {}), ...(op.recolor.grow ? { grow: op.recolor.grow } : {}), ...(op.recolor.place ? { place: await placeWhole(tr, tk!, op.picture, hm, op.recolor.place, (i) => readRaw(sharp, join(prevDir, "layers", names[i]))) } : {}) }, flip, op.recolor.to && !op.recolor.fade ? null : await stillHere(tr, op.picture)) : 0)
+            const hmL = attachOp ? hm : hm && tr && tk ? await lookOn(sharp, join(prevDir, "layers", names[tk.own]), tr.masks.get(tk.own), hm, flip) : hm;
+            const n = attachOp ? 1 : tr ? (hmL ? tracked(hmL, { to: op.recolor.to, mid: tr.mid, ...(tr.way === "one path" && process.env.MF_PUT !== "old" ? { one: true } : {}), ...(isInk(tr, tr.masks.get(tk!.own)) ? { ink: true } : {}), ...(tr.mk ? { mk: tr.mk } : {}), ...(op.recolor.fade ? { fade: op.recolor.fade } : {}), ...(op.recolor.grow ? { grow: op.recolor.grow } : {}), ...(op.recolor.place ? { place: await placeWhole(tr, tk!, op.picture, hmL, op.recolor.place, (i) => readRaw(sharp, join(prevDir, "layers", names[i]))) } : {}) }, flip, op.recolor.to && !op.recolor.fade ? null : await stillHere(tr, op.picture)) : 0)
               : over && op.recolor.grey ? (op.recolor.to ? paintGrey(raw, { ...over, mask: over.mask.slice() }, op.recolor.grey, op.recolor.to, flip) : clearGrey(raw, { ...over, mask: over.mask.slice() }, flip))
               : applyRecolor(raw, op.recolor, flip, op.move ?? { dx: 0, dy: 0 }, t === 0 && op.recolor.grey ? note : undefined, false, `p${op.picture}`);
             if (t === 0 && !attachOp) {
@@ -1203,7 +1628,18 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
           // (Dec 6, Arthur 13:13: the glowing knee "stayed in front of the basketball like it was floating") what Meta found in front of a drawing that
           // rides on him is not drawn over: the picture's own pixels there are laid back (rideSeen.ts). MF_DEPTH=off or MF_RIDE=off: nothing here runs.
           const hide = shown && !attachOp && !op.recolor && !op.erase?.length && rideOn() && depthOn() ? hiddenAt(cleanLayers ??= dirname(cleanOf((i) => join(prevDir, "layers", names[i]), names.length)(0)), { x: shown.x, y: shown.y, w: shown.width, h: shown.height })?.get(op.picture) : undefined, back = hide ? holdUnder(raw, hide, mine[t].shape && mirror) : null;
-          applyFix(raw, op.erase ?? [], attachOp ? null : shown, mine[t].shape && mirror, op.move, op.tidy === true); back?.();
+          // (Dec 9, his strip rubbed across the head, "Just this hole": on some pictures a thin arc of the head's edge stood at the strip's
+          // end) a hole he rubbed lands exactly on the drawing: its place is set right against his own picture, and a hair of ink left
+          // between the hole and the paper goes (holeFit.ts). Only a plain rub-out that rides along unturned. MF_HOLE_FIT=0: as before.
+          let mvFit = op.move, fitBox: ReturnType<typeof eraseBox> = null, fitBefore: Uint8Array | null = null;
+          if (process.env.MF_HOLE_FIT !== "0" && !attachOp && !op.recolor && !shown && op.erase?.length && op.move && (op.move.dx || op.move.dy) && !op.move.rot && (op.move.scale ?? 1) === 1 && (op.move.wide ?? 1) === 1 && !(mine[t].shape && mirror) && op.tidy !== true) {
+            const er = op.erase, ownOp = ops.find((o) => o !== op && !o.recolor && o.erase?.length === er.length && o.erase[0].bits === er[0].bits && o.erase[0].x === er[0].x && o.erase[0].y === er[0].y && !(o.move && (o.move.dx || o.move.dy)));
+            fitBox = ownOp ? eraseBox(er) : null;
+            if (ownOp && fitBox) { let ownP = fitOwn.get(ownOp.picture); if (!ownP) { ownP = readRaw(sharp, join(prevDir, "layers", names[ownOp.picture])).catch(() => null); fitOwn.set(ownOp.picture, ownP); }
+              const ownPic = await ownP; if (ownPic) { const e = fitMove(ownPic as never, raw as never, fitBox, op.move); if (e.ex || e.ey) { mvFit = { ...op.move, dx: op.move.dx + e.ex, dy: op.move.dy + e.ey }; fitStat.fitted += 1; }
+                fitBefore = new Uint8Array(raw.data); fitBox = { x0: fitBox.x0 + mvFit!.dx, y0: fitBox.y0 + mvFit!.dy, x1: fitBox.x1 + mvFit!.dx, y1: fitBox.y1 + mvFit!.dy }; } } }
+          applyFix(raw, op.erase ?? [], attachOp ? null : shown, mine[t].shape && mirror, mvFit, op.tidy === true); back?.();
+          if (fitBefore && fitBox) fitStat.hairs += hairWalls(fitBefore, raw as never, fitBox);
           // (a picture the change left exactly as it was - the thing is not on it - is not stored again: it shares the bytes of
           // the version before. No disk used, no time spent.)
           if (!seen.back() && !rawPut) { linkSync(source, target); written.set(ino, target); continue; }
@@ -1212,10 +1648,13 @@ export async function makeFixVersion(input: { prevDir: string; newDir: string; k
         written.set(ino, target);
       }
     };
-    const queue = [...ops]; let failed: unknown = null; const pk = resolve(prevDir), prog = { done: 0, of: ops.length, started: Date.now() }; putting.set(pk, prog);
+    for (const k of Object.keys(mfClock)) delete mfClock[k];
+    const queue = [...ops]; let failed: unknown = null; const pk = resolve(prevDir), prog = { done: 0, of: ops.length, started: Date.now() }; putting.set(pk, prog); const pw0 = { ...poolWork }; poolWork.max = 0;
     try { await Promise.all(Array.from({ length: Math.min(8, queue.length) }, async () => {
       for (let op = queue.shift(); op && !failed; op = queue.shift()) { try { await one(op); prog.done += 1; } catch (error) { failed = error; } }
     })); } finally { if (putting.get(pk) === prog) putting.delete(pk); }
+    if (fitStat.fitted || fitStat.hairs) console.log(`[multi-frame] his hole: set right against his own picture on ${fitStat.fitted} pictures, ${fitStat.hairs} pixels of hair-thin wall taken with it`);
+    console.log(`[multi-frame] ${hms()} put: ${ops.length} pictures in ${((Date.now() - prog.started) / 1000).toFixed(1)} s (summed over the lanes: ${Object.entries(mfClock).map(([k, v]) => `${k} ${(v / 1000).toFixed(1)}`).join(", ")}) | the helpers' own work: ${poolWork.n - pw0.n} pictures, ${((poolWork.ms - pw0.ms) / 1000).toFixed(1)} s in all, the longest ${(poolWork.max / 1000).toFixed(2)} s | made ahead: ${aheadUsed.n} (copy ${MF_COPY})`);
     if (failed) throw failed;
     // ---- THE SECOND LOOK (Nov 28 night: on 12 of the boxer's 116 frames a glove stayed black). A black / grey thing that lies
     // AGAINST something big of its own brightness (a glove tucked under the head) cannot be cut out of that picture alone. But the

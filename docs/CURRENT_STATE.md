@@ -1,5 +1,81 @@
 # Current State
 
+**THE GOAL FOR VERSION 1 (Oliver, Dec 2, 2026): easy editing. Read `docs/GOAL_V1_EASY_EDITING.md` before any editing or Multi-Frame work, and test it yourself in the Chrome browser.**
+
+**Easy editing, newest (Dec 3, 05:10):** in the app copy and the test copy only (not committed, not live) Multi-Frame puts one drawing or colour on every frame of a moving figure: hats, eyes, gloves, swords, shoes, arms and legs, through jumps and a flip; a repair on one frame works. Numbers, open items and undo: last section of `docs/EASY_EDITING_ROOT_CAUSES_DEC2.md`.
+
+## Dec 9, 2026 (afternoon, later): 25% code ready end to end on the live servers (website PM, on Arthur's two OKs)
+
+- **Website f7f891c pushed and deployed:** sign-ups with a first-50 place now send `da_first50` / `da_first50_place` to Klaviyo, so people who join before Jan 1 get the scheduled 25% email. The deploy also applied the Cloudflare settings `BETA_CODE` and `ADMIN_EMAILS`.
+- **App server (droplet 45.55.215.235):** `DIAMOND_FIRST50_CODE` held an older 12-character code; it now holds Arthur's Dec 9 code (same as the website and the Klaviyo email). The old file is kept as `/srv/diamond/settings.env.bak-dec9-first50`. Only the app container was recreated (`up -d --no-deps app`, no rebuild, same version); healthy again in under 20 s; the email's link `/plans?code=…` answers. Stripe makes the new promotion code itself on its first use (50 uses, 12 months, 25%).
+- **Opening day is now fully set:** two Klaviyo campaigns scheduled Jan 1, 2027 00:00 US Central. If the date moves, reschedule both.
+
+## Dec 9, 2026 (afternoon): Website — opening-day email moved to Klaviyo and scheduled (website PM)
+
+Arthur said no dad and no card, so the opening-day email no longer needs Resend, Zero Trust or the admin page.
+
+- **Klaviyo, scheduled for Jan 1, 2027, 12:00 AM US Central:** "Opening day Jan 1: First 50 (25% code)" → segment of profiles with `da_first50` true who can get email (19 today: the 19 first-50 sign-ups were imported into list "First 50 (25% off)"); "Opening day Jan 1: Everyone else" → Email List + "Website sign-ups before Dec 1", minus that segment. Recipients picked at send time; Smart Sending off. Same words as the site's launch email; link app.diamondanimator.com/plans?code=…&from=launch_email.
+- **Website commit f7f891c (local, waiting for Arthur's OK to push):** every sign-up with a first-50 place now sends `da_first50` / `da_first50_place` to Klaviyo, so people who join before Jan 1 get the 25% email too. GO-LIVE.md says not to also press Send on the admin page, and to reschedule both campaigns if the date moves.
+- **Still needed, app side:** the app server's `DIAMOND_FIRST50_CODE` must equal the code in the email, or checkout rejects it.
+
+## Dec 9, 2026 (evening): Website — Cloudflare settings started (website PM)
+
+On Arthur's go: the website's Cloudflare project now has `BETA_CODE` (Arthur's random 25% code, encrypted, not written anywhere else) and `ADMIN_EMAILS` (Arthur). They apply on the next deployment.
+
+- **Blocked on dad (needs a card or his accounts, Claude may not do these):** Zero Trust Free plan asks for a card even at $0 — without it the admin page (and its Send button) refuses everyone; a Resend account + diamondanimator.com verified + its key in `RESEND_API_KEY`; a long random `UNSUBSCRIBE_SECRET`; the app server's `DIAMOND_FIRST50_CODE` = the same code (app side).
+- **After those:** Claude makes the Access application for /admin and /api/admin, fills `CF_ACCESS_TEAM_DOMAIN` + `CF_ACCESS_AUD`, adds Resend's DNS records, redeploys and presses Dry run.
+
+## Dec 9, 2026 (later): Website — the first-50 25% discount tested end to end (website PM)
+
+Tested only in copies, Stripe TEST mode, nothing live touched: the website's real sign-up and opening-day email code (52 sign-ups, a repeat, an unsubscribe, a test address) gave the code to exactly the right 49, none to #51+, nobody twice, admin lock held (23/23). The email's button kept the code through the app copy's sign-up; Basic $9.99 showed and charged $7.49, coupon `diamond-first50-25` until Dec 9 2027 in Stripe; the app's 39 money checks pass (wrong code, used up, trial ended, YouTube + first-50).
+
+- **Arthur chose a random code (Dec 9).** It is NOT written in any repo or doc. It goes in exactly two settings: the app server's `DIAMOND_FIRST50_CODE` and the website's Cloudflare `BETA_CODE`. Don't make it in Stripe by hand (the app makes it; a hand-made one breaks paying).
+- **Found:** the website's Cloudflare settings list is empty (no RESEND_API_KEY, UNSUBSCRIBE_SECRET, BETA_CODE, ADMIN_EMAILS, CF_ACCESS_TEAM_DOMAIN, CF_ACCESS_AUD), so no welcome email has ever been sent and the opening-day email can't go out yet. 19 of 50 spots were taken on Dec 9.
+- **Website commit:** `d090cf6` (docs/GO-LIVE.md: the code rule, never in Stripe by hand, the two admin-lock settings, launch-day checks).
+- **Open (dad/Arthur):** all those settings, Resend domain, and the app server's code setting before Jan 1.
+
+## Dec 9, 2026: Website — the January 1 opening is ready, the site sells at zero (website PM, live)
+
+diamondanimator.com (diamond-website, commits `ff7434a`, `9997e8f`, `1ed74af` on main, live on Cloudflare). Website only; the app was not touched.
+
+- **Blog finished (Dec 8):** all 13 articles rebuilt in Arthur's style (hook, teach, story, soft offer; moving hand-coded examples plus honestly checked real AI clips). The last two: best software (`4e8f324`) and Chromebook (`7bf8764`).
+- **Opening-second switch fixed (Dec 8):** a rehearsal in a copy found that after zero every fresh page load showed the old "Reserve" buttons (the visitor's clock made React redraw the page and drop the switch). Fixed: the build's own time decides, and the switch holds. The date people read comes from one setting (`LAUNCH_ISO` in `config/site.ts`, Jan 1 2027 US Central midnight), so opening early or pushing the date is one change plus a rebuild.
+- **At zero the site sells, not trials (Arthur: "Stop thinking free trials… we're going to make money"):** Beta disappears; buttons say Get Diamond Animator; the header adds Log in; plan cards say Get Basic / Pro / Creator and open the app's plans page; the free trial is only a small "or try it free for 14 days". Before zero nothing changes (Beta, Reserve, countdown).
+- **Opening-day email (sent from the website's admin page at zero):** "Diamond Animator is open. Get it now", button to the app's plans page; the first 50 get the subject "your 25% off is ready" with their code already in the link (it lasts until their 14-day trial ends, the app's rule). `docs/GO-LIVE.md` launch-day steps now say January 1.
+- **Tab titles (Dec 9):** the Beta and Reserve pages' tab titles and Google text switch to "open, get it now" at zero too.
+- **Checked:** rehearsed in a copy with zero minutes ahead (Arthur watched it switch in Chrome), then on the live site with the clock set before and after Jan 1: desktop and iPhone; 79 website tests pass.
+- **Open (dad):** set `BETA_CODE` and `RESEND_API_KEY` in Cloudflare before Jan 1; a rebuild right after midnight (or a Cloudflare deploy hook for it) so Google gets the open version sooner.
+
+## Dec 3, 2026, 22:45: whole man in one colour or out, words on many frames, light duplicates
+In the app copy (not live), tested in Chrome by the PM; rows 3b, 7d, 15, 22, 23c of `V1_EDITING_LIST.md`.
+
+## Dec 3, 2026, 19:55: the 5 faults of Arthur's own test are fixed
+Playing looks like the editor, erasing takes only the figure, moving and doubling work on any frame, the crystal stays whole, painting over a head recolours it. Root causes: last section of `EASY_EDITING_ROOT_CAUSES_DEC2.md`; list rows 8, 14b, 14c, 23c, 3b. Installed in the app copy, not live; in the private repository. Next: Arthur or Oliver tests again, then 3b, 23c, 15, 16, 7d. Disk 11 GB.
+
+## Dec 3, 2026, 17:55: move, resize, turn and duplicate on every frame work
+List row 8, with Lasso or Select and one button; tested in Chrome on 3 clips. Root causes of 9 faults found on the way and what is open: last section of `EASY_EDITING_ROOT_CAUSES_DEC2.md`. Installed in the app copy, not live; in the private repository. Arthur tests it on TEST 20 (127.0.0.1) and TEST 19 (localhost). Next: the 6 mine frames, 23c, then 15 (words over several frames), 16, 7d.
+
+## Dec 3, 2026, 16:10: saved to a private repository; untested rows tested
+Branch `easy-editing-dec3` is in the PRIVATE repository `diamond-work-private` (remote `private`); the app's own repository is PUBLIC, never push it there. Tested in Chrome: Fill on a head works (194 of 195), backpack partly, Lasso move or resize NO (row 8), words on one frame only (15), timing only as the last step with a new safety stop (16). Details: last section of `EASY_EDITING_ROOT_CAUSES_DEC2.md`. Next: row 8, then 7d, 15, 16; GIF, Pictures, W4, 14 still untested.
+
+## Dec 3, 2026, 15:25: big objects can be removed
+Oliver / Arthur: "Big objects". Works in Chrome on 2 clips (crystal 208 of 208 frames, whole trampoline 194 of 195), 15 of 17 offline; list rows 7, 7d, 7e; root causes: last section of `EASY_EDITING_ROOT_CAUSES_DEC2.md`. Installed in the app copy, not committed, not live. Arthur's TEST 13, 15, 16 were not changed; TEST 18 was undone, TEST 9 is left as proof. Next: row 6c, 22, 14b, 7d, NOT TESTED rows.
+
+## Dec 3, 2026, 13:00: Arthur's own two tests fixed
+Rubbed-out leg and claw joint work in Chrome (list rows 7b, 7c; root causes: last section of `EASY_EDITING_ROOT_CAUSES_DEC2.md`). Installed in the app copy, not committed, not live. Arthur's TEST 13 and 16 were not changed; my repeats are in TEST 15 (undone) and TEST 11 (joint left orange). Next: rows 6c, 7 (remove big objects), 22 (disk), NOT TESTED rows.
+
+## Dec 3, 2026, 12:25: memory fix installed and tested
+Oliver: "Right, Arthur had to leave ... go, you have my approval ... just proceed as needed" (11:16). Coloured clips: tab 7.0 -> 2.2 GB after an edit, freeze 30 -> 0.8 s; Redo bug fixed; numbers, code and traps in `docs/MEMORY_FIX_PLAN_DEC3.md`. Installed in the app copy, not committed, not live. Arthur did both tests at 10:31 and 10:34 before leaving but has not said how they felt: list rows 7b and 7c are what I saw. Next (PM's order): 7b and 7c, 6c, 22 (disk), NOT TESTED rows.
+
+## Dec 3, 2026, 10:15: memory cause found
+Coloured pictures are kept unpacked (1.7 GB more per edit). OK given 10:26, fix BUILT in the test copy, NOT installed, not tested in Chrome: `docs/MEMORY_FIX_PLAN_DEC3.md` (status on top). The week's work in `hand-editor` (81 changed files) is uncommitted and only on this Mac.
+
+## Dec 3, 2026, 08:45: export works, two people and a dark coloured clip work, Undo fixed for Background layers
+All in both copies, not committed, not live. Biggest new risk: browser memory on coloured clips (`V1_EDITING_LIST.md` row 23b). With coloured clips: close the Chrome tab after each test, watch the swap.
+
+## Dec 3, 2026, 07:55: answer key, scenery, drawing always adds
+Built in both copies (not committed, not live), tested in Chrome on CLAUDE TEST 13 and 16. The tracked list of what works and what doesn't: `V1_EDITING_LIST.md`. Details: last section of `EASY_EDITING_ROOT_CAUSES_DEC2.md`. Next: test every NOT TESTED row (export first), then things behind him, then dragon + horse with the answer key. The body reader may be changed again, but only by the key's rule.
+
 ## Text plan -> first picture -> Animate (dad, 2026-11-26 15:57) — built, NOT live
 
 Branch `claude/optional-preview-nov26` on main 895d8f0: the picture is drawn only after the text plan is approved, Animate only after the

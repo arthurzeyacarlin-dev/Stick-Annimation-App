@@ -16,12 +16,13 @@ export function AboutBody() {
                 <li>Draw with the brush, eraser, fill, shapes, text, lasso and knife</li>
                 <li>Animate on a timeline with frames, keyframes, layers and onion skin</li>
                 <li>Talk to the AI Animator about your animation in plain words</li>
+                <li>Change a thing on every frame at once with Multi-Frame: recolor or erase it once</li>
                 <li>Export your animation as a video, a GIF or pictures</li>
                 <li>Get answers any time from the Help Assistant</li>
               </ul>
               <p>
-                Your projects are saved to your account. The AI Animator and the Help Assistant use credits; drawing
-                and exporting are free.
+                Your projects are saved to your account. The AI Animator and the Help Assistant use credits; drawing,
+                Multi-Frame and exporting are free.
               </p>
               <p className={styles.dialogMuted}>
                 Diamond Animator is made by Arthur and gets better with every update. Found a problem? Use Report a Problem

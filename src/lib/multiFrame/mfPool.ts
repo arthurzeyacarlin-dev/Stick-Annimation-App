@@ -23,7 +23,7 @@ export const MF_CARD_CENTS_PER_SECOND = 0.0232;
 /** The budget switch counts the card's money a little high, never low. */
 export const MF_BUDGET_SAFETY = 1.15;
 /** All card spending of a calendar month together, in dollars (the server setting MF_META_BUDGET_USD changes it). */
-export const MF_META_BUDGET_USD = 20;   // (live: Arthur Dec 12 19:41, a $20 a month limit)
+export const MF_META_BUDGET_USD = 100000;   // (Arthur Dec 14 13:43: no shared limit, "only when your monthly subscription ... ran out"; each account's own changes per day and month are the limit)
 /** The owner hears about it at this share of the budget; all free trials together may use this share; at 1 everyone waits. */
 export const MF_BUDGET_ALERT_SHARE = 0.7;
 export const MF_BUDGET_TRIAL_SHARE = 0.4;

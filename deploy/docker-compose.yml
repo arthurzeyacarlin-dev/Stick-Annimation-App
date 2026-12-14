@@ -19,10 +19,11 @@ services:
     env_file: /srv/diamond/settings.env
     environment:
       DIAMOND_PUBLIC_ORIGIN: https://app.diamondanimator.com
-      # (Dec 12) Multi-Frame, as Arthur passed it: the one path, its helper (service "tracker" below), at most $20 of card time a month
+      # (Dec 12) Multi-Frame, as Arthur passed it: the one path, its helper (service "tracker" below).
+      # (Dec 14 13:43, Arthur) no shared monthly limit for everyone: each account's own changes per day and month are the only limit
       MF_PATH: one
       SAM_URL: http://127.0.0.1:58798
-      MF_META_BUDGET_USD: "20"
+      MF_META_BUDGET_USD: "100000"
       # (Dec 12) the AI Animator's own rulebook, the one in this repo (as in the app copy Arthur passed)
       DIAMOND_V1_LUNA_BOOK: /app/book/luna-book.json
     volumes:

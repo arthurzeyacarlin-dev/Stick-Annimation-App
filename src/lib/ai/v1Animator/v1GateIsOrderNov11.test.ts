@@ -51,9 +51,9 @@ test("(Nov 22, Arthur: \"you can change the animation, but not how it looks\") a
   assert.ok(made.ok && made.gate); const go = animator.confirm(me.ownerId, me.projectId); assert.ok(go.ok && go.animation); const id = go.ok && go.animation ? go.animation.animationId : "";
   await until(() => animator.get(me.ownerId, me.projectId, id)!.versions[0].status === "done");
   const hollow = await animator.turn({ ...me, animationId: id, message: "give him a hollow head", recentConversation: [] });
-  assert.ok(hollow.ok && !hollow.gate && !hollow.started && /can't be changed/.test(hollow.turn.say), JSON.stringify(hollow).slice(0, 300));
+  assert.ok(hollow.ok && !hollow.gate && !hollow.started && /can't redraw[^]*Multi-Frame/.test(hollow.turn.say), JSON.stringify(hollow).slice(0, 300));
   const red = await animator.turn({ ...me, animationId: id, message: "make him red", recentConversation: [] });
-  assert.ok(red.ok && !red.gate && !red.started && /can't be changed/.test(red.turn.say), "a colour of an animated thing stays too");
+  assert.ok(red.ok && !red.gate && !red.started && /can't redraw[^]*Multi-Frame/.test(red.turn.say), "a colour of an animated thing stays too");
   assert.equal(animator.get(me.ownerId, me.projectId, id)!.versions.length, 1, "nothing was made");
 });
 

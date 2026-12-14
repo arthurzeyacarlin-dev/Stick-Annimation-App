@@ -168,7 +168,7 @@ export function AccountProfileScreen() {
         </header>
 
         <section className={styles.card} aria-labelledby="profile-heading">
-          <h2 id="profile-heading" className={styles.cardTitle}>Profile</h2>
+          <h2 id="profile-heading" className={styles.cardTitle}>Picture and name</h2>
           <div className={styles.profileRow}>
             <button type="button" className={styles.bigAvatar} onClick={() => fileRef.current?.click()} disabled={profileBusy} aria-label="Change profile picture">
               <AccountAvatarContent account={account} imageClassName={styles.bigAvatarImage} />

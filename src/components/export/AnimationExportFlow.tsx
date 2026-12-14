@@ -9,7 +9,6 @@ import { useAccountSession } from "@/src/components/account/AccountSessionProvid
 import { TestimonialAsk } from "@/src/components/testimonials/TestimonialAsk";
 import {
   exportCollectionEntryIdentityMatches,
-  formatExportDuration,
   loadExportProjectSnapshot,
   type ExportProjectSnapshot,
 } from "@/src/lib/export/exportPhase1";
@@ -50,6 +49,7 @@ import { ActivityWords } from "@/src/components/assistant/AssistantText";
 import { WorkBar } from "@/src/components/ui/WorkBar";
 import styles from "./animationExport.module.css";
 import { BackButton } from "@/src/components/ui/BackButton";
+import { formatProjectLength } from "@/src/lib/project-library/projectLibraryModel"; // (Dec 14) the same length words as Projects
 
 type Props = { origin: "home" | "workspace"; onBack: () => void; /** From the editor: open this project straight away. */ preferredProjectId?: string | null };
 /** (Dec 4) no drawing, text or picture on any frame of any layer: an empty project */
@@ -350,9 +350,9 @@ export function ExportAnimationPlayer({ snapshot, onChange, ownerId, changeLabel
 
   const frameCountLabel = `${snapshot.frameCount} ${snapshot.frameCount === 1 ? "frame" : "frames"}`;
   const summary = format === "video"
-    ? `${output.width} × ${output.height} · ${fps} fps · ${formatExportDuration(snapshot.durationSeconds)}${hasAudio ? " · with sound" : ""}`
+    ? `${output.width} × ${output.height} · ${fps} fps · ${formatProjectLength(snapshot.durationSeconds)}${hasAudio ? " · with sound" : ""}`
     : format === "gif"
-      ? `${output.width} × ${output.height} · ${fps} fps · ${formatExportDuration(snapshot.durationSeconds)} · ${gifLoop ? "loops" : "plays once"}`
+      ? `${output.width} × ${output.height} · ${fps} fps · ${formatProjectLength(snapshot.durationSeconds)} · ${gifLoop ? "loops" : "plays once"}`
       : pictureFrames === "this" ? `${output.width} × ${output.height} · 1 picture (the frame in the preview)` : `${output.width} × ${output.height} · ${frameCountLabel} in one ZIP file`;
   const exportLabel = format === "video" ? "Export video" : format === "gif" ? "Export GIF" : pictureFrames === "this" ? "Export picture" : "Export pictures";
 
@@ -578,7 +578,7 @@ export function AnimationExportFlow({ origin, onBack, preferredProjectId = null 
               const snapshot = state?.status === "ready" ? state.snapshot : null;
               return <button key={entry.id} type="button" aria-busy={selected && busy} disabled={invalid || !snapshot?.frameCount || busy} onClick={() => void openAnimation(entry.id)} className={styles.card} aria-label={`Export ${entry.title}`}>
                 <div className={styles.cardThumb}>{snapshot ? <ExportThumbnail snapshot={snapshot} frame={state?.status === "ready" ? state.posterFrameIndex : 0} /> : state?.status === "loading" ? <span className={styles.thumbNote}>Loading preview</span> : <span className={styles.thumbNote}>Unavailable</span>}</div>
-                <div className={styles.cardBody}><div className={styles.cardTitle}>{entry.title}</div><div className={styles.cardMeta}>{formatUpdatedAt(entry.updatedAt)}</div><div className={snapshot?.frameCount ? styles.cardMetaReady : styles.cardMeta}>{invalid ? state?.status === "failed" ? state.message : "Unavailable" : snapshot ? snapshot.frameCount === 0 ? "Nothing drawn yet" : `${formatExportDuration(snapshot.durationSeconds)} · ${snapshot.project.document.fps} fps` : "Loading"}</div></div>
+                <div className={styles.cardBody}><div className={styles.cardTitle}>{entry.title}</div><div className={styles.cardMeta}>{formatUpdatedAt(entry.updatedAt)}</div><div className={snapshot?.frameCount ? styles.cardMetaReady : styles.cardMeta}>{invalid ? state?.status === "failed" ? state.message : "Unavailable" : snapshot ? snapshot.frameCount === 0 ? "Nothing drawn yet" : `${formatProjectLength(snapshot.durationSeconds)} · ${snapshot.project.document.fps} fps` : "Loading"}</div></div>
               </button>;
             })}
           </div>

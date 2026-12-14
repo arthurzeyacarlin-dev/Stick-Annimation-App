@@ -226,4 +226,7 @@ export type V1CanvasMediaType = "image/jpeg" | "image/png";
 // (Nov 2 final round) ground = the book's ground-line ruler (canvas.ground, v1PageFit.ts): the panel finds the user's ground line with it
 // (Nov 2 night) sheetFrames = book canvas.sheet.max_frames: the panel may send ONE contact sheet of up to that many frames (absent = no sheet)
 export type V1CanvasLimits = { maxPx: number; mediaType: V1CanvasMediaType; quality: number; maxBytes: number; ground?: import("./v1PageFit.ts").V1GroundRule; sheetFrames?: number };
+// (Dec 14, Arthur: both AIs "literally the same") a screenshot he drops in, for the AI Animator AND Help: big enough to read words on it
+// (two side by side stay readable), about a cent at most. The canvas picture keeps the book's own smaller limits.
+export const V1_SHOT_LIMITS = { maxPx: 1280, quality: 0.85, maxBytes: 1_000_000 } as const;
 export type V1CanvasPicture = { mediaType: V1CanvasMediaType; data: string; width: number; height: number; frames?: number[]; note?: string }; // frames = a contact sheet's frame numbers (1-based, time order)

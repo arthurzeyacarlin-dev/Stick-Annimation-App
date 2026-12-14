@@ -103,6 +103,8 @@ export const formatProjectLength = (durationSeconds: number) => {
     const tenths = Math.round(totalSeconds * 10) / 10;
     return `${Number.isInteger(tenths) ? tenths : tenths.toFixed(1)} s`;
   }
+  // (Dec 14) under a minute stays in seconds ("10 s", "45 s") so the cards read the same way; a minute or more is m:ss
+  if (totalSeconds < 60) return `${Math.round(totalSeconds)} s`;
   return formatProjectDuration(totalSeconds);
 };
 

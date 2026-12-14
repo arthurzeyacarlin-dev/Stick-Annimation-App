@@ -14,7 +14,7 @@ import type {
   V1ActionCheck, V1AnimationSnapshot, V1BlockReport, V1EditOp, V1Fit, V1KeptPrevious, V1JobStatus, V1Look, V1LunaTurn, V1Plan, V1Report, V1SavedLine, V1Stage, V1StageCode, V1Style, V1Timing, V1Version, V1CanvasPicture, V1Block, V1KimodoStep, V1Progress,
 } from "./v1AnimatorContract.ts";
 import { engineArgs, engineEnv, lineSplitter, parseEngineLine, resolveEnginePath, type V1EngineConfig } from "./v1EngineCli.ts";
-import { acceptV1Canvas, acceptV1Sheet, askFailedWords, serverWord, v1CanvasLimits, type EngineWords, type LunaBook, type V1Effort, type V1ViewerSay } from "./v1LunaBook.ts";
+import { acceptV1Canvas, acceptV1Sheet, acceptV1Shot, askFailedWords, serverWord, v1CanvasLimits, type EngineWords, type LunaBook, type V1Effort, type V1ViewerSay } from "./v1LunaBook.ts";
 import { actionCount, actionPieces, askedForMore, retryWords, sizeVerdict, splitBySize } from "./v1EditSize.ts";
 import { SMALL_TALK_USD } from "./v1UsageMeter.ts";
 
@@ -791,7 +791,7 @@ export function editLength(say: string, ops: V1EditOp[], base: V1Plan, partSecon
 const REMAKE_ALL_MAX_S = 15, REMAKE_ALL_MAX_STEPS = 10;
 const REMAKE_ALL_LINE = "The whole animation is animated again from the same first picture, so it flows as one.";
 // (Nov 22, Arthur: "you can change the animation, but not how it looks") said when a look change of an animated thing is asked for
-const LOOKS_STAY = "I can't redraw how something looks once it's animated, but you can, free: turn on Multi-Frame (the top tool on the left), change the thing on one frame with any tool (the Eraser to remove it, Color it to recolour it, the Brush to draw it new), then press the blue button and every frame gets it. I can still change what they do, the timing, or add more to the story.";
+const LOOKS_STAY = "I can't redraw how something looks once it's animated, but you can, free: turn on Multi-Frame (the top tool on the left; on a phone, the Multi-Frame switch just above the tools), change the thing on one frame with any tool (the Eraser to remove it, Color it to recolour it, the Brush to draw it new), then press the blue button and every frame gets it. I can still change what they do, the timing, or add more to the story.";
 export function createV1Animator(deps: V1CoreDeps) {
   const now = deps.now ?? (() => new Date().toISOString());
   const newId = deps.newId ?? (() => randomUUID());
@@ -1673,7 +1673,7 @@ export function createV1Animator(deps: V1CoreDeps) {
     // (Nov 2 final round) the user's drawing: used only when the book has the canvas section and the picture keeps to its limits
     const canvas = acceptV1Canvas(book, request.canvas);
     const sheet = acceptV1Sheet(book, request.sheet); // (Nov 2 night) the timeline contact sheet (book canvas.sheet; same guard)
-    const shot = acceptV1Canvas(book, request.shot); // (Dec 13) his screenshot: the same limits as his drawing
+    const shot = acceptV1Shot(book, request.shot); // (Dec 14) his screenshot: the size both AIs share (V1_SHOT_LIMITS)
     // (Dec 13, Arthur's loop) he animated frames himself after your part: say where, and show his last frame
     const hisAt = hisNext(request.continueAt), hisPng = hisAt ? ownStart(request.start) : null;
     const aiEnd = anim?.layerCount ? (anim.startFrame ?? 0) + anim.layerCount : null;

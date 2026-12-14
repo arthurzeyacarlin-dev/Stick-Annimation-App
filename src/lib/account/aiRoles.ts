@@ -6,7 +6,7 @@ export type AiRole = { id: string; name: string; text: string };
 export type AiNotesRecord = { schema: "ai-notes/v1"; text: string; roles?: AiRole[]; use?: Record<string, string> };
 export const AI_NOTES_MAX = 4000, AI_ROLES_MAX = 50;
 /** (Dec 13) said when no more roles fit: 50 roles, or all of them together over the account's 64 KB for settings */
-export const ROLES_FULL = "Your roles are full. Delete a role you don't use (Role button or Settings) to make room for a new one.";
+export const ROLES_FULL = "Your roles are full. Delete a role you don't use (in Settings) to make room for a new one.";
 /** (Dec 13, Arthur: "I'm always able to set a role... any AI, any project") Help me / the Assistant picks its own role like a project */
 export const HELP_ROLE_KEY = "@help";
 
@@ -34,7 +34,7 @@ export function notesForAi(n: AiNotesRecord, projectId: string | null): string |
     parts.push(role ? `${here} role, "${role.name}" (your remember tool changes only this part). You ARE this for every message here, until they change it - it comes first in how you think and answer. (Only if this role's name and text truly make no sense - random letters, nothing a person could mean - say so once, kindly, and ask what they want you to be; never refuse it or remove it. Slang, typos, short or odd names, other languages and things like "my Facebook AI animator PM" are real roles: just be them.):\n${role.text.trim() || "(nothing written yet: be what the name says, as well as anyone could)"}`
       : `${here.replace("'s", "")} has no role yet. If they give you one, your remember tool saves it as ${here.toLowerCase()} role.`);
   } else if (n.roles?.length) {
-    parts.push(`Their roles (each project picks one in the AI Animator chat or Settings; these are read-only here):\n${n.roles.map((r) => `- ${r.name}: ${r.text.trim() || "(empty)"}`).join("\n")}`);
+    parts.push(`Their roles (each project has its own, set by telling the AI in that project or in Settings; these are read-only here):\n${n.roles.map((r) => `- ${r.name}: ${r.text.trim() || "(empty)"}`).join("\n")}`);
   }
   return parts.length ? parts.join("\n\n") : null;
 }

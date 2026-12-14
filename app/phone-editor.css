@@ -279,7 +279,7 @@ html[data-device="tablet"] .pe-frame-menu.pe-frame-menu { width: 240px !importan
    prompt line on top of the box and its buttons under it, everything finger-sized.
    Looks only: what it sends, makes, edits and places is untouched.
    ============================================================================================================ */
-:is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab { --ai-mono: var(--font-geist-mono, ui-monospace, "SF Mono", Menlo, monospace); }
+:is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab { --ai-mono: inherit; }
 :is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab,
 :is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab .workspace-ai-panel-shell,
 :is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab .workspace-ai-panel-shell > *,
@@ -300,7 +300,7 @@ html[data-device="phone"][data-orient="portrait"] .da-sheet[data-sheet-tab="ai"]
   border: 1px solid var(--da-border, #2c2c32) !important; border-radius: 10px !important; background: var(--da-page, #111113) !important; color: var(--da-text-2, #d2d2d7) !important;
   font-family: var(--ai-mono) !important; font-size: 13.5px !important; font-weight: 500 !important; line-height: 1.45; text-align: left; white-space: normal; box-shadow: none !important;
 }
-:is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab .drawing-ai-examples.drawing-ai-examples button::before { content: "›"; flex: 0 0 auto; font-weight: 600; color: var(--da-muted, #a3a3ab); }
+:is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab .drawing-ai-examples.drawing-ai-examples button::before { content: none; flex: 0 0 auto; font-weight: 600; color: var(--da-muted, #a3a3ab); }
 :is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab .drawing-ai-examples.drawing-ai-examples button:active:enabled { background: var(--da-hover, #3a3a41) !important; color: #ffffff !important; }
 :is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab .drawing-ai-cost { font-family: var(--ai-mono); font-size: 12px !important; line-height: 1.5 !important; color: var(--da-muted, #a3a3ab) !important; }
 /* "Press Esc" means nothing without a keyboard */
@@ -309,10 +309,10 @@ html[data-device="phone"][data-orient="portrait"] .da-sheet[data-sheet-tab="ai"]
 :is(html[data-device="phone"], html[data-device="tablet"]) .workspace-ai-messages-scroll { padding: 14px var(--phone-pad) 12px !important; gap: 12px !important; -webkit-overflow-scrolling: touch; }
 :is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab .drawing-ai-thread-head { display: none !important; }
 :is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab .v1-user {
-  align-self: stretch !important; max-width: none !important; padding: 2px 0 !important; border-radius: 0 !important; background: transparent !important; border: 0 !important;
-  font-family: var(--ai-mono); font-size: 14.5px !important; line-height: 1.55 !important; color: #ffffff !important;
+  align-self: flex-end !important; max-width: 85% !important; padding: 10px 14px !important; border-radius: 14px 14px 4px 14px !important; background: #2c2c31 !important; border: 0 !important;
+  font-family: var(--ai-mono); font-size: 15px !important; line-height: 1.5 !important; color: #ffffff !important;
 }
-:is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab .v1-user::before { content: "› "; color: var(--da-muted, #a3a3ab); font-weight: 600; }
+:is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab .v1-user::before { content: none; color: var(--da-muted, #a3a3ab); font-weight: 600; }
 :is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab .v1-copy { display: none !important; }
 :is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab .v1-reply { font-family: var(--ai-mono); font-size: 13.5px !important; line-height: 1.65 !important; color: #c8c8ce !important; max-width: 100% !important; }
 :is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab .v1-reply :is(strong, h4) { color: #ffffff !important; }
@@ -350,11 +350,11 @@ html[data-device="phone"][data-orient="portrait"] .da-sheet[data-sheet-size="sma
   border: 0 !important; border-radius: 0 !important; background: transparent !important; box-shadow: none !important; padding: 12px 10px 8px var(--phone-pad) !important; min-height: 0 !important;
 }
 :is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab form[aria-label="AI Animator message composer"]::before {
-  content: "›"; grid-column: 1; font-family: var(--ai-mono); font-size: 19px; line-height: 24px; font-weight: 600; color: var(--da-muted, #a3a3ab);
+  content: none; grid-column: 1; font-family: var(--ai-mono); font-size: 19px; line-height: 24px; font-weight: 600; color: var(--da-muted, #a3a3ab);
 }
 :is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab form[aria-label="AI Animator message composer"]:focus-within::before { color: #ffffff; }
 :is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab form[aria-label="AI Animator message composer"] textarea {
-  grid-column: 2; width: 100% !important; min-width: 0; padding: 0 !important; border: 0 !important; outline: none !important; box-shadow: none !important; background: transparent !important;
+  grid-column: 1 / -1; width: 100% !important; min-width: 0; padding: 0 !important; border: 0 !important; outline: none !important; box-shadow: none !important; background: transparent !important;
   font-family: var(--ai-mono) !important; font-size: 16px !important; line-height: 24px !important; min-height: 48px !important; height: auto; max-height: 30dvh !important; caret-color: #ffffff;
 }
 :is(html[data-device="phone"], html[data-device="tablet"]) .drawing-ai-tab form[aria-label="AI Animator message composer"] textarea::placeholder { color: #6e6e76; opacity: 1; }

@@ -233,7 +233,7 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
     };
   }, [readOnly]);
   const takeShot = useCallback(async (file: Blob | null | undefined) => {
-    const limits = controllerRef.current?.pictureLimits;
+    const limits = controllerRef.current?.shotLimits;
     if (!file || !limits) return false;
     const made = await screenshotPicture(file, limits);
     if (!made) { setShotNote("That picture couldn't be used. Try a PNG or JPG screenshot."); return true; }
@@ -248,7 +248,7 @@ export function V1AnimatorChat({ projectId, copiedFrom, bridge, readOnly, Reply,
     const message = input.trim() || (shot ? (shots.length > 1 ? `Here are ${shots.length} screenshots.` : "Here's a screenshot.") : "");
     if (!message || aiBusy || readOnly || waiting) return;
     if (shot && !state.busy) {
-      const limits = controllerRef.current?.pictureLimits; const files = shots.map((s) => s.file);
+      const limits = controllerRef.current?.shotLimits; const files = shots.map((s) => s.file);
       setShots([]);
       void (async () => {
         const pic = limits ? await screenshotsPicture(files, limits) : null;

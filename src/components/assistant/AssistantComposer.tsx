@@ -3,14 +3,14 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { DropLook } from "../ui/DropLook";
 import { MAX_SHOTS, screenshotPicture, screenshotsPicture } from "../workspace/ai/v1/v1Screenshot";
-import type { V1CanvasLimits } from "../../lib/ai/v1Animator/v1AnimatorContract";
+import { V1_SHOT_LIMITS, type V1CanvasLimits } from "../../lib/ai/v1Animator/v1AnimatorContract";
 import { AssistantDictationCapture, type DictationView } from "../../lib/assistant/assistantDictationCapture";
 import type { useAssistantSessions } from "./useAssistantSessions";
 import styles from "./diamondAssistant.module.css";
 import { CreditRing } from "../account/CreditRing";
 import { ChatDictateButton, ChatDictationPanel, ChatDictationStatus, ChatEffortPicker, ChatSendButton, ChatStopButton, ChatToolsRow, chatComposerStyles, pickAutoEffort, type ChatEffort } from "../ui/ChatComposerParts";
 
-const SHOT_LIMITS: V1CanvasLimits = { maxPx: 1280, quality: 0.85, maxBytes: 1_000_000, mediaType: "image/jpeg" } as V1CanvasLimits;
+const SHOT_LIMITS: V1CanvasLimits = { ...V1_SHOT_LIMITS, mediaType: "image/jpeg" }; // (Dec 14) the same size as the AI Animator
 
 export function AssistantComposer({ chats }: { chats: ReturnType<typeof useAssistantSessions> }) {
   const [dictation, setDictation] = useState<DictationView>({ phase: "idle", seconds: 0, message: "", levels: [] });
@@ -98,7 +98,7 @@ export function AssistantComposer({ chats }: { chats: ReturnType<typeof useAssis
           left={<div style={{ display: "flex", gap: 6, alignItems: "center", minWidth: 0 }}><ChatEffortPicker value={effort} onChange={setEffort} disabled={chats.busy || chats.storageBlocked} /></div>}
           right={<>
             <CreditRing busy={pending} />
-            <button type="button" className={styles.shotAdd} aria-label="Add a picture" title="Add pictures or screenshots, up to 4 (you can also paste or drop them here)" disabled={disabled} onClick={() => file.current?.click()}><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8.5" cy="8.5" r="1.6" /><path d="m21 15-5-5L5 21" /></svg></button>
+            <button type="button" className={styles.shotAdd} aria-label="Add a picture" title="Add pictures or screenshots, up to 4 (you can also paste or drop them here)" disabled={disabled} onClick={() => file.current?.click()}><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h7" /><circle cx="8.5" cy="9.5" r="1.5" /><path d="m21 15-4.5-4.5L7 20" /><path d="M16 5h6M19 2v6" /></svg></button>
             <ChatDictateButton disabled={active} onClick={() => void capture.current?.start()} />
             {pending ? <ChatStopButton label="Cancel answer" onClick={() => void chats.cancel()} /> : <ChatSendButton disabled={disabled || (!chats.draft.trim() && !chats.shot)} />}
           </>}

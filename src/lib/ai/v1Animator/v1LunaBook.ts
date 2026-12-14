@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { readEditSize, type EditSize } from "./v1EditSize.ts";
 import type { V1GroundRule } from "./v1PageFit.ts";
-import { V1_PARTS, type V1Camera, type V1CanvasLimits, type V1CanvasPicture, type V1EditOp, type V1GlowStrength, type V1Pen, type V1Style, type V1Intent, type V1Look, type V1LunaTurn, type V1Part, type V1PartColours, type V1Plan, type V1StageCode, type V1StoryPlan, type V1KimodoStep } from "./v1AnimatorContract.ts";
+import { V1_PARTS, V1_SHOT_LIMITS, type V1Camera, type V1CanvasLimits, type V1CanvasPicture, type V1EditOp, type V1GlowStrength, type V1Pen, type V1Style, type V1Intent, type V1Look, type V1LunaTurn, type V1Part, type V1PartColours, type V1Plan, type V1StageCode, type V1StoryPlan, type V1KimodoStep } from "./v1AnimatorContract.ts";
 
 // LUNA'S V1 BOOK + THE ENGINE'S WORD LISTS, read BY KEY at every turn (never typed in code) - SAME ENGINE (helper T1, Nov 1 night):
 //   ltx-effects/v1k/luna-book.json            who Luna is, the capability sentence, refusal words, how to classify / create / edit, server words
@@ -320,6 +320,12 @@ export function acceptV1Canvas(book: Pick<LunaBook, "canvas">, raw: unknown): V1
   if (!Number.isSafeInteger(w) || !Number.isSafeInteger(h) || w < 1 || h < 1 || w > rule.maxPx || h > rule.maxPx) return null;
   if (Math.floor((data.length * 3) / 4) > rule.maxBytes || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return null;
   return { mediaType: rule.mediaType, data, width: w, height: h };
+}
+
+// (Dec 14) his screenshot: the canvas guard, with the screenshot size both AIs share (V1_SHOT_LIMITS)
+export function acceptV1Shot(book: Pick<LunaBook, "canvas">, raw: unknown): V1CanvasPicture | null {
+  const rule = book.canvas;
+  return rule ? acceptV1Canvas({ canvas: { ...rule, maxPx: Math.max(rule.maxPx, V1_SHOT_LIMITS.maxPx), maxBytes: Math.max(rule.maxBytes, V1_SHOT_LIMITS.maxBytes) } }, raw) : null;
 }
 
 // (Nov 2 night) the contact sheet: the same guard as the canvas picture + its frame numbers (1-based, rising, at most max_frames); off = null

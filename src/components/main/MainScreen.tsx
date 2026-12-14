@@ -122,7 +122,7 @@ export function MainScreen(props: Props) {
             <p className={styles.subtitle}>{V1_ANIMATOR_UI_ENABLED ? "Type what you want to see and the AI animates it for real. Or draw every frame yourself." : "Tell the AI your story, or draw every frame yourself."}</p>
             {V1_ANIMATOR_UI_ENABLED && (
               <form className={styles.prompt} onSubmit={startAnimating} aria-label="Animate with AI" data-tour="animate-home">
-                <span className={styles.promptMark} aria-hidden="true">›</span>
+                
                 <span className={styles.promptField} data-empty={idea ? undefined : ""}>
                   <input ref={ideaRef} className={styles.promptInput} value={idea} onChange={(event) => setIdea(event.target.value)} onFocus={() => setIdeaFocused(true)} onBlur={() => setIdeaFocused(false)}
                   placeholder="Type what you want to see…" aria-label="What do you want to animate?" maxLength={2000} autoComplete="off" spellCheck />

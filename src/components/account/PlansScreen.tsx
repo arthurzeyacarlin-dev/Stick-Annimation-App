@@ -219,7 +219,7 @@ export function PlansScreen() {
                     {status?.cancelAtPeriodEnd
                       ? <button type="button" className={`${styles.manage} ${styles.managePrimary}`} disabled={actionBusy} onClick={() => void setCancelled(false)}>Keep my plan</button>
                       : null}
-                    <button type="button" className={styles.manage} disabled={actionBusy || !canPay(mode)} onClick={() => void changeCard()}>{actionBusy ? "Opening" : "Change card"}</button>
+                    <button type="button" className={styles.manage} disabled={actionBusy || !canPay(mode)} onClick={() => void changeCard()}>Change card</button>
                     {!status?.cancelAtPeriodEnd && <button type="button" className={styles.manageQuiet} disabled={actionBusy} onClick={() => setCancelOpen(true)}>Cancel plan</button>}
                   </div>
                 </div>

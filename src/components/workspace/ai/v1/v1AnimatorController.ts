@@ -1,4 +1,4 @@
-import type { V1AnimationSnapshot, V1CanvasLimits, V1CanvasPicture, V1ClearScope, V1Intent, V1SavedLine, V1Version } from "../../../../lib/ai/v1Animator/v1AnimatorContract.ts";
+import { V1_SHOT_LIMITS, type V1AnimationSnapshot, type V1CanvasLimits, type V1CanvasPicture, type V1ClearScope, type V1Intent, type V1SavedLine, type V1Version } from "../../../../lib/ai/v1Animator/v1AnimatorContract.ts";
 import type { V1HandFix } from "../../../../lib/ai/v1Animator/v1HandFix.ts";
 import { v1GroundForDefault, type V1GroundLine, type V1GroundRule, type V1Thing } from "../../../../lib/ai/v1Animator/v1PageFit.ts";
 
@@ -706,6 +706,8 @@ export class V1AnimatorController {
 
   /** (Dec 13) the book's picture limits, for a screenshot he drops in (null = pictures are off) */
   get pictureLimits() { return this.canvasLimits; }
+  /** (Dec 14) the size for a screenshot he drops in: the one both AIs share (null = pictures are off) */
+  get shotLimits(): V1CanvasLimits | null { return this.canvasLimits ? { ...this.canvasLimits, ...V1_SHOT_LIMITS } : null; }
 
   async send(message: string, effort?: V1ChatEffort, shot?: V1CanvasPicture | null) {
     const text = message.trim();
@@ -714,7 +716,7 @@ export class V1AnimatorController {
       .filter((line): line is Extract<V1ChatLine, { kind: "user" | "ai" }> => line.kind === "user" || (line.kind === "ai" && line.tone !== "error"))
       .map((line) => ({ role: line.kind === "user" ? "user" as const : "assistant" as const, content: line.text })));
     this.set({ lines: this.state.lines.map((l) => l.kind === "gate" && l.state === "waiting" ? { ...l, state: "replaced" as const } : l.kind === "question" && !l.answered ? { ...l, answered: true } : l) });   // (Nov 11) a new message replaces a waiting plan
-    this.push({ kind: "user", text: shot ? `${text}\n(screenshot attached)` : text });
+    this.push({ kind: "user", text: shot ? `${text}\n(picture attached)` : text });
     const sentAt = this.clock();
     this.set({ busy: "thinking", activity: V1_PANEL_WORDS.thinking, thinking: { since: sentAt, words: [], say: "" } });
     const watch = this.watchTurn();   // (Nov 17, Part 2) his words as he writes them (null = not watched)

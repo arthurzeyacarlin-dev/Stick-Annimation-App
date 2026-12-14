@@ -128,7 +128,7 @@ function AiNotesSection() {
     <section className={styles.section} aria-labelledby="settings-ai-notes" id="settings-ai-notes">
       <h2 id="settings-ai-notes-title" className={styles.sectionTitle}>What the AI remembers about you</h2>
       <div className={styles.row} style={{ flexDirection: "column", alignItems: "stretch", gap: 10 }}>
-        <span className={styles.text}><small>A role is who you want the AI to be for you, like &quot;you&apos;re my story creator&quot; or &quot;be my YouTube Shorts expert&quot;. Have up to 50: each project, and Help, picks its own with the Role button next to Effort. Roles are free. Tell the AI in any chat, or write it here. Both AIs (the AI Animator and Help) use it.</small></span>
+        <span className={styles.text}><small>A role is who you want the AI to be for you, like &quot;you&apos;re my story creator&quot; or &quot;be my YouTube Shorts expert&quot;. Have up to 50: each project, and Help, has its own. Roles are free. Just tell the AI in any chat, or write it here. Both AIs (the AI Animator and Help) use it.</small></span>
         <label className={styles.text} style={{ display: "grid", gap: 6 }}><b style={{ fontSize: 13 }}>For every project</b>
           <textarea aria-label="What the AI remembers in every project" value={shown.text} disabled={!ready} onChange={(e) => edit((n) => ({ ...n, text: e.target.value }))} rows={3} maxLength={4000}
             placeholder="Nothing yet. For example: My name is Sam. Keep answers short." style={box} /></label>

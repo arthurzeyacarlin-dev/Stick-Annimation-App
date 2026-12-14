@@ -323,7 +323,7 @@ export function AiAnimatorDock({ layout, drawnFrames, onPlay, onExport }: { layo
               {/* (Nov 23, Arthur: "I don't want it to sound like AI Animator anymore"; the X = the app's one close X) */}
               <header className="ai-spot-head" data-workspace-theme-exempt="">
                 <span className="ai-spot-logo" aria-hidden="true"><DiamondLogo size={18} /></span>
-                <span className="ai-spot-status" data-tone={words ? words.tone : "idle"}>{words?.tone !== "work" && <span className="ai-top-dot" aria-hidden="true" />}{words ? words.text.toLowerCase() : "ready"}</span>
+                <span className="ai-spot-status" data-tone={words ? words.tone : "idle"}>{words?.tone !== "work" && <span className="ai-top-dot" aria-hidden="true" />}{words ? words.text : "Ready"}</span>
                 <CloseButton label="Close" onClick={() => setOpen(false)} className="ai-spot-close" />
               </header>
               <div className="ai-spot-line" data-mode={pct !== null ? "progress" : working ? "work" : undefined} aria-hidden="true">{(pct !== null || working) && <WorkBar pct={pct} size="thin" />}</div>

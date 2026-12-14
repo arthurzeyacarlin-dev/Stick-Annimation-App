@@ -274,7 +274,7 @@ export function AuthDemo() {
           <div className={s.lines}>
             {lines.map((l) => (
               <p key={l.id} data-new="true" className={l.kind === "you" ? s.you : l.kind === "ai" ? s.ai : s.done}>
-                {l.kind === "you" && <span className={s.prompt}>›</span>}{l.kind === "done" && <span className={s.check}>✓</span>}<span>{l.text}</span>
+                {l.kind === "done" && <span className={s.check}>✓</span>}<span>{l.text}</span>
               </p>
             ))}
             {status && status.pct === undefined && <p className={s.thinking}>{status.word}…</p>}
@@ -283,7 +283,6 @@ export function AuthDemo() {
             )}
           </div>
           <div className={s.composer}>
-            <span className={s.prompt}>›</span>
             <span className={draft ? s.draft : s.placeholder}>{draft || "Say what to change, or what happens next…"}{draft && <i className={s.caret} />}</span>
             <span className={draft ? s.sendOn : s.send}><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6" /></svg></span>
           </div>

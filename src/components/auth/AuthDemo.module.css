@@ -1,6 +1,6 @@
 /* (Nov 23) the sign-up page's editor-in-miniature film (AuthDemo.tsx). Same colours and type as the real editor and its
    terminal-like animate window; it fills the left side under the page's soft fade. */
-.demo { --mono: var(--font-geist-mono, ui-monospace, "SF Mono", Menlo, monospace); position: absolute; inset: 0; display: grid; grid-template-rows: 40px minmax(0, 1fr);
+.demo { --mono: inherit; position: absolute; inset: 0; display: grid; grid-template-rows: 40px minmax(0, 1fr);
   background: #0f0f11; color: #f2f2f4; font-size: 13px; overflow: hidden; }
 
 .bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 14px; border-bottom: 1px solid #232327; background: #141417; color: #a3a3ab; font-size: 12.5px; white-space: nowrap; }
@@ -52,7 +52,7 @@
 .lines { display: flex; flex-direction: column; justify-content: flex-end; gap: 9px; min-height: 0; padding: 12px 14px; overflow: hidden; }
 .lines p[data-new] { animation: capIn .3s ease both; }
 .lines p { display: flex; gap: 8px; margin: 0; font-size: 12.5px; line-height: 1.5; }
-.you { color: #fff; }
+.you { align-self: flex-end; max-width: 85%; margin-left: auto; padding: 7px 11px; border-radius: 12px 12px 4px 12px; background: #2c2c31; color: #fff; } /* (Dec 14) like the real AI box */
 .ai { color: #a3a3ab; padding-left: 16px; }
 .done { color: #7d7d86; font-size: 11.5px !important; }
 .prompt { flex: 0 0 auto; color: #fff; font-weight: 600; }

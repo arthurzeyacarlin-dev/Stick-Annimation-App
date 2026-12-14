@@ -452,7 +452,7 @@ export function ProjectLibrary({ onBack, surface = "watch", onOpenProject, owner
                         <span className={styles.cardBody}>
                           <span className={styles.titleRow}><span className={styles.projectTitle}>{entry.title}</span><span className={ready ? styles.watchPill : styles.statusPill}>{busy ? "Working" : ready ? actionLabel : unavailable ? "Unavailable" : "Loading"}</span></span>
                           <span className={styles.updatedAt}>{updatedAt.iso ? <time dateTime={updatedAt.iso} aria-label={`Last updated ${updatedAt.iso}`}>{updatedAt.visible}</time> : updatedAt.visible}</span>
-                          <span className={styles.metadata}>{ready && stage && fps !== null && duration !== null ? <><span aria-label={`Length ${formatProjectLength(duration)}`}>{formatProjectLength(duration)}</span><span>{fps} FPS</span><span>{stage.width}×{stage.height}</span></> : unavailable ? <span className={styles.failureText}>{state.message}</span> : <span>Loading</span>}</span>
+                          <span className={styles.metadata}>{ready && stage && fps !== null && duration !== null ? <><span aria-label={`Length ${formatProjectLength(duration)}`}>{formatProjectLength(duration)}</span><span>{fps} fps</span><span>{stage.width}×{stage.height}</span></> : unavailable ? <span className={styles.failureText}>{state.message}</span> : <span>Loading</span>}</span>
                         <span className={styles.classification}>{projectClassificationLabel(entry)}</span>
                         </span>
                       </button>

@@ -145,7 +145,7 @@ export function AppHeader({ page, onExport, bellView = "home", back }: { page: "
                   </div>
                   {status && (
                     <Link href="/plans" className={styles.popPlan}>
-                      <span><strong>{status.label}</strong><small>{creditsText(status.creditsLeft)} left</small></span>
+                      <span><strong>{status.label}</strong><small>{status.plan === "trial" && status.emailConfirmNeeded ? "Confirm your email to start" : `${creditsText(status.creditsLeft)} left`}</small></span>
                       <span className={styles.popPlanCta}>{status.plan === "trial" ? "Choose a plan" : "Change plan"}</span>
                     </Link>
                   )}

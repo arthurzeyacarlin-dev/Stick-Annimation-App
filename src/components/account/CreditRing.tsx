@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, type MouseEvent } from "react";
 import { creditsText } from "@/src/lib/account/credits";
-import type { AccountPlanStatus } from "@/src/lib/account/plans";
+import { ACCOUNT_PLANS, TRIAL_DAYS, type AccountPlanStatus } from "@/src/lib/account/plans";
 import { creditsLeftPercent } from "@/src/lib/ai-dashboard/creditMeter";
 import { useAccountPlan } from "./useAccountPlan";
 import styles from "./CreditRing.module.css";
@@ -26,6 +26,8 @@ const shortDay = (at: number) => new Date(at).toLocaleDateString("en-US", { mont
 
 export function creditRingLines(status: AccountPlanStatus): [string, string, string] {
   const trial = status.plan === "trial";
+  // (Arthur, Dec 14: "why does it always say 0 credits?") the free trial waits for the email to be confirmed: say so, never "0 of 0"
+  if (trial && status.emailConfirmNeeded) return ["Confirm your email", `to get your ${creditsText(ACCOUNT_PLANS.trial.credits)} free credits`, `Your ${TRIAL_DAYS}-day trial starts then`];
   const refill = status.refillsAt ?? status.windowEnd;
   return [
     `${creditsText(status.creditsLeft)} left`,
@@ -40,14 +42,15 @@ export function CreditRingView({ status, size = 20, showNumber = false, link = t
 }) {
   const pathname = usePathname();
   const percent = creditsLeftPercent(status.creditsLeft, status.creditsTotal);
-  const tone = status.creditsLeft === 0 ? "out" : status.low ? "low" : "ok";
+  const waiting = status.plan === "trial" && status.emailConfirmNeeded;   // (Dec 14) no "0" while the trial waits for the email
+  const tone = waiting ? "ok" : status.creditsLeft === 0 ? "out" : status.low ? "low" : "ok";
   const [first, second, third] = creditRingLines(status);
   const body = <>
     <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" className={styles.svg}>
       <circle className={styles.track} cx="12" cy="12" r="9" />
       <circle className={styles.value} cx="12" cy="12" r="9" pathLength={100} strokeDasharray={`${percent} 100`} data-full={percent >= 100 ? "true" : "false"} />
     </svg>
-    {showNumber && <span className={styles.number}>{status.creditsLeft.toLocaleString("en-US")}</span>}
+    {showNumber && !waiting && <span className={styles.number}>{status.creditsLeft.toLocaleString("en-US")}</span>}
     <span className={styles.tip} data-side={tip} role="tooltip"><strong>{first}</strong><span>{second}</span><span>{third}</span></span>
   </>;
   const shared = { className: `${styles.ring}${className ? ` ${className}` : ""}`, "data-tone": tone } as const;

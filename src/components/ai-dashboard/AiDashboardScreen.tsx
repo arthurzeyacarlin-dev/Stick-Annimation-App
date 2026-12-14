@@ -9,7 +9,7 @@ import { subscribeDashboardChanges } from "../../lib/ai-dashboard/dashboardSourc
 import { useAccountSession } from "../account/AccountSessionProvider";
 import { useAccountPlan } from "../account/useAccountPlan";
 import Link from "next/link";
-import { ACCOUNT_PLANS, AI_ACTION_LABELS, CYCLE_WORD, creditSourceOf, isAiActionKind, type AccountPlanStatus } from "../../lib/account/plans";
+import { ACCOUNT_PLANS, AI_ACTION_LABELS, CYCLE_WORD, TRIAL_DAYS, creditSourceOf, isAiActionKind, type AccountPlanStatus } from "../../lib/account/plans";
 import styles from "./AiDashboard.module.css";
 import { BuyCreditsPanel } from "../account/BuyCreditsPanel";
 import { ManagePlanButton } from "../account/ManagePlanButton";
@@ -95,16 +95,19 @@ function PlanHero({ plan, byKind }: { plan: AccountPlanStatus; byKind: { animato
   const leftPercent = creditsLeftPercent(left, plan.creditsTotal);
   const total = plan.creditsTotal + plan.topUpCredits;
   const spent = byKind.animator + byKind.assistant;
-  const tone = left === 0 ? "out" : plan.low ? "low" : "ok";
+  const waiting = trial && plan.emailConfirmNeeded;   // (Arthur, Dec 14) the trial waits for the email: no "0 left", say why
+  const tone = waiting ? "ok" : left === 0 ? "out" : plan.low ? "low" : "ok";
   const price = trial ? "" : plan.interval === "year" ? `$${ACCOUNT_PLANS[plan.plan].yearlyUsd} a year` : ACCOUNT_PLANS[plan.plan].price;
   const ending = !trial && plan.cancelAtPeriodEnd;
-  const headline = trial ? `${plural(days, "day", "days")} left` : ending ? `Plan ends ${inDays(days)}` : `Refills ${inDays(days)}`;
+  const headline = waiting ? "Confirm your email" : trial ? `${plural(days, "day", "days")} left` : ending ? `Plan ends ${inDays(days)}` : `Refills ${inDays(days)}`;
   return <>
     <section className={styles.trialHero} aria-labelledby="dashboard-heading">
       <div className={styles.trialMain}>
         <p className={styles.trialBadge}><span aria-hidden="true" />{trial ? "Free trial" : `${plan.label} plan`}</p>
         <h2 id="dashboard-heading" className={styles.trialDays}>{headline}</h2>
-        {trial
+        {waiting
+          ? <p className={styles.trialEnds}>Your {creditsText(ACCOUNT_PLANS.trial.credits)} free credits and your {TRIAL_DAYS}-day trial start the moment you confirm. The code is in the email we sent you.</p>
+          : trial
           ? <p className={styles.trialEnds}>Your free trial ends <time dateTime={new Date(plan.windowEnd).toISOString()}>{longDay(plan.windowEnd)}</time>. Your projects stay safe either way.</p>
           : <p className={styles.trialEnds}>{price} · {creditsText(ACCOUNT_PLANS[plan.plan].credits)} every {CYCLE_WORD} · {ending ? "ends" : "refills"} <time dateTime={new Date(refill).toISOString()}>{longDay(refill)}</time></p>}
         <div className={styles.heroActions}>
@@ -119,7 +122,7 @@ function PlanHero({ plan, byKind }: { plan: AccountPlanStatus; byKind: { animato
             <circle className={styles.ringTrack} cx="60" cy="60" r="52" />
             <circle className={styles.ringValue} data-testid="credit-meter-fill" cx="60" cy="60" r="52" pathLength={100} strokeDasharray={`${leftPercent} 100`} />
           </svg>
-          <div><strong>{number(left)}</strong><span>left</span></div>
+          <div><strong>{number(waiting ? ACCOUNT_PLANS.trial.credits : left)}</strong><span>{waiting ? "after you confirm" : "left"}</span></div>
         </div>
         <div className={styles.ringFacts}>
           <p className={styles.trialCreditsLabel}>Credits</p>

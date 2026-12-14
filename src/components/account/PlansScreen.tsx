@@ -179,7 +179,7 @@ export function PlansScreen() {
           <span className={styles.trialName}>Free trial</span>
           <span className={styles.yoursBadge}>Your plan</span>
           <span className={styles.trialMakes}>{ACCOUNT_PLANS.trial.about}</span>
-          <span className={styles.trialFacts}>{status.creditsLeft.toLocaleString("en-US")} of {creditsText(status.creditsTotal)} left · ends {billingDay(status.windowEnd)}</span>
+          <span className={styles.trialFacts}>{status.emailConfirmNeeded ? `${creditsText(ACCOUNT_PLANS.trial.credits)} free · starts when you confirm your email` : `${status.creditsLeft.toLocaleString("en-US")} of ${creditsText(status.creditsTotal)} left · ends ${billingDay(status.windowEnd)}`}</span>
         </div>}
 
         <div className={styles.plans}>

@@ -106,7 +106,7 @@ function PlanHero({ plan, byKind }: { plan: AccountPlanStatus; byKind: { animato
         <p className={styles.trialBadge}><span aria-hidden="true" />{trial ? "Free trial" : `${plan.label} plan`}</p>
         <h2 id="dashboard-heading" className={styles.trialDays}>{headline}</h2>
         {waiting
-          ? <p className={styles.trialEnds}>Your {creditsText(ACCOUNT_PLANS.trial.credits)} free credits and your {TRIAL_DAYS}-day trial start the moment you confirm. The code is in the email we sent you.</p>
+          ? <p className={styles.trialEnds}>Your {ACCOUNT_PLANS.trial.credits.toLocaleString("en-US")} free credits and your {TRIAL_DAYS}-day trial start the moment you confirm. The code is in the email we sent you.</p>
           : trial
           ? <p className={styles.trialEnds}>Your free trial ends <time dateTime={new Date(plan.windowEnd).toISOString()}>{longDay(plan.windowEnd)}</time>. Your projects stay safe either way.</p>
           : <p className={styles.trialEnds}>{price} · {creditsText(ACCOUNT_PLANS[plan.plan].credits)} every {CYCLE_WORD} · {ending ? "ends" : "refills"} <time dateTime={new Date(refill).toISOString()}>{longDay(refill)}</time></p>}

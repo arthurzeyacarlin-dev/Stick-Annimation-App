@@ -27,7 +27,7 @@ const shortDay = (at: number) => new Date(at).toLocaleDateString("en-US", { mont
 export function creditRingLines(status: AccountPlanStatus): [string, string, string] {
   const trial = status.plan === "trial";
   // (Arthur, Dec 14: "why does it always say 0 credits?") the free trial waits for the email to be confirmed: say so, never "0 of 0"
-  if (trial && status.emailConfirmNeeded) return ["Confirm your email", `to get your ${creditsText(ACCOUNT_PLANS.trial.credits)} free credits`, `Your ${TRIAL_DAYS}-day trial starts then`];
+  if (trial && status.emailConfirmNeeded) return ["Confirm your email", `to get your ${ACCOUNT_PLANS.trial.credits.toLocaleString("en-US")} free credits`, `Your ${TRIAL_DAYS}-day trial starts then`];
   const refill = status.refillsAt ?? status.windowEnd;
   return [
     `${creditsText(status.creditsLeft)} left`,
